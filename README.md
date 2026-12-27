@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/brand/brainswat-icon-dark.svg" width="88" height="88" alt="BrainSwat" />
+  <img src="https://brainswat.github.io/brainswat/assets/logo.svg" width="88" height="88" alt="BrainSwat" />
 </p>
 
 <h1 align="center">BrainSwat</h1>

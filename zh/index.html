@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>BrainSwat · 一张画布，组建你的 AI 研发团队</title>
+<meta name="description" content="给一个目标，Claude Code、Codex 等分头干活。做没做好，你的测试说了算。开源，在你自己的电脑上运行。" />
+<meta name="theme-color" content="#fafaf9" media="(prefers-color-scheme: light)" /><meta name="theme-color" content="#121211" media="(prefers-color-scheme: dark)" />
+<meta property="og:title" content="BrainSwat" /><meta property="og:type" content="website" /><meta property="og:url" content="https://brainswat.github.io/brainswat/zh/" /><meta property="og:image" content="https://brainswat.github.io/brainswat/media/social.png" /><meta name="twitter:card" content="summary_large_image" />
+<meta property="og:description" content="给一个目标，Claude Code、Codex 等分头干活。做没做好，你的测试说了算。" />
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg" />
+<script>try{const t=localStorage.getItem("bswat-site-theme");if(t)document.documentElement.dataset.theme=t}catch{}document.documentElement.classList.add("js")</script>
+<link rel="stylesheet" href="../assets/zh.css" />
+<link rel="stylesheet" href="../assets/site.css" />
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+<header class="top"><div class="wrap">
+  <a class="brand" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" viewBox="48 48 416 416"><path fill="currentColor" fill-rule="evenodd" d="M232 140H280C292 140 298 147 300 159L304 184C306 192 312 195 322 196L404 202C427 204 440 218 436 232C433 241 423 244 411 241C376 233 344 234 316 240C292 245 274 252 256 252C238 252 220 245 196 240C168 234 136 233 101 241C89 244 79 241 76 232C72 218 85 204 108 202L190 196C200 195 206 192 208 184L212 159C214 147 220 140 232 140ZM256 203A12 12 0 1 0 256 227A12 12 0 1 0 256 203Z"/><ellipse fill="currentColor" cx="92" cy="310" rx="38" ry="48" transform="rotate(-10 92 310)"/><circle fill="currentColor" cx="196" cy="316" r="52"/><circle fill="#FF6B00" cx="316" cy="316" r="52"/><ellipse fill="currentColor" cx="420" cy="310" rx="38" ry="48" transform="rotate(10 420 310)"/></svg><b>BrainSwat</b></a>
+  <nav aria-label="主导航"><a href="#checks">怎么把关</a><a href="#work">怎么用</a><a href="https://github.com/BrainSwat/brainswat/blob/main/docs/zh/quickstart.md">文档</a></nav>
+  <div class="tools"><a href="../index.html" hreflang="en" class="tool">English</a><button type="button" class="tool" id="theme" aria-label="换深色或浅色"><svg class="i " viewBox="0 0 16 16" aria-hidden="true"><path d="M13 9.500A5.500 5.500 0 0 1 6.500 3a5.500 5.500 0 1 0 6.500 6.500z"/></svg></button><a class="tool" href="https://github.com/BrainSwat/brainswat" aria-label="GitHub"><svg class="gh" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.580 0 0 3.580 0 8c0 3.540 2.290 6.530 5.470 7.590.4.070.55-.17.55-.38 0-.19-.01-.82-.01-1.490-2.010.37-2.530-.49-2.690-.94-.09-.23-.48-.94-.82-1.130-.28-.15-.68-.52-.01-.53.63-.01 1.080.58 1.230.82.72 1.210 1.870.87 2.330.66.07-.52.28-.87.51-1.070-1.780-.2-3.640-.89-3.640-3.950 0-.87.31-1.590.82-2.150-.08-.2-.36-1.020.08-2.120 0 0 .67-.21 2.200.82.64-.18 1.320-.27 2-.27s1.360.09 2 .27c1.530-1.040 2.200-.82 2.200-.82.44 1.100.16 1.920.08 2.120.51.56.82 1.270.82 2.150 0 3.070-1.870 3.750-3.650 3.950.29.25.54.73.54 1.480 0 1.070-.01 1.930-.01 2.200 0 .21.15.46.55.38A8.010 8.010 0 0 0 16 8c0-4.420-3.580-8-8-8z"/></svg></a><a class="btn small" href="#install">下载</a></div>
+</div></header>
+
+<main id="main">
+<section class="hero"><div class="wrap">
+  <h1>一张画布，<br/>组建你的 AI 研发团队。</h1>
+  <p class="lead">给一个目标，Claude Code、Codex 等分头干活。<br/>做没做好，你的测试说了算。</p>
+  <div class="go"><a class="btn big" href="https://github.com/BrainSwat/brainswat/releases/latest"><svg class="i " viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.500v8M4.800 7.500 8 10.700l3.200-3.200M3 13.300h10"/></svg>下载 Windows 版</a><a class="btn big quiet" href="#install">macOS、Linux 和 WSL</a></div>
+  <p class="fine">公开测试版 · Apache-2.0 开源 · 用你自己的账号 · 不收集任何使用数据</p>
+</div>
+<figure class="window"><div class="glass"><video class="only-light" muted loop playsinline preload="none" poster="../media/run-zh-light.webp" aria-label="一次真实运行的录屏"><source src="../media/run-zh-light.mp4" type="video/mp4" /></video><video class="only-dark" muted loop playsinline preload="none" poster="../media/run-zh-dark.webp" aria-label="一次真实运行的录屏"><source src="../media/run-zh-dark.mp4" type="video/mp4" /></video></div>
+<figcaption>真实录屏：Claude Code 规划，Claude Code 和 Codex 动手。等待的部分已加速。</figcaption></figure>
+</section>
+
+<section class="story" id="checks"><div class="wrap">
+  <header><h2>两条分支各自全绿，<br/>合起来照样会坏。</h2>
+  <p>Agent 说「做完了」不算数。BrainSwat 自己跑你的测试，看退出码。单独通过还不够：合到一起，再跑一遍。</p></header>
+  <div class="stage">
+    <svg class="wires" viewBox="0 0 1120 1010" aria-hidden="true">
+      <path class="w s1" pathLength="1" d="M560 96C560 142 260 130 260 176"/><path class="w s1" pathLength="1" d="M560 96C560 142 860 130 860 176"/>
+      <path class="w ok s3" pathLength="1" d="M260 372C260 424 560 404 560 456"/><path class="w ok s3" pathLength="1" d="M860 372C860 424 560 404 560 456"/>
+      <path class="w bad s5" pathLength="1" d="M850 544C1010 544 1000 470 1000 386"/><path class="w bad s5" pathLength="1" d="m993 393 7-9 7 9"/>
+      <path class="w s6" pathLength="1" d="M560 632V696"/><path class="w ok s7" pathLength="1" d="M560 792V850"/><path class="w s8" pathLength="1" d="M560 938V1010"/>
+    </svg>
+    <article class="node goal s0"><small>你说</small><b>把队列的吞吐提上去。</b><span>测试规定：<code>WORKERS × BATCH ≤ 64</code>，现在是 <code>4 × 4</code></span></article>
+    <article class="node a s2"><header><span class="agent " style="--a:var(--p-claude)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.500v11M2.5 8h11M4.2 4.200l7.600 7.600M11.800 4.200l-7.600 7.600"/></svg></span><div><b>Claude Code</b><small><code>workers.py</code></small></div></header><pre><del>WORKERS = 4</del><ins>WORKERS = 12</ins></pre><footer class="ok"><svg class="i " viewBox="0 0 16 16" aria-hidden="true"><path d="m3.500 8.500 3 3 6-7"/></svg><b>12 × 4 = 48</b><span>测试通过</span></footer></article>
+    <article class="node b s2"><header><span class="agent " style="--a:var(--p-codex)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.500 4.500 2.500 8l3 3.500M10.500 4.500l3 3.500-3 3.500"/><path d="M9 3.500 7 12.500"/></svg></span><div><b>Codex</b><small><code>batch.py</code></small></div></header><pre><del>BATCH = 4</del><ins>BATCH = 12</ins></pre><footer class="ok"><svg class="i " viewBox="0 0 16 16" aria-hidden="true"><path d="m3.500 8.500 3 3 6-7"/></svg><b>4 × 12 = 48</b><span>测试通过</span></footer></article>
+    <article class="node together s4"><header><svg class="i " viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.500" cy="4" r="1.600"/><circle cx="4.500" cy="12" r="1.600"/><circle cx="11.500" cy="9" r="1.600"/><path d="M4.500 5.600v4.800M4.800 5.600c.5 2.300 2.400 3.300 5.100 3.400"/></svg><b>合到一起，再跑一遍</b><code class="exit">exit 1</code></header><p class="sum">12 × 12 = 144</p><pre class="term">AssertionError: 144 not less than or equal to 64 : queue capacity exceeded</pre></article>
+    <span class="sent s5"><svg class="i " viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4 3 7l3 3"/><path d="M3.300 7H9.500a3.500 3.500 0 0 1 0 7H7"/></svg>没有合进去，真实报错交给规划者</span>
+    <article class="node fixed s6"><header><span class="agent " style="--a:var(--p-codex)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.500 4.500 2.500 8l3 3.500M10.500 4.500l3 3.500-3 3.500"/><path d="M9 3.500 7 12.500"/></svg></span><b><code>BATCH = 5</code></b></header><footer class="ok"><svg class="i " viewBox="0 0 16 16" aria-hidden="true"><path d="m3.500 8.500 3 3 6-7"/></svg><b>12 × 5 = 60</b><span>合并后通过</span></footer></article>
+    <article class="node deliver s7"><svg class="you" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8"/><circle cx="8" cy="6.200" r="2.300"/><path d="M3.900 12.300c.6-2 2.200-3 4.100-3s3.500 1 4.100 3"/></svg><div><b>等你点「交付」</b><span>到这一步之前，你的 main 没有动过。</span></div></article>
+  </div>
+</div></section>
+
+<section class="number"><div class="wrap"><p class="big-n">24<i>%</i></p><div><h2>第一次说「做完了」，其实没做好。</h2>
+<p>这是我们用 BrainSwat 开发 BrainSwat 的真实记录：334 个任务里，有 80 个第一次交上来没能收下，其中 74 个退回去改好了。</p>
+<p class="fine">2026 年 12 月 7 日到 25 日，一位开发者，主要是两个项目。不全是 Agent 的错：有些是测试环境的问题，有些超出了我们自己定的改动范围。</p></div></div></section>
+
+<section class="work" id="work"><div class="wrap"><header><h2>你说目标，你做决定，<br/>中间的交给它们。</h2></header>
+<div class="tiles">
+  <figure class="tile wide"><img class="only-light " src="../media/canvas-zh-light.webp" alt="画布：谁在做哪个任务，做到哪一步" loading="lazy" decoding="async" /><img class="only-dark " src="../media/canvas-zh-dark.webp" alt="画布：谁在做哪个任务，做到哪一步" loading="lazy" decoding="async" /><figcaption><h3>谁在做什么，一眼看清</h3><p>每张卡片是一个真实的 Agent：在做哪个任务、到了哪一步、额度还剩多少。轮到你的地方是橙色。</p></figcaption></figure>
+  <figure class="tile"><img class="only-light " src="../media/ask-zh-light.webp" alt="规划者在对话里列出选项" loading="lazy" decoding="async" /><img class="only-dark " src="../media/ask-zh-dark.webp" alt="规划者在对话里列出选项" loading="lazy" decoding="async" /><figcaption><h3>拿不准，它会问你</h3><p>规划者先读代码再拆任务。这一次，还没人动手它就从测试里算出 12 × 12 放不下，于是列出选项来问。</p></figcaption></figure>
+  <figure class="tile"><img class="only-light " src="../media/approve-zh-light.webp" alt="规划者自己做的改动等你批准" loading="lazy" decoding="async" /><img class="only-dark " src="../media/approve-zh-dark.webp" alt="规划者自己做的改动等你批准" loading="lazy" decoding="async" /><figcaption><h3>没人能给自己打分</h3><p>规划者自己动手写的代码，检查通过了也不能由它批准。最后点头的是你。</p></figcaption></figure>
+  <figure class="tile wide"><img class="only-light " src="../media/changes-zh-light.webp" alt="逐行查看改动" loading="lazy" decoding="async" /><img class="only-dark " src="../media/changes-zh-dark.webp" alt="逐行查看改动" loading="lazy" decoding="async" /><figcaption><h3>看过改动，再点头</h3><p>每个任务的改动逐行可看，检查的真实输出点开就在。不满意，写一句话退回去。</p></figcaption></figure>
+</div></div></section>
+
+<section class="yours"><div class="wrap"><header><h2>你的 Agent，<br/>你的电脑，你的规矩。</h2></header>
+<div class="cols">
+  <div><h3>Agent</h3><ul class="agents"><li><span class="agent s" style="--a:var(--p-claude)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.500v11M2.5 8h11M4.2 4.200l7.600 7.600M11.800 4.200l-7.600 7.600"/></svg></span><b>Claude Code</b><span>能规划，能动手</span></li><li><span class="agent s" style="--a:var(--p-codex)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.500 4.500 2.500 8l3 3.500M10.500 4.500l3 3.500-3 3.500"/><path d="M9 3.500 7 12.500"/></svg></span><b>Codex</b><span>能规划，能动手</span></li><li><span class="agent s" style="--a:var(--p-agy)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 2.500 5 10L8 10l-5 2.500z"/></svg></span><b>Antigravity</b><span>能规划，能动手</span></li><li><span class="agent s" style="--a:var(--p-dsh)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.500 5.300c1.800-1.700 3.700-1.700 5.500 0s3.700 1.700 5.500 0"/><path d="M8 8.200v5.300M5.700 11.300 8 13.600l2.300-2.300"/></svg></span><b>DeepSeek Harness</b><span>能规划，能动手</span></li><li><span class="agent s" style="--a:var(--p-opencode)"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2"/><rect x="6" y="6" width="4" height="4" rx=".8" fill="currentColor" stroke="none"/></svg></span><b>OpenCode</b><span>动手</span></li><li><span class="agent s" style="--a:var(--p-workbuddy)"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.400" cy="5" r="1.800"/><circle cx="10.600" cy="5" r="1.800"/><path d="M2.200 12.500c0-2.300 1.300-3.700 3.200-3.700 1.100 0 2 .5 2.600 1.300.6-.8 1.500-1.300 2.600-1.300 1.900 0 3.200 1.400 3.200 3.700"/></svg></span><b>WorkBuddy</b><span>动手</span></li></ul><p class="fine">调用各家官方命令行，用你自己的账号，不保存它们的登录信息。</p></div>
+  <div><h3>电脑</h3><ul class="plain"><li><b>Windows 10 / 11</b><span>双击安装，不用终端；也能让它在 WSL 里运行</span></li><li><b>Linux · WSL</b><span>一条命令</span></li><li><b>macOS 14+</b><span>早期版本，苹果芯片和 Intel 都有</span></li><li><b>几台一起用</b><span>同一个项目，分给不同电脑上的 Agent</span></li><li><b>手机</b><span>看进度、回答、批准</span></li></ul></div>
+  <div><h3>规矩</h3><ul class="plain"><li><b>管多少你定</b><span>先问我、半自动、全自动</span></li><li><b>每个 Agent 能做什么</b><span>从只读到不设限；哪里保证不了会直说</span></li><li><b>每个任务一份独立代码</b><span>互不干扰，做坏了可以撤回</span></li><li><b>没有我们的服务器</b><span>代码只发给你用的模型厂商</span></li></ul></div>
+</div></div></section>
+
+<section class="install" id="install"><div class="wrap"><header><h2>几分钟装好。</h2><p>没有账号也能先看：内置的示例会当着你的面做完一批小任务，不用登录，不花钱。</p></header>
+<div class="ways">
+  <div class="way"><h3>Windows</h3><p>约 46 MB，不用装 Python 和 Git，也不要管理员权限。</p><a class="btn" href="https://github.com/BrainSwat/brainswat/releases/latest"><svg class="i " viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.500v8M4.800 7.500 8 10.700l3.200-3.200M3 13.300h10"/></svg>下载安装包</a><p class="fine">安装包还没有签名，Windows 会提醒：<a href="https://github.com/BrainSwat/brainswat/blob/main/docs/zh/guides/windows-app.md#安装">怎么办</a></p></div>
+  <div class="way"><h3>macOS</h3><p>macOS 14 或更新，苹果芯片和 Intel 各一个。</p><a class="btn" href="https://github.com/BrainSwat/brainswat/releases/latest"><svg class="i " viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.500v8M4.800 7.500 8 10.700l3.200-3.200M3 13.300h10"/></svg>下载磁盘映像</a><p class="fine">早期版本，还没有真人用过，也没有苹果的签名：<a href="https://github.com/BrainSwat/brainswat/blob/main/docs/zh/guides/macos-app.md">选哪个、怎么打开</a></p></div>
+  <div class="way"><h3>Linux · WSL</h3><p>需要 git 2.25 以上。</p><div class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.sh | bash</code><button type="button" class="copy" data-copy="curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.sh | bash" aria-label="复制"><svg class="i " viewBox="0 0 16 16" aria-hidden="true"><rect x="5.500" y="5.500" width="7.500" height="7.500" rx="1.500"/><path d="M3 10.500V4.200A1.200 1.200 0 0 1 4.200 3h6.300"/></svg></button></div><div class="cmd"><code>bswat service install --port 8443 --data-dir ~/ma-data</code><button type="button" class="copy" data-copy="bswat service install --port 8443 --data-dir ~/ma-data" aria-label="复制"><svg class="i " viewBox="0 0 16 16" aria-hidden="true"><rect x="5.500" y="5.500" width="7.500" height="7.500" rx="1.500"/><path d="M3 10.500V4.200A1.200 1.200 0 0 1 4.200 3h6.300"/></svg></button></div><p class="fine">然后在浏览器打开 <code>http://127.0.0.1:8443</code></p></div>
+</div>
+<div class="faq">
+  <details><summary>它和直接开几个终端有什么不同？</summary><p>分活、把结果合到一起、跑检查、退回去重做，这些事不用你自己盯。每个任务有自己的一份代码，合到一起后会再检查一遍。只有一个小改动时，直接用你的 Agent 更快。</p></details>
+  <details><summary>代码会发到哪里？</summary><p>BrainSwat 在你的电脑上运行，没有我们的服务器，也不收集使用数据。你用的 Agent 会照常把需要的代码发给各自的模型厂商。 <a href="https://github.com/BrainSwat/brainswat/blob/main/docs/zh/guides/privacy-and-data.md">隐私与数据</a></p></details>
+  <details><summary>要花多少钱？</summary><p>BrainSwat 免费开源。Agent 用你已有的订阅或余额。多个 Agent 一起干活，用得也更快；卡片上能看到各自还剩多少。</p></details>
+  <details><summary>现在有哪些不足？</summary><p>这是测试版。Windows 安装包没有签名；macOS 版刚做出来，还没有真人用过；Agent 和检查命令以你的用户权限运行，权限档位不是完整的沙箱。</p></details>
+</div></div></section>
+</main>
+
+<footer class="end"><div class="wrap"><a class="brand" href="#main"><svg xmlns="http://www.w3.org/2000/svg" viewBox="48 48 416 416"><path fill="currentColor" fill-rule="evenodd" d="M232 140H280C292 140 298 147 300 159L304 184C306 192 312 195 322 196L404 202C427 204 440 218 436 232C433 241 423 244 411 241C376 233 344 234 316 240C292 245 274 252 256 252C238 252 220 245 196 240C168 234 136 233 101 241C89 244 79 241 76 232C72 218 85 204 108 202L190 196C200 195 206 192 208 184L212 159C214 147 220 140 232 140ZM256 203A12 12 0 1 0 256 227A12 12 0 1 0 256 203Z"/><ellipse fill="currentColor" cx="92" cy="310" rx="38" ry="48" transform="rotate(-10 92 310)"/><circle fill="currentColor" cx="196" cy="316" r="52"/><circle fill="#FF6B00" cx="316" cy="316" r="52"/><ellipse fill="currentColor" cx="420" cy="310" rx="38" ry="48" transform="rotate(10 420 310)"/></svg><b>BrainSwat</b></a><nav aria-label="更多"><a href="https://github.com/BrainSwat/brainswat/blob/main/docs/zh/quickstart.md">快速上手</a><a href="https://github.com/BrainSwat/brainswat/blob/main/CHANGELOG.md">更新记录</a><a href="https://github.com/BrainSwat/brainswat/blob/main/SECURITY.md">安全</a><a href="https://github.com/BrainSwat/brainswat/issues">反馈问题</a><a href="https://github.com/BrainSwat/brainswat">GitHub</a></nav><p>Apache-2.0</p></div></footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

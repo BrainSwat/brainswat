@@ -186,6 +186,7 @@ def build_compact_snapshot(snapshot: dict[str, Any], *, max_bytes: int = 3800) -
             item["explore"] = True
         if t.get("base_from_task"):
             item["base_from_task"] = t["base_from_task"]
+        item.update({key: t[key] for key in ("from_branch", "merge_branch") if t.get(key)})
         compact_tasks.append(item)
 
     active_run = snapshot.get("active_run")
@@ -487,6 +488,7 @@ def compact_report(report: dict[str, Any], *, output_tail_chars: int = 1500, max
         **({"warnings": report["warnings"]} if report.get("warnings") else {}),
         **({"merge_commit": report["merge_commit"]} if report.get("merge_commit") else {}),
         **({"explore": True} if report.get("explore") else {}),
+        **({"brings": report["brings"]} if report.get("brings") else {}),
         "review_findings": report.get("review_findings", []),
         "blockers": report.get("blockers", []),
         **({"needs_permission": report["needs_permission"]} if report.get("needs_permission") else {}),

@@ -22,11 +22,15 @@ export function CopyTeam({ projectId, teams, waiting, onCopied }: { projectId: s
   </form>;
 }
 
+/** The checks a project asks for that cannot run on this computer. */
+export const noProgram = (team: Team) => (team.check_missing?.length ? T(`项目的检查命令「${team.check_missing.join("」「")}」在这台电脑上跑不了：没有装这个程序。先没有设，装好后可以在项目的卡片上填。`, `The project's check command “${team.check_missing.join("”, “")}” cannot run on this computer: its program is not installed. No check is set for now; add it on the project's card once it is there.`) : "");
+
 /** Which check commands were found in the project's own files; one of several places can have one for each. */
 export function TeamChecks({ team }: { team: Team }) {
+  if (team.waits_for_code) return <p className="h">{T("代码到了，会从项目自己的文件里找出验收命令。", "Once the code is here, its own files are searched for a check command.")}</p>;
   return (team.source_checks?.length ?? 0) > 1 ? <><p className="h">{T("验收命令取自每个地方自己的文件：", "Each place's own files name its check command:")}</p>
       <ul className="lines">{team.source_checks!.map((c) => <li key={c.folder}><b>{c.folder}</b><code>{c.command.cmd}</code></li>)}</ul></>
-      : <p className="h">{team.verification ? T(`验收命令取自这个项目的 ${team.verification.source}：`, `The check command comes from this project's ${team.verification.source}: `) : T("这个项目自己的命令可以在它的卡片里设置。", "Set this project's own commands on its card.")}{team.verification && <code>{team.verification.command.cmd}</code>}</p>;
+      : <p className="h">{team.verification ? T(`验收命令取自这个项目的 ${team.verification.source}：`, `The check command comes from this project's ${team.verification.source}: `) : noProgram(team) || T("这个项目自己的命令可以在它的卡片里设置。", "Set this project's own commands on its card.")}{team.verification && <code>{team.verification.command.cmd}</code>}</p>;
 }
 
 export function CopiedTeam({ team, from, onClose }: { team: Team; from: string; onClose: () => void }) {
@@ -35,7 +39,7 @@ export function CopiedTeam({ team, from, onClose }: { team: Team; from: string; 
   return <Dialog title={T("团队已就位", "The team is in place")} onClose={onClose}>
     <p>{T(`照搬了「${from}」的团队和工作方式。两个项目共用这些 Agent 和它们的额度。`, `Taken over from “${from}”, with its way of working. Both projects share these agents and their quota.`)}</p>
     {(team.members ?? []).map((m) => <div key={m.agent_id} className="st ok"><i /><span>{m.name}{m.agent_id === team.planner_id && T("，规划", ", plans")}</span></div>)}
-    {envs.length > 0 && <p className="h">{T(`能运行命令的地方：${list(envs)}`, `Places to run commands: ${list(envs)}`)}</p>}
+    {envs.length > 0 && <p className="h">{T(`环境：${list(envs)}`, `Environments: ${list(envs)}`)}</p>}
     {missing.length > 0 && <div className="st wait"><i /><span>{T(`已经不在了，没有带过来：${list(missing)}`, `No longer there, so left out: ${list(missing)}`)}</span></div>}
     {!team.planner_id && <div className="st wait"><i /><span>{T("这里没有能用的规划者。打开一个 Agent 的设置，让它来规划。", "No agent here can plan yet. Open an agent's settings and let it plan.")}</span></div>}
     <h3>{T("没有照搬的", "Not taken over")}</h3>

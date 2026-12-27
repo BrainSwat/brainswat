@@ -76,6 +76,15 @@ def _more_words(value: Any) -> bool:
     return isinstance(value, dict) and set(value) == {"objective_append"} and _text(value["objective_append"])
 
 
+def _answers(value: Any) -> bool:
+    """To a planner's questions (F91): the places of the chosen options, and own words."""
+    return isinstance(value, list) and all(
+        isinstance(answer, dict) and set(answer) <= {"choices", "text"} and _text(answer.get("text", ""))
+        and isinstance(answer.get("choices", []), list) and all(_number(place) for place in answer.get("choices", []))
+        for answer in value
+    )
+
+
 def _one(*allowed: Any) -> Check:
     return lambda value: any(type(value) is type(one) and value == one for one in allowed)
 
@@ -125,6 +134,9 @@ TABLE: dict[tuple[str, str], Rule] = {
     ("GET", "/api/live/brains"): _LOOK,
     ("GET", "/api/live/inbox"): Rule(query=_PROJECT),
     ("GET", "/api/live/inbox-totals"): _LOOK,
+    ("GET", "/api/live/env-commands"): _LOOK,
+    ("GET", "/api/live/projects"): _LOOK,
+    ("GET", "/api/live/activities"): _LOOK,
     ("GET", "/api/live/events"): Rule(query=_PROJECT),
     ("GET", "/api/live/conversations"): Rule(query={**_PROJECT, "include_archived": _one("true", "false")}),
     ("GET", "/api/live/conversations/{conversation_id}"): _LOOK,
@@ -155,6 +167,7 @@ TABLE: dict[tuple[str, str], Rule] = {
     ("POST", "/api/live/conversations/{conversation_id}/archive"): _ACT,
     ("POST", "/api/live/conversations/{conversation_id}/unarchive"): _ACT,
     ("POST", "/api/live/conversations/{conversation_id}/messages"): Rule(needs=("text",), body={"text": _text, "file_ids": _ids}),
+    ("POST", "/api/live/conversations/{conversation_id}/questions/{message_id}/answer"): Rule(needs=("answers",), body={"answers": _answers}),
     ("POST", "/api/live/conversations/{conversation_id}/stop-turn"): _ACT,
     ("POST", "/api/live/conversations/{conversation_id}/start"): Rule(body={"goal": _text, "title": _text, "from_message_id": _id}),
     ("POST", "/api/live/brains/{brain_id}/messages"): Rule(needs=("project_id", "text"), body={

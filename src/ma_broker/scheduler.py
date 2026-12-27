@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Callable
 from typing import Any
 
 from ma_broker.notifier import WebhookNotifier
@@ -15,14 +16,19 @@ from ma_broker.storage import BrokerStorage
 from ma_core.config import BrokerConfig
 from ma_core.events import JsonlEventLedger
 
+from ma_broker.scheduling.activities import ActivitiesMixin
 from ma_broker.scheduling.events import EventsMixin
 from ma_broker.scheduling.brains import BrainsMixin
 from ma_broker.scheduling.brain_turns import BrainTurnsMixin
 from ma_broker.scheduling.turn_stop import TurnStopMixin
+from ma_broker.scheduling.planner_code import PlannerCodeMixin
 from ma_broker.scheduling.message_files import MessageFilesMixin
 from ma_broker.scheduling.brain_stall import BrainStallMixin, brain_stall_sec_from_env
 from ma_broker.scheduling.projects import ProjectsMixin
+from ma_broker.scheduling.project_list import ProjectListMixin
 from ma_broker.scheduling.pull_requests import PullRequestsMixin
+from ma_broker.scheduling.source_branches import SourceBranchesMixin
+from ma_broker.scheduling.source_changes import SourceChangesMixin
 from ma_broker.scheduling.source_items import SourceItemsMixin
 from ma_broker.scheduling.deliveries import DeliveriesMixin
 from ma_broker.scheduling.upstream import UpstreamMixin
@@ -47,9 +53,11 @@ from ma_broker.scheduling.operator_notify import OperatorNotifyMixin
 from ma_broker.scheduling.timer_rules import TimerRulesMixin
 from ma_broker.scheduling.winding_down import WindingDownMixin
 from ma_broker.scheduling.env_calls import EnvCallsMixin
+from ma_broker.scheduling.env_commands import EnvCommandsMixin
 from ma_broker.scheduling.env_locks import EnvLocksMixin
 from ma_broker.scheduling.memory import MemoryMixin
 from ma_broker.scheduling.phones import PhonesMixin
+from ma_broker.scheduling.questions import QuestionsMixin
 from ma_broker.scheduling.search import SearchMixin
 from ma_broker.scheduling.skills import SkillsMixin
 from ma_broker.scheduling.tailnet import TailnetMixin
@@ -68,9 +76,10 @@ from ma_broker.scheduling.common import (  # noqa: F401  (re-exported)
 class BrokerScheduler(
     EventsMixin, BrainsMixin, BrainTurnsMixin, TurnStopMixin, MessageFilesMixin, BrainStallMixin, ProjectsMixin, RunsMixin, DispatchMixin, ReviewMixin, RecoveryMixin, NodesMixin, NodeImportsMixin,
     LifecycleMixin, MergeChecksMixin, RunChecksMixin, PullRequestsMixin, BranchCleanupMixin, ExplorationMixin, ConversationsMixin, InboxMixin, QuotaRoutingMixin,
-    ProjectDeletionMixin, UpstreamMixin, BaselineSyncMixin, TimerRulesMixin, EnvLocksMixin, EnvCallsMixin,
+    ProjectDeletionMixin, UpstreamMixin, BaselineSyncMixin, TimerRulesMixin, EnvLocksMixin, EnvCallsMixin, EnvCommandsMixin,
     OperatorNotifyMixin, MemoryMixin, TaskNotesMixin, SourceItemsMixin, DeliveriesMixin,
     TaskPermissionMixin, WindingDownMixin, BalanceMixin, TailnetMixin, PhonesMixin, TaskUndoMixin, SearchMixin, SkillsMixin,
+    ActivitiesMixin, PlannerCodeMixin, QuestionsMixin, ProjectListMixin, SourceChangesMixin, SourceBranchesMixin,
 ):
     """Core state machine coordinating Runs, DAG Tasks, Worker Leases, Git Merges, and Circuit Breakers."""
 
@@ -87,6 +96,7 @@ class BrokerScheduler(
         self.ledger = ledger or JsonlEventLedger(config.logs_dir)
         self.notifier = notifier or WebhookNotifier()
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self.code_listeners: list[Callable[[str], None]] = []  # told of a project whose code came in
         self._pages: set[asyncio.Queue[dict[str, Any]]] = set()  # of the above, those that a Studio page listens on
         self.brain_awaiting: Counter[str] = Counter()
         self._worker_queues: dict[str, asyncio.Queue[dict[str, Any]]] = {}
@@ -94,5 +104,8 @@ class BrokerScheduler(
         self._pending_merge_signals: list[tuple[str, str]] = []
         self._busy_deliveries: dict[str, str] = {}  # delivery to project: a step of it runs in this process
         self._delivery_work: dict[tuple[str, str], tuple[Any, dict[str, Any]]] = {}
+        self._undelivered: dict[str, tuple[Any, int | None]] = {}
+        self._start_activities()
         self._start_node_states()
         self._start_env_calls()
+        self._start_source_branches()

@@ -77,6 +77,7 @@ DETAILS = (
     "permission",  # needs_login: only an administrator may sign in here; `command` says how
     "login_failed", "login_timeout",
     "login_address",  # the address to sign in at was not Tailscale's, so it is not shown
+    "not_said",  # userspace: an old version that does not say, so it is only taken for one
     "service",  # error: Tailscale's background service does not answer
     "other_user",  # error: another user of this computer is using Tailscale
     "unreadable",  # error: the program failed or its answer made no sense
@@ -159,8 +160,8 @@ def _peers(data: dict[str, Any], own_user: int) -> tuple[TailscalePeer, ...]:
 def _state(data: dict[str, Any], own: dict[str, Any]) -> tuple[str, str]:
     backend = data.get("BackendState")
     if backend == "Running":
-        if data.get("TUN") is not True:  # it would hand inbound connections to 127.0.0.1
-            return "userspace", ""
+        if (tun := data.get("TUN")) is not True:  # it would hand inbound connections to 127.0.0.1
+            return "userspace", "" if tun is False else "not_said"
         return ("online" if own.get("Online") is True else "offline"), ""
     if backend == "NoState" and os.name == "nt":
         return "stopped", "open_tailscale"  # on Windows it works only while its own program runs in the tray

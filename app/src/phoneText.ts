@@ -6,8 +6,8 @@ import type { Tailnet } from "./types";
 
 /** What stands between a phone and this computer; null when nothing does. */
 export function phonesText({ phones: { enabled, entrance }, tailscale: { state }, install }: Pick<Tailnet, "phones" | "tailscale" | "install">): (Say & { allow?: boolean }) | null {
-  if (state === "userspace") return { tone: "wait", text: T("这台电脑上的 Tailscale 用的是 userspace 网络，不能这样用。原因见上面的「Tailscale」。", "Tailscale on this computer uses userspace networking, which this cannot use. See “Tailscale” above.") };
-  if (state !== "online" && state !== "offline") return { tone: "wait", text: T("这台电脑的 Tailscale 还没有连上。", "Tailscale on this computer is not connected yet."), todo: T("先在上面的「Tailscale」里装好、登录。", "Install it and sign in under “Tailscale” above first.") };
+  if (state === "userspace") return { tone: "wait", text: T("这台电脑上的 Tailscale 用的是 userspace 网络，不能这样用。原因见「Tailscale」那张卡片。", "Tailscale on this computer uses userspace networking, which this cannot use. The card “Tailscale” says why.") };
+  if (state !== "online" && state !== "offline") return { tone: "wait", text: T("这台电脑的 Tailscale 还没有连上。", "Tailscale on this computer is not connected yet."), todo: T("先在「Tailscale」那张卡片上装好、登录。", "Install it and sign in on the card “Tailscale” first.") };
   if (!enabled || entrance.state === "on") return null;
   if (entrance.reason === "firewall") {
     if (install.running) return jobText(install);

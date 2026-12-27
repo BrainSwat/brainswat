@@ -1,5 +1,4 @@
 // Nobody plans in this project, so nothing can be sent: said at the box to write in, with what changes it.
-import { useState } from "react";
 import type { Desk } from "./Actions";
 import { api, q } from "./api";
 import { Menu } from "./controls";
@@ -7,7 +6,6 @@ import { PHONE } from "./frame";
 import { T } from "./i18n";
 import { connecting, useConnections } from "./Knobs";
 import { State } from "./State";
-import { AddToCanvas } from "./Team";
 import { PLANNERS } from "./Tools";
 import type { Entity, Worker } from "./types";
 import { useSay } from "./ui";
@@ -26,7 +24,6 @@ export function plannersToBe(agents: Entity[], workers: Worker[]): { can: Entity
 
 export function NoPlanner({ desk, can, text }: { desk: Desk; can: Entity[]; text: string }) {
   const say = useSay();
-  const [adding, setAdding] = useState(false);
   const busy = useConnections().some((id) => can.some((agent) => agent.id === id));
   const choose = (agent: Entity) => void connecting(agent.id, async () => {
     try { await api(`/api/live/projects/${q(desk.projectId)}/planner`, "PUT", { agent_id: agent.id, plans: true }); } catch (err) { say((err as Error).message, true); }
@@ -34,8 +31,7 @@ export function NoPlanner({ desk, can, text }: { desk: Desk; can: Entity[]; text
   });
   const name = (agent: Entity) => T(`让 ${agent.name} 规划`, `Let ${agent.name} plan`);
   return <div className="ask nobody" role="status"><State is="you" size={14} /><span>{busy ? T("正在接通规划者…", "Connecting the orchestrator…") : text}</span>
-    {!busy && !PHONE && (!can.length ? <button type="button" onClick={() => setAdding(true)}>{T("添加 Agent", "Add an agent")}</button>
+    {!busy && !PHONE && (!can.length ? <button type="button" onClick={desk.add}>{T("添加 Agent", "Add an agent")}</button>
       : can.length === 1 ? <button type="button" onClick={() => choose(can[0]!)}>{name(can[0]!)}</button>
-        : <Menu align="end" trigger={<button type="button">{T("选一个来规划", "Choose who plans")}</button>} entries={can.map((agent) => ({ id: agent.id, label: agent.name, onPick: () => choose(agent) }))} />)}
-    {adding && <AddToCanvas desk={desk} onClose={() => setAdding(false)} />}</div>;
+        : <Menu align="end" trigger={<button type="button">{T("选一个来规划", "Choose who plans")}</button>} entries={can.map((agent) => ({ id: agent.id, label: agent.name, onPick: () => choose(agent) }))} />)}</div>;
 }

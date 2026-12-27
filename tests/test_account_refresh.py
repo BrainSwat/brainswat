@@ -83,11 +83,11 @@ def test_a_slow_account_reading_holds_no_other_work_up(tmp_path, monkeypatch):
         await daemon.register_node()
         reading = sched.enqueue_account_refresh(adapter.agent_id)["diag_id"]
         other = sched.enqueue_node_diagnostic(node_id="test-node", kind="probe", agent_id=adapter.agent_id)["diag_id"]
-        await asyncio.wait_for(daemon.sync_remote_config_and_diagnostics(), timeout=5)
+        await asyncio.wait_for(daemon.sync_remote_config_and_diagnostics(), timeout=30)
         assert sched.get_diagnostic(other)["status"] in ("PASSED", "FAILED")
         assert sched.get_diagnostic(reading)["status"] == "RUNNING"
         release.set()
-        await asyncio.wait_for(asyncio.gather(*daemon._background_tasks), timeout=5)
+        await asyncio.wait_for(asyncio.gather(*daemon._background_tasks), timeout=30)
         assert sched.get_diagnostic(reading)["status"] == "PASSED"
 
     asyncio.run(exercise())

@@ -6,6 +6,10 @@ there, and fast-forward the target only when every required command exits 0. The
 switched to another branch; it only moves when the target is checked out there and the fast-forward lands. Every
 failure path removes the temporary worktree, branch and ref, so the source repository keeps no half-done state.
 
+A folder with uncommitted changes is refused, unless they came along when the project was opened (`uncommitted.py`): the
+integration branch then has them as a commit of its own, and the folder usually still has them too. It takes the result as
+long as nothing somebody changed since would be lost (`fit`).
+
 Uses only Git 2.25 features (`worktree add -b`, `merge --ff-only`; no `switch`/`restore`).
 """
 
@@ -18,19 +22,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ma_core.messages import english, msg
+from ma_git.uncommitted import IN_PROGRESS_MARKERS, Fit, Folder, NotTaken
 
 
 LAND_BRANCH_PREFIX = "ma-land/"
 LAND_REF_PREFIX = "refs/ma-land/"
 FALLBACK_IDENTITY = ("-c", "user.name=BrainSwat", "-c", "user.email=brainswat@localhost")
-IN_PROGRESS_MARKERS = {
-    "MERGE_HEAD": "land.marker.merge",
-    "CHERRY_PICK_HEAD": "land.marker.cherry_pick",
-    "REVERT_HEAD": "land.marker.revert",
-    "rebase-merge": "land.marker.rebase",
-    "rebase-apply": "land.marker.rebase_am",
-    "BISECT_LOG": "land.marker.bisect",
-}
 
 # verify(worktree) -> (all required passed, per-command results with name/cmd/exit_code/output_tail)
 Verify = Callable[[Path], tuple[bool, list[dict[str, Any]]]]
@@ -73,7 +70,8 @@ def land_main(
 
     Outcomes: `landed`, `up_to_date`, `conflict`, `verification_failed`, `main_moved`, `error`.
     """
-    env = {**os.environ, "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"}
+    # Asking for the status must not write the index: a refused landing leaves everything as it was.
+    env = {**os.environ, "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
     integration_ref = "refs/heads/" + integration_branch.removeprefix("refs/heads/")
     main_name = main_branch.removeprefix("refs/heads/")
     main_ref = f"refs/heads/{main_name}"
@@ -99,11 +97,13 @@ def land_main(
         raise LandRefused("land.source_not_repo", path=str(source_path))
     repo = Path(top.stdout.strip())
 
-    def refuse_unless_switchable(worktree: Path) -> None:
+    def refuse_unless_switchable(worktree: Path, *, dirty_too: bool = True) -> None:
         for marker, label in IN_PROGRESS_MARKERS.items():
             marker_path = git(worktree, "rev-parse", "--git-path", marker).stdout.strip()
             if marker_path and (worktree / marker_path if not Path(marker_path).is_absolute() else Path(marker_path)).exists():
                 raise LandRefused("land.in_progress", worktree=str(worktree), operation=msg(label))
+        if not dirty_too:
+            return
         dirty = git(worktree, "status", "--porcelain", "--untracked-files=no")
         if dirty.returncode:
             raise LandRefused("land.status_unreadable", worktree=str(worktree), error=_tail(dirty.stderr, 300))
@@ -111,7 +111,6 @@ def land_main(
             files = [line[3:] for line in dirty.stdout.splitlines()][:20]
             raise LandRefused("land.dirty", worktree=str(worktree), files=", ".join(files))
 
-    refuse_unless_switchable(repo)
     old_main = git(repo, "rev-parse", "--verify", "--quiet", f"{main_ref}^{{commit}}")
     if old_main.returncode:
         raise LandRefused("land.no_branch", branch=main_name)
@@ -129,8 +128,28 @@ def land_main(
             current = Path(line[len("worktree "):])
         elif line == f"branch {main_ref}" and current is not None:
             main_checkout = current
-    if main_checkout is not None and main_checkout.resolve() != repo.resolve():
-        refuse_unless_switchable(main_checkout)
+    # The user's own changes that came along and are not on the target yet: the folder may still have them. Looked at before
+    # anything is written, and again about the merge itself, right before the folder is.
+    taken: list[str] = []
+    folder: Folder | None = None
+
+    def fits(target: str, only: set[str] | None = None) -> Fit:
+        fitted = folder.fit(old_main_sha, taken, target, only=only)
+        if fitted.in_the_way:
+            shown = ", ".join(fitted.in_the_way[:5]) + (" …" if len(fitted.in_the_way) > 5 else "")
+            raise LandRefused("land.edited_since", worktree=str(main_checkout), files=shown)
+        return fitted
+
+    if main_checkout is not None:
+        planned = git(bare_repo, "rev-parse", "--verify", "--quiet", f"{integration_ref}^{{commit}}").stdout.strip()
+        try:
+            folder = Folder(main_checkout, Path(bare_repo).resolve())
+            taken = folder.taken(old_main_sha, planned) if planned else []
+            refuse_unless_switchable(main_checkout, dirty_too=not taken)
+            if taken:
+                fits(planned, folder.changed_by(old_main_sha, planned))
+        except NotTaken as exc:
+            raise LandRefused("land.status_unreadable", worktree=str(main_checkout), error=str(exc)) from exc
 
     # --- Fetch the integration commit. ---
     progress("fetch")
@@ -199,13 +218,18 @@ def land_main(
                 "main_moved", "land.main_moved", branch=main_name, old=old_main_sha[:8], new=now_main[:8],
             )}
         if main_checkout is not None:
-            refuse_unless_switchable(main_checkout)
+            refuse_unless_switchable(main_checkout, dirty_too=not taken)
             head = git(main_checkout, "symbolic-ref", "--quiet", "HEAD").stdout.strip()
             if head != main_ref:
                 return {**result, **_said(
                     "main_moved", "land.checkout_moved", checkout=str(main_checkout), branch=main_name,
                 )}
-            moved = git(main_checkout, "merge", "--ff-only", "--quiet", merge_sha)
+            if taken:
+                kept = folder.bring_in(old_main_sha, fits(merge_sha), merge_sha, f"BrainSwat land {job_id}",
+                                       keep_ref=f"refs/bswat/staged/{job_id}")
+                if kept:
+                    result["kept_staged"] = kept
+            moved = git(main_checkout, "merge", "--ff-only", "--quiet", merge_sha)  # nothing left to do after `bring_in`
         else:
             moved = git(repo, "update-ref", "-m", f"BrainSwat land {job_id}", main_ref, merge_sha, old_main_sha)
         if moved.returncode:
@@ -223,6 +247,8 @@ def land_main(
                 {"pushed": True, "remote": "origin"} if pushed.returncode == 0
                 else {"pushed": False, "error": _tail(pushed.stdout + pushed.stderr, 800)}
             )
+    except NotTaken as exc:
+        return {**result, **_said("error", "land.ff_failed", branch=main_name, error=str(exc))}
     except LandRefused as exc:
         return {**result, "outcome": "error", "message": str(exc), "message_i18n": exc.i18n}
     finally:

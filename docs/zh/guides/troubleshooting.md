@@ -2,9 +2,11 @@
 
 [English](../../en/guides/troubleshooting.md) · 中文
 
+照你看到的，在表里找：[安装和启动](#安装和启动)、[从别的设备打开页面](#从别的设备打开页面)、[Agent 和任务](#agent-和任务)、[规划者](#规划者)。没有的话，告诉我们。BrainSwat 是什么、能做什么，这类问题在[常见问题](../faq.md)里。
+
 ## 反馈问题
 
-点左下角「设置」→「反馈问题」。写一句哪里不对，点「复制反馈」发给我们，或者点「去 GitHub 提交」。有需要时附上「下载诊断文件」得到的文件。页面打不开时，在终端里生成它：
+点左下角「设置」→「反馈问题」。写一句哪里不对，点「去 GitHub 提交」：GitHub 会打开一张填好的表，在那里点提交。要有 GitHub 账号，提交的内容是公开的。点「复制」可以把同样的内容粘贴到别处。说不清时，把「下载诊断文件」得到的文件拖进那张表。页面打不开时，在终端里生成它：
 
 ```bash
 bswat diagnostics --data-dir ~/ma-data
@@ -29,6 +31,7 @@ bswat diagnostics --data-dir ~/ma-data
 | 现象 | 处理 |
 | --- | --- |
 | 别的电脑或手机完全打不开 | BrainSwat 默认只接受本机访问。手机要先[添加](remote-access.md#用手机打开)，别的电脑见[用网址打开](remote-access.md#用网址打开)；要加电脑来干活，见[加一台电脑](add-a-machine.md) |
+| 「你 Tailscale 网络里的其他设备，不用登录就能操作这里的 BrainSwat」 | 见 [Tailscale 用 userspace 网络时](remote-access.md#tailscale-用-userspace-网络时) |
 | 「登录」窗口要口令 | 在运行 BrainSwat 的电脑上执行 `bswat login`，把口令贴过来 |
 | 「口令不对」 | 重新完整地复制一遍。那台电脑上有几份 BrainSwat 时，给 `bswat login` 加上这一份的 `--name` 或 `--data-dir` |
 | 「二维码过期了。」 | 点「再生成一个」。一个码只能用一次，几分钟内有效 |
@@ -43,8 +46,8 @@ bswat diagnostics --data-dir ~/ma-data
 | --- | --- |
 | 「没有登录，还不能干活」或「登录失效，已暂停」 | 点它卡片上的「登录」，有「继续」时再点「继续」。它在别的电脑上时，到那台电脑上，用运行 Worker 的那个用户执行页面上写的命令 |
 | 点了「登录」，浏览器没有反应 | 点「再打开登录页」或「在终端里登录」。BrainSwat 在没有桌面的服务器上时，在那台服务器上执行页面上写的命令 |
-| 装好了 Agent，这里却没有 | 在「电脑」里点「重新检查」。还是没有时：Linux 和 WSL 上重新运行一次 `bswat service install`，带上原来的参数，因为后台服务记的是安装时的 PATH；Windows 上运行 `bswat service restart`；用的是 Windows 程序时，从它的图标退出，再打开 |
-| 安装没成功 | 原因写在那个 Agent 旁边，点「看安装程序说了什么」能看到最后几行输出。连不上下载网站时，检查网络或代理。WorkBuddy 和 DeepSeek Harness 需要的 Node.js 由 BrainSwat 自己下载，[拿不到时](acp-agents.md#nodejs)可以自己安装 |
+| 装好了 Agent，这里却没有 | 在「电脑」里，点那台电脑的「⋯」→「重新检查」。还是没有时：Linux 和 WSL 上重新运行一次 `bswat service install`，带上原来的参数，因为后台服务记的是安装时的 PATH；Windows 上运行 `bswat service restart`；用的是 Windows 程序时，从它的图标退出，再打开 |
+| 安装没成功 | 原因写在那个 Agent 旁边，点「再试一次」重来；展开「安装程序说了什么」能看到最后几行输出。连不上下载网站时，检查网络或代理。WorkBuddy 和 DeepSeek Harness 需要的 Node.js 由 BrainSwat 自己下载，[拿不到时](acp-agents.md#nodejs)可以自己安装 |
 | 「额度用完，… 重置」 | 到时间它的任务会自己继续。想早点继续，有「改派给 …」时点它。以后遇到时怎么办，在[项目的设置](brain-and-autonomy.md#省着用额度)里选 |
 | 「余额用完，等充值」 | 给账户充值，几分钟内会自己接着做；没有的话点「继续」 |
 | Claude Code 不显示额度 | 它只在做任务时报告额度，先让它做一个任务 |
@@ -71,6 +74,7 @@ bswat diagnostics --data-dir ~/ma-data
 | 反复不通过 | 在你自己的文件夹里跑一遍这条命令。那里也不通过，就是命令写错了：在项目卡片的「设置」里改，或者只为这个任务改：「再做一次…」→「改验收命令」 |
 | 验收命令找不到 pytest 等工具 | 项目有自己的依赖，见[验收](verification.md#项目有自己的依赖时) |
 | 「连续出错，已暂停」 | 看失败的任务，修好原因，再点「继续」 |
+| 「… 单独通过，合到一起后没过」 | 和别的任务的改动合到一起后验收没通过，所以没有合进去。细节里有那条验收的输出。点「打回重做」，Agent 会在最新的代码上接着改 |
 | 「… 合入时冲突」 | 两个任务改了同样的几行。点「打回重做」，Agent 会在最新的代码上解决 |
 
 **Agent 自己的程序报的错**
@@ -98,3 +102,8 @@ bswat diagnostics --data-dir ~/ma-data
 | --- | --- |
 | 没有 `ma-broker` 工具 | 重启 Claude Code，并允许 `.mcp.json` 里的 `ma-broker` |
 | 改了画布，它好像不知道 | 让它重新读一次 Brain 说明 |
+
+## 接下来
+
+- 还是不行，看[怎么求助](../../../.github/SUPPORT.md)（英文），写明这些我们才帮得上
+- 用命令行运行 BrainSwat 时，看[命令和参数](../reference/cli.md)

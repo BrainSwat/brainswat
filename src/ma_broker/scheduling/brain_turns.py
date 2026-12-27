@@ -40,11 +40,14 @@ from functools import cached_property
 from sqlite3 import Connection
 from typing import Any
 
+from ma_broker.scheduling.activities import transfer_error
 from ma_broker.scheduling.common import ACTIONABLE_EVENT_TYPES, NO_TEXT, StateConflictError, event_decision_fields
 from ma_broker.scheduling.dispatch import _WORKER_STALE_AFTER_SEC
 from ma_broker.scheduling.events import matches_awaited_event
 from ma_broker.scheduling.lifecycle import OPEN_RUN_STATUSES
 from ma_broker.scheduling.message_files import TURN_FILES_CAPABILITY
+from ma_broker.scheduling.planner_code import CODE_TRANSFER_CAPABILITY
+from ma_broker.scheduling.progress import sanitize_transfer
 from ma_broker.scheduling.task_scope import review_blocks_queued_in_tx
 from ma_broker.scheduling.turn_stop import TURN_STOPPED
 from ma_core.config import utc_now_iso
@@ -374,6 +377,7 @@ class BrainTurnsMixin:
                 row["brain_id"]: row["turn_finished_at"] for row in conn.execute(
                     "SELECT * FROM brains b WHERE managed = 1 AND turn_executor IS NOT NULL AND revoked_at IS NULL"
                     " AND driver_state = 'IDLE' AND lease_holder IS NULL AND turn_wake = 0 AND turn_failures = 0"
+                    " AND code_holds_json IS NULL"
                     " AND turn_finished_at IS NOT NULL AND EXISTS (SELECT 1 FROM runs r WHERE r.owner_brain_id = b.brain_id"
                     " AND r.status IN ('PLANNING', 'ACTIVE') AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.run_id = r.run_id))"
                 ).fetchall() if not self._brain_turn_backlog(conn, dict(row), upto)
@@ -437,8 +441,11 @@ class BrainTurnsMixin:
     def _brain_turn_backlog(
         self, conn: Connection, brain: dict[str, Any], upto: int,
     ) -> list[dict[str, Any]]:
-        """Actionable events after the Brain's turn cursor that are addressed to it or concern a run it owns."""
+        """Actionable events after the Brain's turn cursor that are addressed to it or concern a run it owns, and the
+        earlier ones that waited for code and can go on (B212)."""
         brain_id = brain["brain_id"]
+        holds = self.storage.loads(brain.get("code_holds_json"), [])
+        held = [seq for hold in holds for seq in hold["event_seqs"]]
         owners: dict[str, Any] = {}
         aborted: dict[str, bool] = {}
         threads: dict[str, str | None] = {}
@@ -446,8 +453,9 @@ class BrainTurnsMixin:
         backlog: list[dict[str, Any]] = []
         for project_id in self.storage.loads(brain["project_ids_json"], []):
             rows = conn.execute(
-                "SELECT seq, event_json FROM events WHERE project_id = ? AND seq > ? AND seq <= ? ORDER BY seq",
-                (project_id, brain["turn_seq"], upto),
+                f"SELECT seq, event_json FROM events WHERE project_id = ? AND seq <= ? AND (seq > ?"
+                f" OR seq IN ({', '.join('?' for _ in held)})) ORDER BY seq",
+                (project_id, upto, brain["turn_seq"], *held),
             ).fetchall()
             for row in rows:
                 evt = self.storage.loads(row["event_json"])
@@ -484,7 +492,7 @@ class BrainTurnsMixin:
                         continue  # the operator gave the conversation to another planner, with what was unread
                 backlog.append(evt)
         backlog.sort(key=lambda evt: evt["seq"])
-        return backlog
+        return self._without_held(conn, backlog, holds)
 
     @staticmethod
     def _completion_reported_in_tx(conn: Connection, evt: dict[str, Any], brain_id: str) -> bool:
@@ -673,10 +681,14 @@ class BrainTurnsMixin:
                     " WHERE diag_id = ? AND status IN ('PENDING', 'RUNNING')",
                     (self.storage.dumps({"status": "FAILED", "summary": english(summary), "checks": []}), utc_now_iso(), diag_id),
                 )
-                stop = self._turn_stop_asked_in_tx(conn, diag_id)
+                payload = self._turn_payload_in_tx(conn, diag_id)
+                stopped = bool(payload.get("stop_requested_at"))
+                # Nothing more came of its code, or its Worker is gone: the model had not begun.
+                waiting = [pid for pid, one in (payload.get("transfers") or {}).items() if one["state"] == "running"]
                 events += self._finish_brain_turn(
                     conn, brain, diag_id, ok=False, detail=summary, session_id=None,
-                    upto=stop and stop["last_event_seq"], now_ts=now_ts, stopped=stop is not None,
+                    upto=payload.get("last_event_seq") if stopped or waiting else None, now_ts=now_ts, stopped=stopped,
+                    no_code=dict.fromkeys(waiting, {"code": "interrupted", "message": ""}),
                 )
                 brain = dict(conn.execute("SELECT * FROM brains WHERE brain_id = ?", (brain["brain_id"],)).fetchone())
             if not brain["managed"] or brain["driver_state"] == "CIRCUIT_OPEN":
@@ -724,6 +736,22 @@ class BrainTurnsMixin:
                     if index and event["event_type"] == "run.planning_requested":
                         shown = shown[:index]
                         break
+            cursor = upto if len(backlog) == len(shown) else shown[-1]["seq"]
+            about = {self._turn_project_in_tx(conn, conversation_id, shown)} if conversation_id is not None else {
+                evt.get("project_id") for evt in shown
+            }
+            if shown and self._first_code_coming_in_tx(conn, about):
+                self._keep_for_code_in_tx(
+                    conn, brain, event_seqs=[evt["seq"] for evt in shown], conversation_id=conversation_id,
+                    project_ids=sorted(about), error=None,
+                )
+                waits = columns(msg("brain.waits_for_import"))
+                conn.execute(
+                    "UPDATE brains SET turn_seq = MAX(turn_seq, ?), driver_state = 'IDLE', driver_detail = ?,"
+                    " driver_detail_i18n = ?, driver_updated_at = ? WHERE brain_id = ?",
+                    (cursor, *waits, utc_now_iso(), brain["brain_id"]),
+                )
+                continue
             if not brain["turn_wake"] and len(shown) == len(backlog) and self._holds_reviews_in_tx(conn, shown, now_ts):
                 holding = columns(msg("brain.holding", minutes=REVIEW_HOLD_SEC // 60))
                 conn.execute(
@@ -751,7 +779,6 @@ class BrainTurnsMixin:
                             brain_id, brain["managed_node_id"], refresh_event["seq"], deadline, diag_ids, queued,
                         ))
                         continue
-            cursor = upto if len(backlog) == len(shown) else shown[-1]["seq"]
             diag = self._start_brain_turn(conn, brain, shown, cursor, now_ts, events, conversation_id=conversation_id)
             started.append(diag)
             events.append(self._emit_event(
@@ -773,6 +800,7 @@ class BrainTurnsMixin:
         ).fetchall()
         for row in rows:
             events += self._drop_turn_in_tx(conn, dict(row), msg("brain.worker_restarted"), now_ts)
+        self._fetches_of_restarted_worker_in_tx(conn, node_id)
         return events
 
     def _drop_turn_in_tx(
@@ -849,12 +877,11 @@ class BrainTurnsMixin:
             conn, brain, conversation_id, shown, session_id, capable=CODE_COPY_CAPABILITY in capabilities,
         )
         activation = self._brain_activation(brain["brain_id"]) or {}
-        settings = self.storage.loads(activation.get("payload_json"), {})
         turn_project = self._turn_project_in_tx(conn, conversation_id, shown)
         payload = {
             "brain_id": brain["brain_id"], "cli": brain["turn_executor"], "workdir": brain["managed_workdir"],
             "session_id": session_id, "timeout_sec": BRAIN_TURN_TIMEOUT_SEC, "last_event_seq": cursor,
-            "event_seqs": [evt["seq"] for evt in shown], "broker_url": settings.get("broker_url"),
+            "event_seqs": [evt["seq"] for evt in shown],
             # F55: events after this one happened during the turn (its `reply_to_operator` calls).
             "event_mark": int(conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]),
             "prompt": brain_turn_prompt(
@@ -871,6 +898,8 @@ class BrainTurnsMixin:
         }
         if CODE_COPY_CAPABILITY in capabilities:
             payload.update(code=code, project_ids=project_ids)
+        if CODE_TRANSFER_CAPABILITY in capabilities:
+            payload["code_wait"] = True
         if conversation_id is not None:
             # After a failed turn a picture is only named: a model that refuses it would fail every retry.
             sees = not brain["turn_failures"] and self.planner_files(brain["brain_id"])["pictures"]
@@ -1089,20 +1118,24 @@ class BrainTurnsMixin:
         self, conn: Connection, brain: dict[str, Any], diag_id: str, *, ok: bool, detail: str | dict[str, Any],
         session_id: str | None, upto: int | None, now_ts: float, counts: bool = True,
         quota: tuple[str, float | None] | None = None, sign_in: bool = False, stopped: bool = False,
+        no_code: dict[str, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """Release the lease held by `diag_id` and record the outcome; a stale holder changes nothing. A failure
         that is not the Brain's (`counts=False`: its Worker restarted) leaves the consecutive-failure count alone.
         `quota` (the provider's words, and when its limit lifts) makes the Brain wait for that time instead.
         `sign_in`: the CLI's sign-in is missing or was refused. No later try can succeed, so the breaker opens at once.
-        `stopped`: the operator ended it. What it was started for (`upto`) is done with, and nothing is tried again."""
+        `stopped`: the operator ended it. What it was started for (`upto`) is done with, and nothing is tried again.
+        `no_code`: by project, why the code it is about did not come. Its model never ran, so it is no failure, and what
+        it was started for waits for the code (B212)."""
         if brain["lease_holder"] != diag_id:
             return []
-        if stopped:
+        no_code = None if stopped else no_code
+        if stopped or no_code:
             ok = counts = sign_in = False
             quota = None
         if session_id is not None and not _SESSION_ID.fullmatch(session_id):
             session_id = None
-        quota_waits = 0 if ok or stopped else brain["turn_quota_waits"] + (1 if quota else 0)
+        quota_waits = brain["turn_quota_waits"] if no_code else 0 if ok or stopped else brain["turn_quota_waits"] + (1 if quota else 0)
         waiting = quota is not None and not ok and quota_waits <= QUOTA_MAX_WAITS
         resume_at: float | None = None
         if waiting:
@@ -1119,7 +1152,7 @@ class BrainTurnsMixin:
             failures = max(failures, BRAIN_TURN_MAX_FAILURES)
         if not brain["managed"]:
             state = "STOPPED"
-        elif ok or stopped:
+        elif ok or stopped or no_code:
             state = "IDLE"
         else:
             state = "CIRCUIT_OPEN" if failures >= BRAIN_TURN_MAX_FAILURES else "FAILED"
@@ -1128,6 +1161,8 @@ class BrainTurnsMixin:
             shown: str | dict[str, Any] = msg("brain.idle")
         elif stopped:
             shown = msg("brain.turn_stopped")
+        elif no_code:
+            shown = msg("brain.no_code", reason=transfer_error(**next(iter(no_code.values())))["message"])
         elif not counts:
             shown = detail
         elif sign_in:
@@ -1137,6 +1172,7 @@ class BrainTurnsMixin:
         else:
             shown = msg("brain.turn_failed", failures=failures, limit=BRAIN_TURN_MAX_FAILURES, detail=detail)
         events: list[dict[str, Any]] = []
+        over = ok or stopped or bool(no_code)  # the cursor goes on
         conversation_id = brain.get("turn_conversation_id")
         brain_session = session_id
         if brain.get("turn_instructions_hash") is not None:
@@ -1174,9 +1210,17 @@ class BrainTurnsMixin:
                quota_detail = ?, quota_resume_at = ?, turn_quota_waits = ?, turn_conversation_id = NULL,
                turn_instructions_hash = NULL,
                turn_wake = CASE WHEN ? THEN 0 ELSE turn_wake END WHERE brain_id = ?""",
-            (failures, upto if (ok or stopped) and upto is not None else 0, now_ts, state, *columns(shown), utc_now_iso(),
-             brain_session, quota[0] if waiting else None, resume_at, quota_waits, ok or stopped, brain["brain_id"]),
+            (failures, upto if over and upto is not None else 0, now_ts, state, *columns(shown), utc_now_iso(),
+             brain_session, quota[0] if waiting else None, resume_at, quota_waits, over, brain["brain_id"]),
         )
+        event_seqs = self._turn_payload_in_tx(conn, diag_id).get("event_seqs") or []
+        if no_code:
+            self._keep_for_code_in_tx(
+                conn, brain, event_seqs=event_seqs, conversation_id=conversation_id, project_ids=sorted(no_code),
+                error=next(iter(no_code.values())),
+            )
+        else:
+            self._settle_code_holds_in_tx(conn, brain["brain_id"], event_seqs, done=over)
         if stopped:
             project = conn.execute(
                 "SELECT project_id FROM conversations WHERE conversation_id = ?", (conversation_id,),
@@ -1198,6 +1242,12 @@ class BrainTurnsMixin:
                 actor_id="brain_turns", summary=f"Brain '{brain['brain_id']}': {english(detail)}"[:450],
                 payload={"brain_id": brain["brain_id"], "diag_id": diag_id, "resume_at": resume_at,
                          "waits": quota_waits},
+            )]
+        if no_code:
+            return events + [self._emit_event(
+                conn=conn, event_type="brain.no_code", severity="WARN", project_id="_global", actor_kind="broker",
+                actor_id="brain_turns", summary=f"Brain '{brain['brain_id']}': {english(shown)}"[:450],
+                payload={"brain_id": brain["brain_id"], "diag_id": diag_id, "project_ids": sorted(no_code)},
             )]
         event_type = "brain.turns_circuit_open" if state == "CIRCUIT_OPEN" else "brain.turn_failed"
         return events + [self._emit_event(
@@ -1234,6 +1284,11 @@ class BrainTurnsMixin:
         payload = self.storage.loads(row["payload_json"], {})
         session_id = result.get("session_id")
         ok = passed and result.get("turn_state") == "IDLE"
+        failed = result.get("code_failed") if result.get("turn_state") == "NO_CODE" else None
+        no_code = {
+            item["project_id"]: sanitize_transfer({"state": "failed", "error": failed[item["project_id"]]})["error"]
+            for item in payload.get("code") or [] if isinstance(failed, dict) and item["project_id"] in failed
+        }
         # One that had finished by itself when the stop came is finished; anything else it ended with is the stop.
         stopped = not ok and (bool(payload.get("stop_requested_at")) or result.get("turn_state") == "STOPPED")
         reply = result.get("turn_reply")
@@ -1250,7 +1305,7 @@ class BrainTurnsMixin:
             detail=str(result.get("turn_detail") or result.get("summary") or "")[:300],
             session_id=session_id if isinstance(session_id, str) and session_id else None,
             upto=payload.get("last_event_seq"), now_ts=time.time(), quota=_turn_quota(result.get("quota")),
-            sign_in=result.get("sign_in") is True, stopped=stopped,
+            sign_in=result.get("sign_in") is True, stopped=stopped, no_code=no_code,
         )
         if ok and brain["turn_conversation_id"] is not None:
             self._files_given_in_tx(conn, brain["turn_conversation_id"], result.get("files_told"))
@@ -1374,6 +1429,8 @@ class BrainTurnsMixin:
                 ).rowcount
                 if not updated:
                     raise StateConflictError(f"Brain turn '{diag_id}' is over")
+            if "code_ready" in found and self._turn_payload_in_tx(conn, diag_id).get("code_wait"):
+                self._renew_turn_in_tx(conn, diag_id, time.time())
             if found:
                 return {"diag_id": diag_id, **{field: len(value) for field, value in found.items()}}
             brain = conn.execute(
@@ -1389,6 +1446,14 @@ class BrainTurnsMixin:
         if (before.get("count"), before.get("steps")) != (live["count"], steps):
             self._tell_pages("brain.steps", brain["project_id"])
         return {"diag_id": diag_id, "steps": len(steps)}
+
+    @staticmethod
+    def _renew_turn_in_tx(conn: Connection, diag_id: str, now_ts: float) -> bool:
+        """The turn's code got further: it has its whole time again."""
+        return conn.execute(
+            "UPDATE brains SET lease_expires_at = MAX(lease_expires_at, ?) WHERE lease_holder = ?",
+            (now_ts + BRAIN_TURN_TIMEOUT_SEC + BRAIN_TURN_LEASE_GRACE_SEC, diag_id),
+        ).rowcount == 1
 
     def _record_turn_reply_in_tx(
         self, conn: Connection, brain: dict[str, Any], diag: dict[str, Any], text: str, result: dict[str, Any],
@@ -1490,6 +1555,7 @@ class BrainTurnsMixin:
             # (Re)starting closes the breaker. The first turn opens a new session unless one is recorded here.
             state = "TURN_RUNNING" if brain["lease_holder"] else "IDLE"
             cursor = brain["turn_seq"]
+            self._give_back_in_tx(conn, brain_id=brain["brain_id"])
             # One that the operator starts again looks around once. One that was only just made a planner does nothing
             # until somebody asks it something, unless work waits for it already.
             wake = bool(brain["turn_executor"])
@@ -1520,6 +1586,8 @@ class BrainTurnsMixin:
                  now, wake, brain["session_id"] if same_location else None, cursor,
                  executor_type == "claude_code" and bool(brain["driver_diag_id"]), brain["brain_id"]),
             )
+        for project_id in self.storage.loads(brain["project_ids_json"], []):
+            self._fetch_code_in_tx(conn, brain["brain_id"], project_id, asked=False)
         return {
             "kind": "brain_turns", "brain_id": brain["brain_id"], "agent_id": agent_id, "node_id": node_id,
             "status": state, "driver_state": state,

@@ -22,7 +22,9 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, AsyncIterator, Iterator
 
 from ma_core.permission_levels import EDIT, EDIT_NET, FULL, LEVELS, READ
-from ma_worker.adapters.account import ExecutorAccount, QuotaWindow, account_result, normalize_utc, read_account_cli
+from ma_worker.adapters.account import (
+    ExecutorAccount, Identity, QuotaWindow, account_result, identity_from, normalize_utc, read_account_cli,
+)
 from ma_worker.adapters.base import (
     add_usage,
     ExecutionEvent,
@@ -53,6 +55,7 @@ from ma_worker.balance import LastBalance, claude_code_key, read_key_balance
 from ma_worker.claude_provider import run_env
 from ma_worker.discovery import discover_cli_models, discover_cli_version
 from ma_worker.harness import _SHELL_ASSIGNMENT, verification_command_segments
+from ma_worker.push_guard import numbered_git_settings
 from ma_worker.sandbox_placeholders import remove_placeholders
 from ma_worker.skills import CLAUDE_SETTINGS, claude_read_rule
 from ma_worker.win_job import ManagedProcess, spawn_managed_process
@@ -439,6 +442,7 @@ class ClaudeCodeCliAdapter(ExecutorAdapter):
         source = "claude auth status"
         output, error = await read_account_cli([shutil.which(self.claude_bin) or self.claude_bin, "auth", "status"])
         mode = "unknown"
+        whose: Identity | None = None
         if not error:
             try:
                 status = json.loads(output)
@@ -449,6 +453,10 @@ class ClaudeCodeCliAdapter(ExecutorAdapter):
                 method = status.get("authMethod")
                 if method == "claude.ai":
                     mode = "subscription"
+                    whose = identity_from(
+                        email=status.get("email"), plan=status.get("subscriptionType"),
+                        organization=status.get("orgName"), expires_at=status.get("loginExpiresAt"),
+                    )
                 elif method in ("api_key", "api_key_helper", "oauth_token", "third_party", "console"):
                     mode = "api"
         key = await asyncio.to_thread(claude_code_key)
@@ -460,15 +468,19 @@ class ClaudeCodeCliAdapter(ExecutorAdapter):
             windows, observed_at = self._stream_quota
             return account_result(
                 "claude stream", mode, windows=windows,
-                observed_at=observed_at.isoformat().replace("+00:00", "Z"), error=error,
+                observed_at=observed_at.isoformat().replace("+00:00", "Z"), error=error, identity=whose,
             )
-        return account_result(source, mode, error=error)
+        return account_result(source, mode, error=error, identity=whose)
 
     def _launch_env(self, invocation: ExecutionInvocation | None = None) -> dict[str, str]:
         # The user settings stay out of a run (`--setting-sources`), but not the sign-in another provider's set-up
         # keeps there. They win over the environment, as they do in the CLI itself.
-        caches = package_cache_env(invocation) if invocation is not None and self._confined(invocation) else {}
-        return {**super()._launch_env(invocation), **caches, **run_env()}
+        env = super()._launch_env(invocation)
+        if invocation is not None and self._confined(invocation):
+            env |= package_cache_env(invocation)
+            if invocation.push_guard:  # its sandbox drops the other form
+                env |= numbered_git_settings(env, invocation.push_guard)
+        return {**env, **run_env()}
 
     def _confined(self, invocation: ExecutionInvocation) -> bool:
         """Whether this run's commands go through the OS sandbox. Until a probe has said that there is none they do:

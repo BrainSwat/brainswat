@@ -19,8 +19,12 @@ kbd{margin-left:auto;font:var(--t12) var(--mono);color:var(--ink3)}
 mark,::highlight(sought){background-color:var(--found);color:inherit}
 .appearance{display:grid;gap:6px;padding:8px;margin-top:4px;border-top:1px solid var(--line)}.appearance small{color:var(--ink3)}
 main{position:relative;height:calc(100% - 16px);isolation:isolate;overflow:clip;margin:8px 8px 8px 0;border-radius:var(--r3);background:var(--stage);box-shadow:0 0 0 1px var(--line),var(--lift)}.bareapp main{margin-left:8px}
-main.bare,.veil{display:grid;place-items:center;align-content:center;padding:16px;overflow:auto}.veil{position:absolute;inset:0;z-index:5;background:color-mix(in srgb,var(--stage) 78%,transparent)}
-.banners{position:absolute;left:50%;top:12px;z-index:8;display:grid;gap:8px;justify-items:center;transform:translateX(-50%)}.banner{display:flex;gap:8px;align-items:center;padding:8px 14px;border-radius:var(--pill);background:var(--pop);box-shadow:var(--float)}
+.body>.bare,main.bare,.veil{display:grid;place-items:center;align-content:center;padding:16px;overflow:auto}.body>.bare{height:100%}.veil{position:absolute;inset:0;z-index:5;background:color-mix(in srgb,var(--stage) 78%,transparent)}
+.banners{position:absolute;left:12px;right:calc(var(--right,0px) + 12px);top:12px;z-index:8;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;justify-items:center;pointer-events:none}.banner{display:flex;gap:8px;align-items:center;max-width:100%;padding:8px 14px;border-radius:var(--pill);background:var(--pop);box-shadow:var(--float);pointer-events:auto}.banner .link{flex:none}
+/* a page has its title and its buttons at the top, and so has the conversation while it covers everything */
+main.over>.banners{top:auto;bottom:12px}main:has(>#chat.full)>.banners{top:60px;bottom:auto}
+@media(max-width:899px){main:not(.over):has(>#chat:not(.full,.off))>.banners{top:auto;bottom:calc(54% + 10px)}}
+.exposed{align-items:flex-start;max-width:min(560px,100%);border-radius:var(--r2);overflow-wrap:anywhere}.exposed .h{display:block}.exposed code{white-space:nowrap}
 .aloud{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);margin:0;white-space:nowrap}
 #open{position:absolute;right:12px;top:10px;z-index:3;border-radius:var(--r2)}#open>.state{position:absolute;right:-3px;top:-3px;pointer-events:none;border-radius:50%;box-shadow:0 0 0 2px var(--surface)}
 @media(max-width:899px){#app{grid-template:52px minmax(0,1fr)/minmax(0,1fr)}#app>header{display:flex;align-items:center;gap:4px;padding:0 8px}#app>header .proj{width:auto;max-width:46vw}.needs{margin-left:auto;background:none;font-weight:400}#app>header>.only{margin-left:auto}#app>header>.needs~.only{margin-left:0}main,.bareapp main{height:100%;margin:0;border-radius:var(--r3) var(--r3) 0 0}#open{top:auto;right:12px;bottom:14px}#open>button{background:var(--surface);box-shadow:var(--float)}#app.bareapp{grid-template:minmax(0,1fr)/minmax(0,1fr)}}

@@ -33,19 +33,21 @@ def out_of_balance(account: dict[str, Any] | None, now_ts: float) -> bool:
     return balance.get("state") == "empty" and read is not None and now_ts - read.timestamp() < EMPTY_COUNTS_SEC
 
 
-def without_amounts(executor: dict[str, Any]) -> dict[str, Any]:
-    """The executor as a planner may see it."""
-    balance = _balance(executor)
-    if not balance:
+def for_planner(executor: dict[str, Any]) -> dict[str, Any]:
+    """The executor as a planner may see it: not whose account it is, nor how much money is left on it."""
+    account = executor.get("account") or {}
+    if not {"balance", "identity"} & account.keys():
         return executor
-    known = {key: value for key, value in balance.items() if key != "amounts"}
-    return {**executor, "account": {**executor["account"], "balance": known}}
+    known = {key: value for key, value in account.items() if key != "identity"}
+    if account.get("balance"):
+        known["balance"] = {key: value for key, value in account["balance"].items() if key != "amounts"}
+    return {**executor, "account": known}
 
 
 class BalanceMixin:
     def list_workers_for_brain(self, include_offline: bool = False) -> list[dict[str, Any]]:
         return [
-            {**worker, "executors": [without_amounts(executor) for executor in worker["executors"]]}
+            {**worker, "executors": [for_planner(executor) for executor in worker["executors"]]}
             for worker in self.list_workers(include_offline=include_offline)
         ]
 

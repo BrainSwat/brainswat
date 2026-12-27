@@ -27,6 +27,7 @@ MARKER = "# Written by `bswat service install`."
 DEFAULT_NAME = "bswat"
 START_TIMEOUT_SEC = 40.0
 ON_WINDOWS = os.name == "nt"
+CGROUP = Path("/proc/self/cgroup")  # systemd puts each service into a group with its name
 
 
 def unit_path(name: str) -> Path:
@@ -71,7 +72,7 @@ def render_unit(command: list[str], env: dict[str, str]) -> str:
 
 def service_env() -> dict[str, str]:
     env = {"PATH": os.environ.get("PATH", os.defpath), "PYTHONUNBUFFERED": "1"}
-    for key in ("LANG", "WSL_DISTRO_NAME", "http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"):
+    for key in ("LANG", "WSL_DISTRO_NAME", "BSWAT_NO_UPDATE_CHECK", "http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"):
         if os.environ.get(key):
             env[key] = os.environ[key]
     return env
@@ -142,6 +143,41 @@ def installed_serve_args(name: str) -> list[str] | None:
             words = [word.replace("$$", "$").replace("%%", "%") for word in shlex.split(line.partition("=")[2])]
             return words[words.index("serve") + 1:] if "serve" in words else None
     return None
+
+
+def units() -> dict[str, list[str]]:
+    """The systemd services this command made, with the options their servers run with."""
+    found = {}
+    for file in sorted(unit_path("x").parent.glob("*.service")):
+        try:
+            args = installed_serve_args(file.stem) if MARKER in file.read_text(encoding="utf-8") else None
+        except (OSError, ValueError):
+            continue
+        if args is not None:
+            found[file.stem] = args
+    return found
+
+
+def disable(name: str) -> bool:
+    """Stop this systemd service, and do not start it again by itself."""
+    return _systemctl("disable", "--now", name).returncode == 0
+
+
+def running_as() -> str | None:
+    """The name of the background service this process is the server of; None when it was started in another way."""
+    if ON_WINDOWS:
+        for file in windows_service.services_dir().glob("*.state"):
+            # The Python of a virtual environment is a launcher: the server is its child.
+            if windows_service.read_state(file.stem).get("server_pid") in (os.getpid(), os.getppid()):
+                return file.stem
+        return None
+    try:
+        unit = re.search(r"/([^/\n]+)\.service$", CGROUP.read_text(encoding="utf-8"), re.M)
+        text = unit_path(unit[1]).read_text(encoding="utf-8") if unit else ""
+    except OSError:
+        return None
+    # A unit somebody wrote by hand will do, but not the one of a terminal in which the server runs.
+    return unit[1] if unit and re.search(r'^ExecStart=.*\bbswat"? "?serve\b', text, re.M) else None
 
 
 def _forwarded_args(serve_argv: list[str], args: argparse.Namespace, data_dir: Path) -> list[str]:

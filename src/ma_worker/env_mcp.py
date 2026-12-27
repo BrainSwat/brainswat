@@ -21,12 +21,14 @@ from typing import TYPE_CHECKING, Any
 
 from ma_core.messages import english, msg
 from ma_core.security import redact_secrets
-from ma_worker import env_remote
+from ma_worker import env_finder, env_remote
 from ma_worker.env_lock import (
     DEFAULT_WAIT_SEC, MAX_COMMAND_SEC, EnvLockClient, EnvLockError, env_lock_client, run_with_env_lock, settle_abandoned,
 )
 from ma_worker.env_log import log_dir_for_policy, write_env_log
+from ma_worker.env_step import EnvStep
 from ma_worker.env_transfer import ENV_WORKTREE_VAR, SSH_ENV_TYPES, register_transfer_tools
+from ma_worker.win_job import NO_WINDOW
 
 if TYPE_CHECKING:  # the Worker probes and runs commands with this module and never builds the server; the import is slow
     from mcp.server.mcpserver import MCPServer
@@ -37,68 +39,6 @@ _WRITE_OR_DANGEROUS_PATTERNS = (
     re.compile(r"(^|[^>])>>?[^&]"),  # file redirection > or >>
     re.compile(r"\b(tee|sed\s+-i|perl\s+-i)\b", re.IGNORECASE),
 )
-
-_WSL_WIN_SSH = Path("/mnt/c/Windows/System32/OpenSSH/ssh.exe")
-
-
-def _is_wsl() -> bool:
-    if platform.system().lower().startswith("win"):
-        return False
-    try:
-        return "microsoft" in Path("/proc/version").read_text(encoding="utf-8", errors="ignore").lower()
-    except OSError:
-        return False
-
-
-def _parse_ssh_config_entries(cfg_path: Path) -> tuple[set[str], dict[str, str]]:
-    """Return `(aliases, hostname_to_alias)` parsed from an OpenSSH config file."""
-    aliases: set[str] = set()
-    host_to_alias: dict[str, str] = {}
-    if not cfg_path.is_file():
-        return aliases, host_to_alias
-    current_aliases: list[str] = []
-    try:
-        for raw_line in cfg_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split(None, 1)
-            if len(parts) < 2:
-                continue
-            key, val = parts[0].lower(), parts[1].strip()
-            if key == "host":
-                current_aliases = [tok for tok in val.split() if "*" not in tok and "?" not in tok and not tok.startswith("!")]
-                aliases.update(current_aliases)
-            elif key == "hostname" and current_aliases:
-                host_to_alias.setdefault(val.lower(), current_aliases[0])
-    except OSError:
-        pass
-    return aliases, host_to_alias
-
-
-def _windows_ssh_configs_from_wsl() -> list[Path]:
-    users_root = Path("/mnt/c/Users")
-    if not users_root.is_dir():
-        return []
-    found: list[Path] = []
-    try:
-        for child in users_root.iterdir():
-            if child.name.lower() in ("public", "default", "default user", "all users"):
-                continue
-            cand = child / ".ssh" / "config"
-            if cand.is_file():
-                found.append(cand)
-    except OSError:
-        pass
-    return found
-
-
-def _is_ssh_config_alias(alias: str) -> bool:
-    alias = (alias or "").strip()
-    if not alias or any(ch.isspace() for ch in alias):
-        return False
-    aliases, _ = _parse_ssh_config_entries(Path.home() / ".ssh" / "config")
-    return alias in aliases
 
 
 def _strip_host(raw_host: str) -> str:
@@ -112,10 +52,10 @@ def _strip_host(raw_host: str) -> str:
 
 
 def _resolve_ssh_runner_and_target(env: dict[str, Any]) -> tuple[str | None, str, int | None]:
-    """Resolve `(ssh_binary, ssh_target, ssh_port)`.
+    """The ssh program, what it is told to connect to, and the port.
 
-    On WSL2 Workers, if an SSH Host alias or HostName is configured in Windows `%USERPROFILE%/.ssh/config`
-    (where Windows keys have native NTFS ACLs rather than DrvFs 0777), seamlessly use Windows `ssh.exe`.
+    A name of the user's SSH configuration goes first, also for an Env saved by its address: with it come its user, key
+    and jump host. In WSL the configuration of Windows counts too, and Windows' own `ssh.exe` then reads its keys.
     """
     cred = str(env.get("credential_ref") or "").strip()
     env_name = str(env.get("name") or "").strip()
@@ -127,22 +67,15 @@ def _resolve_ssh_runner_and_target(env: dict[str, Any]) -> tuple[str | None, str
     except (TypeError, ValueError):
         port_int = None
 
-    native_ssh = shutil.which("ssh")
-    native_aliases, native_host_map = _parse_ssh_config_entries(Path.home() / ".ssh" / "config")
-    for cand_alias in (cred, env_name):
-        if cand_alias and cand_alias in native_aliases and native_ssh:
-            return native_ssh, cand_alias, None
-    if host_only and host_only.lower() in native_host_map and native_ssh:
-        return native_ssh, native_host_map[host_only.lower()], None
-
-    if _is_wsl() and _WSL_WIN_SSH.is_file():
-        for win_cfg in _windows_ssh_configs_from_wsl():
-            win_aliases, win_host_map = _parse_ssh_config_entries(win_cfg)
-            for cand_alias in (cred, env_name):
-                if cand_alias and cand_alias in win_aliases:
-                    return str(_WSL_WIN_SSH), cand_alias, None
-            if host_only and host_only.lower() in win_host_map:
-                return str(_WSL_WIN_SSH), win_host_map[host_only.lower()], None
+    configs = env_finder.ssh_configs()
+    for ssh_exe, config in configs:
+        names = env_finder.read_ssh_config(config).names
+        alias = next((name for name in (cred, env_name) if name in names), None)
+        if alias is None and host_only:
+            servers = env_finder.find_servers(config, ssh_exe)
+            alias = next((s["name"] for s in servers if _strip_host(s["host"]).lower() == host_only.lower()), None)
+        if alias:
+            return ssh_exe, alias, None
 
     target = raw_host
     for prefix in ("ssh://", "https://", "http://"):
@@ -151,20 +84,14 @@ def _resolve_ssh_runner_and_target(env: dict[str, Any]) -> tuple[str | None, str
     target = target.split("/", 1)[0]
     if "@" not in target and cred.startswith("ssh:") and "@" in cred:
         target = cred[4:].strip()
-    ssh_bin = native_ssh or (str(_WSL_WIN_SSH) if _is_wsl() and _WSL_WIN_SSH.is_file() else None)
-    return ssh_bin, target, port_int
-
-
-def _resolve_ssh_target(env: dict[str, Any]) -> tuple[str, int | None]:
-    _, target, port_int = _resolve_ssh_runner_and_target(env)
-    return target, port_int
+    return configs[0][0] if configs else None, target, port_int
 
 
 def _run_probe(argv: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
     # Without its own stdin the child would read `ma-env`'s, which is the MCP connection to the CLI.
     return subprocess.run(
         argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, check=False,
+        timeout=timeout, check=False, creationflags=NO_WINDOW,
     )
 
 
@@ -224,7 +151,7 @@ def _probe_ssh(env: dict[str, Any], parts: list[dict[str, Any]]) -> tuple[bool, 
     ssh = _ssh_destination(ssh_exe, target, port)
     proxied = any(ssh.get(key, "none").lower() not in ("", "none") for key in ("proxyjump", "proxycommand"))
     # Windows' ssh, started from WSL, may reach by name or on 127.0.0.1 what this side does not.
-    from_windows = ssh_exe.lower().endswith("ssh.exe") and _is_wsl()
+    from_windows = ssh_exe.lower().endswith("ssh.exe") and env_finder.is_wsl()
     reached = False
     if ssh.get("hostname") and ssh.get("port", "").isdigit() and not proxied and not from_windows:
         reached = _probe_tcp(ssh["hostname"], int(ssh["port"]), parts, banner=True)
@@ -720,7 +647,8 @@ def create_env_mcp_server(
             "(enforces `exec` vs `inspect-only` read-only guardrails). "
             "Each call holds the Env's lock while it runs: shared by default, so commands run side by side; "
             "`exclusive=true` waits until nothing else runs on the Env and keeps others off it meanwhile "
-            "(use it for performance measurements). `wait_sec` bounds the wait (default 1800, max 7200); "
+            "(use it for performance measurements). `description`: what this step does, in as few words as possible, "
+            "for the operator, who sees it while the command runs. `wait_sec` bounds the wait (default 1800, max 7200); "
             "when it passes, the command is not run and the call returns `busy` with who holds the Env. "
             "`timeout_sec` bounds the command itself (max 1800; 180 on an Env that `list_authorized_envs` calls "
             "`relayed`). The answer has the first 8,000 characters of stdout and 4,000 of stderr; write longer output to a "
@@ -746,11 +674,13 @@ def create_env_mcp_server(
         agent_id: str | None = None,
         exclusive: bool = False,
         wait_sec: int = DEFAULT_WAIT_SEC,
+        description: str = "",
     ) -> dict[str, Any]:
         aid = reader.resolve_agent_id(agent_id)
         envs = reader.authorized_envs_for(aid)
         target = next((e for e in envs if (e.get("id") or e.get("env_id")) == env_id or e.get("name") == env_id), None)
-        call_id = uuid.uuid4().hex[:12]
+        hold_id = uuid.uuid4().hex  # a relayed command names the hold it runs under
+        call_id = hold_id[:12]  # by which the server asks for its record in the log
         if not target:
             err = f"Topology policy denies access to env '{env_id}'. Call list_authorized_envs to inspect allowed Envs."
             write_env_log(
@@ -803,7 +733,6 @@ def create_env_mcp_server(
                 return {"ok": False, "error": reason}
         is_exclusive = exclusive or bool(target.get("exclusive_only"))
         is_relayed = _should_route_via_broker(target, reader.node_id())
-        hold_id = uuid.uuid4().hex  # a relayed command names the hold it runs under
         ran = False
 
         async def run() -> dict[str, Any]:
@@ -925,6 +854,7 @@ def create_env_mcp_server(
             return {"ok": False, "env_id": lock_env_id, "error": err}
         result = await run_with_env_lock(
             lock, lock_env_id, run, exclusive=is_exclusive, wait_sec=wait_sec, hold_id=hold_id,
+            step=EnvStep("exec", description, command),
         )
         if not ran:
             outcome = "busy" if result.get("busy") else "lock_error"

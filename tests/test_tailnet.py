@@ -104,6 +104,12 @@ def test_states(fake, answer, state):
     assert fake.tailscale.refresh().state == state
 
 
+def test_only_an_answer_that_says_so_is_userspace_for_certain(fake):
+    for answer, detail in (({"TUN": False}, ""), ({"TUN": None}, "not_said")):
+        fake.put("status", running(**answer))
+        assert fake.tailscale.refresh().detail == detail
+
+
 def test_a_service_that_does_not_answer_and_a_missing_program(fake, monkeypatch):
     found = fake.tailscale.refresh()
     assert (found.state, found.detail) == ("error", "service")

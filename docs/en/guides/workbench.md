@@ -12,9 +12,10 @@ The canvas shows who works on the project. Each card says what its agent is doin
 
 - **Click a card** for its settings. On an agent's card, click the role, the permission, the model or the quota to go straight to it. The permission is for this project only; the model, the effort and the rest hold for all your projects. All of it counts from the next task.
 - **Drag** a card to move it, or the background to move the view. Turn the mouse wheel to zoom; "Fit" shows everything.
-- **"Add"** brings in agents, servers and containers.
+- **"Add"** opens a column on the right for agents and for [servers and containers](environments.md); it also says where the code of this project came from. Click one, and it appears on the canvas at once.
 - **The lines** say who may do what: whom the orchestrator may give work to, and whether an agent may use this project or that server. Click a line to change it or cut it. To make one, point at a card and pull from the dot at its edge to another card. Ctrl+Z takes it back.
 - **Delete** takes the selected card off, and Ctrl+Z brings it back. While you drag a card, a bin appears at the lower left after a moment; letting go over it does the same.
+- **While code is on its way**, the card that waits for it says "Getting the code", with how far it is and how fast, and its line to the project becomes moving dashes. If the code does not arrive, the reason and "Download again" are on the card.
 - **"Task order"** appears when tasks wait for one another: it shows what runs now and what each one waits for. Click a task for its details.
 
 Not every agent is needed for every job. Under "Settings of this conversation" (the ⋯ menu at the top of a conversation), "Who may work on it" limits one conversation to some of them.
@@ -61,7 +62,7 @@ This saves planning when the job is small and clear.
 
 ## Tabs and split view
 
-Files, changes, the delivery, the [memory](brain-and-autonomy.md#what-it-remembers) and the [skills](skills.md) open as tabs in the middle. The canvas is always the first one.
+Files, changes and the delivery open as tabs in the middle. The canvas is always the first one. "Projects", [Memory](brain-and-autonomy.md#what-it-remembers), [Skills](skills.md), [Computers](computers.md), [Connections](connect-github.md) and "Settings" in the sidebar are tabs too, and cover neither the canvas nor the conversation.
 
 - One click opens a file for a look: its tab is in italics, and the next file takes its place. Double-click to keep it.
 - Close a tab with its cross, the middle mouse button or the right-click menu.
@@ -77,7 +78,9 @@ Drag the line beside the sidebar or the conversation. Double-click it for the us
 
 ## One window for each project
 
-Click the project's name at the top left. Click another project to change to it here, or the icon beside it to open it in a window of its own. If the browser blocks the window, allow pop-ups for this page.
+"Projects" in the sidebar lists them all: where the code is, and which one waits for you. Click one to open it; "Open a project" adds a new one. With no project open the window shows this page, and "Computers", "Connections" and "Settings" work as always.
+
+To change quickly, click the project's name at the top left. Click another project to change to it here, or the icon beside it to open it in a window of its own. If the browser blocks the window, allow pop-ups for this page.
 
 A project is open in one window at a time, so that work is not given out twice. If it is open elsewhere, "Use it here" moves it to this window. Pages opened from another device over plain http cannot check this.
 
@@ -85,12 +88,12 @@ An orange disc with a person means something waits for you, also in another proj
 
 ## Archive or delete a project
 
-Archive a project you are done with: click its card on the canvas and press "Archive project" at the end of "Settings".
+Archive a project you are done with: on the page "Projects" choose "Archive" under ⋯, or tick several and archive them together. The settings on the project's card have it too, at the end.
 
-- It leaves the list, everything in it is kept, and its schedules stop. A project with an unfinished batch or delivery cannot be archived; stop or finish that first.
-- **Bring it back:** click the project's name at the top left → "Archived projects" → "Bring back".
+- It leaves the list, everything in it is kept, its schedules stop, and the window goes back to "Projects". A project with an unfinished batch or delivery cannot be archived; stop or finish that first.
+- **Put it back:** "Archived" at the bottom of the page "Projects" → "Put back".
 
-**Only an archived project can be deleted.** In the same list click "Delete…", type the project ID it shows and press "Delete for good". If something is still going on, such as a check or a reply of the orchestrator, it says what it waits for.
+**Only an archived project can be deleted.** In the same list click the bin, read what will be deleted and press "Delete for good". If something is still going on, such as a check or a reply of the orchestrator, it says what it waits for.
 
 | Deleted for good | Kept |
 | --- | --- |
@@ -110,16 +113,22 @@ Deleting cannot be undone, and the project's ID cannot be used again.
 | Ctrl+Alt+B | Fold or show the conversation |
 | Ctrl+E | Let the conversation cover the canvas, and back |
 | Ctrl+\ | Split into two, and join again |
-| Esc | Close the card's settings; else go back to the canvas |
+| Esc | Close the card's settings; else go back to the first tab |
 | Delete | Take the selected card off the canvas |
 | Ctrl+Z | Bring it back |
 
 ## Appearance, language and phone
 
-"Settings" at the bottom left has the language and the appearance: light, dark, or following the system.
+"Settings" at the bottom left has the language and the appearance: light, dark, or following the system. "Documentation" there opens these pages on GitHub.
 
 On a phone the conversation lies over the lower part of the canvas, and the entries of the sidebar are in the ⋯ menu. You can follow the work, send messages, approve and deliver there; settings are changed on the computer. For how to open it, see [Use it from your phone or from elsewhere](remote-access.md).
 
 ## The classic view
 
 The older interface is still there: "Settings" → "Classic view". Both show the same projects and tasks. You need it only for a few things, and each guide says when.
+
+## Next
+
+- [The orchestrator](brain-and-autonomy.md): how much is left to you
+- [Checks and review](verification.md): decide what passes
+- [Every guide](../../README.md)

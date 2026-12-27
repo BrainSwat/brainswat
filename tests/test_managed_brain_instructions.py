@@ -102,6 +102,8 @@ async def test_a_managed_brain_gets_its_instructions_in_the_first_turn_and_nothi
     start, = await claim(client, worker_headers)
     assert (started["kind"], start["kind"]) == ("brain_turns", "brain_turn"), "no file write comes before the turn"
     assert (start["payload"]["cli"], start["payload"]["workdir"]) == ("claude_code", workdir)
+    # B218: the server may have another port or address by now than when the Brain was activated. The Worker uses its own.
+    assert "broker_url" not in start["payload"]
     prompt = start["payload"]["prompt"]
     published = sched.brain_instructions(BRAIN)["markdown"]
     assert f"<brain-instructions>\n{published.strip()}\n</brain-instructions>" in prompt

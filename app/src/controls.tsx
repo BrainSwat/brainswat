@@ -3,12 +3,15 @@ import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog as D } from "@base-ui/react/dialog";
 import { Menu as M } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
+import { Progress as P } from "@base-ui/react/progress";
 import { Select as S } from "@base-ui/react/select";
 import { Switch as W } from "@base-ui/react/switch";
 import { Tooltip } from "@base-ui/react/tooltip";
 import { Check, ChevronDown, ChevronsUpDown, X } from "lucide-react";
 import { Children, isValidElement, useEffect, useState, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
+import { Since } from "./Marks";
 import { T } from "./i18n";
+import { amount, size } from "./sizes";
 
 /** Whether something lies above the page, or a card or a line is in the hand on the canvas: Escape and the canvas's keys then belong to it. */
 export const isCovered = (): boolean => document.querySelector(".dialog,.pop,.float,#world.held,#pull") !== null;
@@ -50,10 +53,10 @@ export function Select({ value, onChange, children, ghost, icon, className = "",
 }
 
 /** `end`: a mark at the end of the row; `more`: a second thing to do with it, as an icon beside the row. */
-export interface Entry { id: string; label: ReactNode; hint?: ReactNode; icon?: ReactNode; end?: ReactNode; danger?: boolean; on?: boolean; off?: boolean; onPick: () => void; more?: { label: string; icon: ReactNode; onPick: () => void } }
+export interface Entry { id: string; label: ReactNode; hint?: ReactNode; icon?: ReactNode; end?: ReactNode; danger?: boolean; on?: boolean; off?: boolean; onPick?: () => void; /** Instead: opens this page in the browser. */ href?: string; more?: { label: string; icon: ReactNode; onPick: () => void } }
 /** `"-"` draws a line between entries. */
 export function Menu({ trigger, entries, align = "start", below, onOpen }: { trigger: ReactElement; entries: (Entry | "-" | false | null)[]; align?: "start" | "end"; below?: ReactNode; onOpen?: () => void }) {
-  const row = (e: Entry) => <M.Item key={e.id} disabled={e.off} className={`item ${e.danger ? "bad" : ""}`} aria-current={e.on || undefined} onClick={e.onPick}>{e.icon}<span className="grow">{e.label}{e.hint && <small>{e.hint}</small>}</span>{e.end}{e.on && <Check className="tickmark" size={14} />}</M.Item>;
+  const row = (e: Entry) => e.href ? <M.LinkItem key={e.id} className="item" href={e.href} target="_blank" rel="noreferrer" closeOnClick>{e.icon}<span className="grow">{e.label}</span></M.LinkItem> : <M.Item key={e.id} disabled={e.off} className={`item ${e.danger ? "bad" : ""}`} aria-current={e.on || undefined} onClick={e.onPick}>{e.icon}<span className="grow">{e.label}{e.hint && <small>{e.hint}</small>}</span>{e.end}{e.on && <Check className="tickmark" size={14} />}</M.Item>;
   return <M.Root onOpenChange={(open) => { if (open) onOpen?.(); }}><M.Trigger render={trigger} /><M.Portal><M.Positioner sideOffset={6} align={align} collisionPadding={8} className="pos"><M.Popup className="pop" onPointerDown={stop} onClick={stop}>
     {entries.map((e, i) => (!e ? null : e === "-" ? <M.Separator key={i} className="sep" /> : !e.more ? row(e) : <div key={e.id} className="withmore">{row(e)}<M.Item className="item only" aria-label={e.more.label} title={e.more.label} onClick={e.more.onPick}>{e.more.icon}</M.Item></div>))}
     {below}
@@ -70,6 +73,17 @@ export function Switch({ label, hint, on, busy, disabled, onPick }: { label: str
 export function Segments<V extends string>({ label, options, value, onPick, onPoint }: { label: string; options: { value: V; name: string; hint?: ReactNode; warn?: boolean }[]; value: V; onPick: (value: V) => unknown; onPoint?: (value: V | null) => void }) {
   return <div className="seg" role="group" aria-label={label} onPointerLeave={() => onPoint?.(null)}>{options.map((o) => <button key={o.value} type="button" className={o.warn ? "warn" : ""} aria-pressed={o.value === value} title={!onPoint && typeof o.hint === "string" ? o.hint : undefined}
     onPointerEnter={(e) => { if (e.pointerType === "mouse") onPoint?.(o.value); }} onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) onPoint?.(o.value); }} onBlur={() => onPoint?.(null)} onClick={() => { if (o.value !== value) void onPick(o.value); }}>{o.name}</button>)}</div>;
+}
+
+/** How far something has come: a bar and, below it, the numbers there are. What is null is not known and not shown; without a
+    percentage the bar only moves, and the time since `since` stands in its place. `bare`: the bar alone. */
+export function Progress({ label, percent, bytes = null, total = null, rate = null, since, bare }: {
+  label: string; percent: number | null; bytes?: number | null; total?: number | null; rate?: number | null; since?: string; bare?: boolean;
+}) {
+  const at = percent === null ? null : Math.floor(percent); // 100 only when it is
+  const bar = <P.Root value={at} aria-label={label} getAriaValueText={() => (at === null ? T("进行中", "In progress") : `${at}%`)}><P.Track className="bar"><P.Indicator /></P.Track></P.Root>;
+  if (bare) return bar;
+  return <div className="progress">{bar}<p>{at === null ? <Since at={since} label={label} /> : <span>{at}%</span>}{bytes !== null && <span>{amount(bytes, total)}</span>}{rate !== null && <span>{size(rate)}/s</span>}</p></div>;
 }
 
 /** A button that opens a small box beside it; `children` gets a function that closes it. */

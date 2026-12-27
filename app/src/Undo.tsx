@@ -24,7 +24,7 @@ export function useUndo(desk: Desk) {
     }
     const now = await api<Undo>(urlOf(taskId), "POST", how);
     if (undoFailed(now)) failed?.();
-    else say(undoRuns(now) ? undoSays(now) : how.restore ? T("已放回来", "Put back") : T("已撤销，在任务里可以放回来", "Undone. You can put it back in the task"));
+    else say(undoRuns(now) ? undoSays(now) : how.restore ? T("已放回来", "It is back") : T("已撤销，在任务里可以放回来", "Undone. You can put it back in the task"));
     await desk.refresh();
   });
   return { busy, undo };
@@ -64,7 +64,7 @@ export function UndoPart({ task, desk, tick, told }: { task: { task_id: string; 
       <button type="button" disabled={wait} onClick={() => void act(async () => { await api(`${urlOf(task.task_id)}/agent`, "POST", { target_agent: chosen }); await desk.refresh(); await read(); })}>{T("让它去掉", "Have it taken out")}</button></div>
       : <p className="h">{T("画布上没有可以改代码的 Agent。", "No agent on the canvas may change the code.")}</p>)}
     {plan.available && <div className="acts">
-      <button type="button" className={hands ? "ghost" : ""} disabled={wait} onClick={() => then(back ? { restore: true } : {})}><Icon name="back" size={14} />{failed ? T("再试一次", "Try again") : back ? T("放回来", "Put it back") : T("撤销", "Undo")}</button>
+      <button type="button" className={hands ? "ghost" : ""} disabled={wait} onClick={() => then(back ? { restore: true } : {})}><Icon name="back" size={14} />{failed ? T("再试一次", "Try again") : back ? T("放回来", "Put back") : T("撤销", "Undo")}</button>
       {failed && failed.status !== "CONFLICT" && plan.checks && !PHONE && <button type="button" className="ghost" disabled={wait} onClick={() => then({ restore: back, unchecked: true })}>{back ? T("不检查，直接放回来", "Put it back unchecked") : T("不检查，直接撤销", "Undo it unchecked")}</button>}</div>}
   </div>;
 }

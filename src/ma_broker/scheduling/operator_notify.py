@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 META_KEY = "operator_notify"
 DESKTOP_KEY = "desktop_notify"
 NOTIFY_KINDS = (
-    "awaiting_approval", "review", "needs_decision", "merge_conflict", "failed_exhausted", "run_paused", "brain_message",
+    "awaiting_approval", "review", "needs_decision", "merge_conflict", "failed_exhausted", "run_paused", "brain_message", "question",
     "brain_stalled", "executor_paused", "pr_failed", "timer_rule_disabled", "timer_rule_blocked", "permission",
 )
 NOTIFY_EVENTS = ("run.completed", "brain.quota_waiting", "brain.turns_circuit_open")
@@ -73,8 +73,9 @@ class OperatorNotifyMixin:
                     subject = item.get("task_title") or item.get("run_title") or item.get("rule_name") \
                         or item.get("agent_id") or item.get("brain_id") or ""
                     growth = item.get("reason") if item["kind"] == "awaiting_approval" else None
+                    together = item["kind"] == "merge_conflict" and (item.get("reason") or {}).get("kind") == "post_merge_verification"
                     text = render(
-                        "notify.plan_growth" if growth else f"notify.{item['kind']}", lang, subject=str(subject)[:80],
+                        "notify.plan_growth" if growth else "notify.fails_together" if together else f"notify.{item['kind']}", lang, subject=str(subject)[:80],
                         **({name: growth[name] for name in ("planned", "added", "waiting")} if growth else {}),
                     )
                     everywhere = item["kind"] == "executor_paused"  # an agent is shown in every project's inbox

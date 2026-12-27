@@ -2,7 +2,7 @@
 
 English · [中文](../../zh/guides/permissions.md)
 
-Every task runs at one level:
+Decide for each agent how far it may go on your computer. Every task runs at one level:
 
 | Level | What it allows | Good for |
 | --- | --- | --- |
@@ -50,9 +50,28 @@ Measured with the real command-line programs on Linux (WSL). Windows and macOS h
 
 On Ubuntu or WSL, run `sudo apt install bubblewrap socat` and restart BrainSwat; Claude Code's limits then hold. Claude Code has no such sandbox on native Windows.
 
+## Pushing to GitHub and other hosts
+
+Except at "No limits", the commands of a task cannot push code to GitHub or another outside host, even when that computer has a saved Git login. Fetching with that login goes on working, private dependencies included. The agent sees that the push was refused, and why. Handing over the result is yours: use "Deliver" in the workbench.
+
+It is a guard against mistakes, not a wall:
+
+- An agent that is set on pushing can take it off.
+- It covers Git only. `GH_TOKEN` and `GITHUB_TOKEN` in the environment are passed to a task's commands (private dependencies may need them), and `gh` uses its own login: both can still open pull requests and publish releases on GitHub. If you do not want that, keep them out of the environment BrainSwat starts in.
+- Three rare forms are stopped only by Git 2.54 or later: a separate push address (`pushurl`), a `pushInsteadOf` in your own Git settings, and a short SSH address that does not begin with `git@`.
+- For Claude Code with `bubblewrap` and `socat`, Git on that computer must be 2.31 or later; with an older one it has no effect.
+
+If you would rather not rely on it, turn on branch protection on GitHub, or save a login that can only read.
+
 ## Good to know
 
 - Temporary directories such as `/tmp` can be written at every level.
 - BrainSwat runs the check commands itself; they are not limited by this.
 - Permissions for servers, Docker and WSL are separate: see [Servers and containers](environments.md#choose-who-may-use-it).
 - If BrainSwat on a computer is too old, tasks run with its own settings, and the task's details say so. "No limits" needs an upgrade of that computer first.
+
+## Next
+
+- [Security](../../../SECURITY.md): what BrainSwat protects and what it does not
+- [Servers and containers](environments.md): permissions for other machines
+- [Privacy and data](privacy-and-data.md): what leaves your computer

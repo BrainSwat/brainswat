@@ -486,6 +486,23 @@ def test_probe_auth_uses_only_auth_status(fake_claude, monkeypatch, method, exit
     assert [call["args"] for call in calls()] == [["auth", "status"]]
 
 
+@pytest.mark.parametrize(("said", "identity"), [
+    ({"email": "rita@example.com", "orgName": "Example Ltd", "subscriptionType": "max", "loginExpiresAt": "2027-01-02T03:04:05.000Z"},
+     {"email": "r***@example.com", "organization": "Example Ltd", "plan": "max", "expires_at": "2027-01-02T03:04:05Z"}),
+    # A personal account's organisation is named after the address.
+    ({"email": "rita@example.com", "orgName": "rita@example.com's Organization", "loginExpiresAt": None}, {"email": "r***@example.com"}),
+    ({"email": "rita at example", "subscriptionType": {"a": 1}, "orgName": 5, "loginExpiresAt": "soon"}, None),
+    ({}, None),
+])
+def test_whose_account_it_is_without_the_whole_address(fake_claude, monkeypatch, said, identity):
+    binary, _ = fake_claude
+    monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps({"loggedIn": True, "authMethod": "claude.ai", **said}))
+    account = asyncio.run(ClaudeCodeCliAdapter(claude_bin=str(binary)).probe_account())
+    assert account.get("identity") == identity and "rita" not in json.dumps(account)
+    monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps({"loggedIn": True, "authMethod": "api_key", **said}))
+    assert "identity" not in asyncio.run(ClaudeCodeCliAdapter(claude_bin=str(binary)).probe_account())
+
+
 @pytest.mark.parametrize("persist", [False, True])
 def test_stream_quota_is_observed_and_reused(fake_claude, invocation, tmp_path, monkeypatch, persist):
     binary, calls = fake_claude

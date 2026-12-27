@@ -8,6 +8,7 @@
 | `python\` | python-build-standalone 3.12 with the packages of `requirements.txt` and the wheel of this checkout, already compiled to bytecode |
 | `BrainSwat.png` | the icon on its notifications |
 | `git\` | MinGit plus `git-http-backend.exe` from the full package of the same version. Used only when the user has no Git, one older than 2.25, or one without that program |
+| `wsl\` | the wheel of this checkout and `install.sh`. When BrainSwat runs in WSL, `ma_core.desktop_wsl` installs it there from these two files; uv fetches Python and the packages |
 | `files.txt` | the list of everything above; an update and the uninstaller remove exactly that |
 
 ## Build
@@ -40,4 +41,4 @@ set BSWAT_APP_NO_SIGN_IN=1
 BrainSwat-<version>-setup.exe /TRIAL /S /D=C:\some\empty\folder\program
 ```
 
-`/TRIAL` writes no shortcut and no registry entry, so Explorer's menu does not get "Open with BrainSwat" either: `BrainSwat.exe --open "C:\some folder"` is what that entry runs. The variables give the program its own name, port and data, keep it from starting at sign-in, and make it a program of its own: starting it again wakes the trial, not the real one. When it runs, the program writes one registry key, a trial too: the name and icon on its notifications, `HKCU\Software\Classes\AppUserModelId\dev.brainswat.app` (with `.trial` behind it here). Uninstalling removes it. `/D=` has to come last and takes no quotes.
+`/TRIAL` writes no shortcut and no registry entry, so Explorer's menu does not get "Open with BrainSwat" either: `BrainSwat.exe --open "C:\some folder"` is what that entry runs. The variables give the program its own name, port and data, keep it from starting at sign-in, and make it a program of its own: starting it again wakes the trial, not the real one. When it runs, the program writes one registry key, a trial too: the name and icon on its notifications, `HKCU\Software\Classes\AppUserModelId\dev.brainswat.app` (with `.trial` behind it here). Uninstalling removes it. `/D=` has to come last and takes no quotes. `BSWAT_APP_WSL_DIR` names another folder in WSL, a full Linux path; without it the program and data of a trial are there in `~/.local/share/brainswat-<name>`.

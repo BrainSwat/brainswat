@@ -4,7 +4,9 @@
 
 除了 Claude Code、Codex 和 AGY，BrainSwat 还会自动找到下面这些 Agent，用来执行任务。这一页里的 Agent 只有 [DeepSeek Harness](#deepseek-harness) 还能当规划者。
 
-点画布左上角的「添加」。装好的 Agent 点一下就能加入，有些没装的旁边有「安装」。
+在左下角的[「电脑」](computers.md)或者画布左上角的「添加」里，装好的 Agent 点一下就能加入，有些没装的旁边有下载按钮。
+
+**要准备：** 这个 Agent 的账号，或者它的免费模型。旁边有下载按钮的可以在 BrainSwat 里装，其他的要先自己装好。
 
 ## 已知的 ACP Agent
 
@@ -34,7 +36,7 @@
 
 ## 添加不支持 ACP 的 Agent
 
-能接一个任务、自己做完再退出的命令行 Agent 也能用：「添加」→「别的命令行 Agent」。填运行一次任务的命令，`{prompt_file}` 会换成写着任务要求的文件。
+能接一个任务、自己做完再退出的命令行 Agent 也能用：「添加」→「别的命令行」。填运行一次任务的命令，`{prompt_file}` 会换成写着任务要求的文件。
 
 Agent 支持 ACP 时，就按 ACP 接入。**让 Agent 帮你设置 BrainSwat 时，也把这一句告诉它。** 两种方式的区别：
 
@@ -51,7 +53,7 @@ Agent 支持 ACP 时，就按 ACP 接入。**让 Agent 帮你设置 BrainSwat �
 
 腾讯的 WorkBuddy 有一个命令行，叫 CodeBuddy Code（`codebuddy`），BrainSwat 用它执行任务。它现在不能当规划者。目前只在 Linux 上用 2.191.6 版试过，对面是模拟的模型服务，还没有用真实账户跑过，Windows 和 macOS 也没有试过，请先试一个小任务。
 
-- **安装。** 在画布上点「添加」，在 WorkBuddy 那一行点「安装」。执行的是 `npm install -g @tencent-ai/codebuddy-code`，大约 420 MB。它需要 Node.js 18.20.8 以上，电脑上没有的话 [BrainSwat 会自己带一份](#nodejs)。用官方安装脚本装的那种也能用，不需要 Node.js，更新要用原来的方式。
+- **安装。** 在「电脑」里点 WorkBuddy 上的下载按钮。执行的是 `npm install -g @tencent-ai/codebuddy-code`，大约 420 MB。它需要 Node.js 18.20.8 以上，电脑上没有的话 [BrainSwat 会自己带一份](#nodejs)。用官方安装脚本装的那种也能用，不需要 Node.js，更新要用原来的方式。
 - **只有桌面应用不够。** 它自带的命令行接不了任务。BrainSwat 找到桌面应用时会说明，并让你再装一个命令行。
 - **登录。** 在它的卡片上点「登录」，会打开一个终端窗口。第一次它会问是否信任当前文件夹，那是 BrainSwat 新建的空文件夹；再选站点（国内、国际或企业域名），在打开的网页里登录，卡片会自己更新。它在别的电脑上时，到那台电脑的一个空文件夹里执行 `codebuddy`。用 API Key 时不用登录：把 `CODEBUDDY_API_KEY` 写进 `~/.codebuddy/settings.json` 的 `env`，国内版再加 `CODEBUDDY_INTERNET_ENVIRONMENT`，值是 `internal`。
 - **费用。** 任务用你 WorkBuddy 账户的 credits，不同模型的消耗不一样。它不报告还剩多少，卡片上只有任务用掉的 token；credits 用完时任务会停下来等你。
@@ -75,9 +77,9 @@ WorkBuddy 和 DeepSeek Harness 要靠 Node.js 运行。电脑上已经有合适�
 
 ## DeepSeek Harness
 
-DeepSeek Harness（`dsh`）不用 ACP：BrainSwat 直接运行它，和 Codex 一样。它能执行任务，也能当规划者。目前只在 Linux 上用 0.3.0-rc.4 版、在真实账号上跑过几个小任务，请先试一个小任务。
+DeepSeek Harness（`dsh`）不用 ACP：BrainSwat 直接运行它，和 Codex 一样。它能执行任务，也能当规划者。目前在 Linux 上用真实账号做过几个小任务（用 0.3.0-rc.4 版试的），其中一个由 Claude Code 规划；还没有当规划者带完过一整批任务。请先试一个小任务。
 
-- **安装。** 在 BrainSwat 里点「安装」，或者自己执行 `npm install -g @deepseek-ai/dsh`。它需要 Node.js 24.22.3 或更新的 24，或者 26.13.1 以上，电脑上没有的话 [BrainSwat 会自己带一份](#nodejs)。
+- **安装。** 在「电脑」里点它的下载按钮，或者自己执行 `npm install -g @deepseek-ai/dsh`。它需要 Node.js 24.22.3 或更新的 24，或者 26.13.1 以上，电脑上没有的话 [BrainSwat 会自己带一份](#nodejs)。
 - **登录。** 在它的卡片上点「登录」，在打开的网页里登录 DeepSeek，或者添加一个 API Key。它在别的电脑上时，到那台电脑上执行 `dsh web`。在 BrainSwat 的运行环境里设 `DEEPSEEK_API_KEY` 也行。每次使用都从你的 DeepSeek 账户扣费。
 - **余额。** 别的 Agent 在卡片上显示额度环，它显示账户余额；点开卡片能看到每种货币的金额和读取时间，也能重新读。低于 10 元（或 1.5 美元）时变色提醒，大约还够做几个任务，这个数是估的。余额用完后不再给它派新任务；充值后几分钟内读到新余额，它自己接着做，没有的话点「继续」。读取由它自己向 DeepSeek 查询，不调用模型，不花钱；登录和 Key 都留在它那里。你给它设了别的服务地址（`DEEPSEEK_BASE_URL`）时，BrainSwat 不查余额，也不显示。金额只在界面上显示，规划者只知道够用、不多还是用完了，问题报告里也没有。Claude Code 直接接 DeepSeek 官方地址时，同样显示余额：BrainSwat 用它设置里的 Key 只向 `api.deepseek.com` 查询。
 - **模型和推理强度。** 卡片上有 `deepseek-flash` 和 `deepseek-v4-pro`，也可以自己填别的名字。强度有 off、low、high、max 四档。
@@ -94,4 +96,9 @@ DeepSeek Harness（`dsh`）不用 ACP：BrainSwat 直接运行它，和 Codex �
 - 额度用完时，审查这类只读任务不会自动转给 ACP Agent。你可以自己派给它。
 - **推理强度看模型。** 卡片只列出所选模型支持的档位，换模型后会重新读取；没有档位的模型不显示这个选项。选「默认」时由 Agent 自己的配置决定，例如 OpenCode 配置里写在模型 `options` 下的 `reasoningEffort`。执行时发现档位不可用，任务会用默认强度继续，并在执行过程里说明。
 - 没有额度数据。用量只有协议报告的部分，Agent 不报告时为空。
-- 排查时在 Worker 上设置 `MA_ACP_RECORD=1`，每个会话的原始协议内容会写到 Worker 的本地目录下。设置文件里一个条目的字段见[命令和参数](../reference/cli.md#接入其他-acp-agent)。
+- 排查时在 Worker 上设置 `MA_ACP_RECORD=1`，每个会话的原始协议内容会写到 Worker 的本地目录下。设置文件里一个条目的字段见[命令和参数](../reference/cli.md#在-worker-的设置里写一个-acp-agent)。
+
+## 接下来
+
+- [四档权限](permissions.md)：这些 Agent 各能守住哪几档
+- [电脑和上面的 Agent](computers.md)：登录、额度和更新

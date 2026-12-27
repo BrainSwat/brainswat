@@ -16,7 +16,7 @@ _ENTITY = ("id", "kind", "name", "agent_id", "brain_id", "role", "project_id", "
 _TASK = (
     "task_id", "project_id", "run_id", "title", "task_type", "target_agent", "dispatcher", "status", "attempt_no", "max_retries",
     "needs_operator", "escalation_reasons", "merge_commit", "created_at", "updated_at", "archived_at", "spec", "waiting",
-    "permission", "notes", "progress", "undo",
+    "permission", "notes", "progress", "undo", "brings",
 )
 _ATTEMPT = (
     "attempt_no", "agent_id", "status", "started_at", "finished_at", "scope_outside", "verification_warnings", "permission",
@@ -31,6 +31,10 @@ _BRAIN = (
     "brain_id", "name", "managed", "driver_state", "driver_detail", "allow_self_approve", "allow_effort_choice",
     "self_approve_after_review", "revoked_at", "project_ids", "lease_holder", "quota_resume_at", "files", "rests_since",
     "stood_down", "turn", "online", "stalled", "away",
+)
+_ENV_COMMAND = (
+    "id", "env_id", "project_id", "task_id", "task_title", "agent_id", "op", "description", "files", "state", "alone", "stands",
+    "exit_code", "asked_at", "began_at", "ended_at",
 )
 _SOURCE = ("source_id", "folder", "kind", "branch", "delivery")
 
@@ -80,6 +84,10 @@ def snapshot(_app: Any, answer: dict[str, Any]) -> dict[str, Any]:
         "env_locks": {env_id: {side: [_pick(hold, ("task_id", "agent_id", "mode", "since")) for hold in held.get(side) or []]
                                for side in ("holders", "waiting")} for env_id, held in answer["env_locks"].items()},
     }
+
+
+def env_commands(_app: Any, answer: dict[str, Any]) -> dict[str, Any]:
+    return {"now": answer["now"], "commands": [_pick(command, _ENV_COMMAND) for command in answer["commands"]]}
 
 
 def nodes(_app: Any, answer: dict[str, Any]) -> dict[str, Any]:
@@ -132,8 +140,18 @@ def sources(_app: Any, answer: dict[str, Any]) -> dict[str, Any]:
         {**_pick(source, _SOURCE), "path": None, "url": None, "node_id": None, "pull_request": None} for source in answer["sources"]]}
 
 
+def projects(_app: Any, answer: dict[str, Any]) -> dict[str, Any]:
+    return {"projects": [{
+        **project, "places": [{**_pick(place, ("source_id", "folder", "kind", "branch", "missing")), "path": None, "url": None, "node_id": None}
+                              for place in project["places"]],
+    } for project in answer["projects"]]}
+
+
 def event(_app: Any, answer: dict[str, Any]) -> dict[str, Any]:
-    """What tells of the whole computer says only that something happened there: the page reads again."""
+    """What tells of the whole computer says only that something happened there: the page reads again. A download says how
+    far it is, as in the list a phone may read."""
+    if answer["event_type"] == "activity":
+        return answer
     return _pick(answer, _EVENT) if answer.get("project_id") in ("_global", "_system", None) else _without_lease(answer)
 
 

@@ -273,6 +273,29 @@ class BrokerProgressTests(unittest.TestCase):
         compact = build_compact_snapshot(self.sched.get_project_snapshot(PID))
         self.assertNotIn("progress", json.dumps(compact))
 
+    def test_the_code_a_task_waits_for_is_an_activity_while_it_comes(self) -> None:
+        def beat(claim, transfer, stage="PREPARING_WORKTREE"):
+            self.sched.heartbeat_task(
+                task_id=claim["task_spec"]["task_id"], lease_id=claim["lease_id"], stage=stage, progress={"transfer": transfer},
+            )
+
+        beat(self.c1, {"step": "receive", "percent": 40, "bytes": 5000, "rate": True, "file": "secret.txt"})
+        beat(self.c2, {"step": "receive", "percent": 41, "bytes": 5100})  # both wait for the same one
+        (now,) = self.sched.activities.view()
+        self.assertEqual(
+            (now["kind"], now["key"], now["from"], now["to"], now["state"], now["bytes"], now["rate"], now["can_cancel"]),
+            ("task_code", f"task_code:node-1:{PID}", "server", "node-1", "running", now["bytes"], None, False),
+        )
+        self.assertNotIn("file", now)
+        self.assertNotIn("progress", self.snapshot_task("t1"))
+        beat(self.c1, {"state": "done"})
+        beat(self.c2, {"state": "done"})
+        self.assertEqual([one["state"] for one in self.sched.activities.view()], ["done"])
+        beat(self.c1, {"step": "dance"})
+        beat(self.c1, None, "EXECUTING_AGENT")
+        beat(self.c2, None, "EXECUTING_AGENT")
+        self.assertEqual(self.sched.activities.view(), [])
+
     def test_heartbeats_with_progress_add_no_events(self) -> None:
         before = len(self.sched.list_events_since(project_id=PID))
         for _ in range(5):

@@ -7,6 +7,7 @@ import hmac
 from collections.abc import Callable
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 
 from ma_broker.scheduler import BrokerScheduler, PolicyViolationError
 from ma_git.git_http_gateway import GitHttpGateway, RefPolicyError
@@ -85,4 +86,6 @@ def register_git(
             integration_branch=git_cfg.get("integration_branch", "agent/integration"),
             worker_ref_guard=worker_ref_guard,
         )
-        return Response(content=resp_body, status_code=status_code, headers=resp_headers)
+        if isinstance(resp_body, bytes):
+            return Response(content=resp_body, status_code=status_code, headers=resp_headers)
+        return StreamingResponse(resp_body, status_code=status_code, headers=resp_headers)

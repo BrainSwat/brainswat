@@ -17,7 +17,7 @@
 
 @media(min-width:900px){
 [data-shell] main{height:100%;margin:0 0 0 1px;border-radius:var(--r3) 0 0 var(--r3)}[data-shell] .bareapp main{margin:0;border-radius:0}
-[data-shell] .strip{height:48px}[data-shell] #add{top:10px}[data-shell] main>#open{top:0;height:48px;display:grid;align-items:center}[data-shell] #open>.state{top:7px}[data-shell] .rowed #chat.begin{top:72px}[data-shell] .rowed>.banners{top:60px}
+[data-shell] .strip{height:48px}[data-shell] #add{top:10px}[data-shell] main>#open{top:0;height:48px;display:grid;align-items:center}[data-shell] #open>.state{top:7px}[data-shell] .rowed #chat.begin{top:72px}[data-shell] .rowed:not(.over)>.banners{top:60px}
 [data-shell=windows] #open{right:156px}[data-shell=windows] .rowed:has(>#open) .panes>[data-panel]:last-child .strip{padding-right:192px}[data-shell=windows] .rowed:has(>#chat.begin) .panes>[data-panel]:last-child .strip{padding-right:151px}
 /* a card that was moved up there goes under them, not into them */
 [data-shell=windows] main:not(.rowed) #cv::after{content:"";position:absolute;right:0;top:0;z-index:1;width:142px;height:48px;border-radius:0 0 0 var(--r3);background:var(--stage);pointer-events:none}[data-shell=windows] main:not(.rowed):has(>#open) #cv::after{width:192px}

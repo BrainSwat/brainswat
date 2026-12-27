@@ -4,6 +4,7 @@ import { Popover } from "@base-ui/react/popover";
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject, type SyntheticEvent } from "react";
 import type { Desk } from "./Actions";
 import { sure } from "./controls";
+import { EnvIcon } from "./Envs";
 import { T } from "./i18n";
 import type { Line } from "./Lines";
 import { joint, link, nearest, pairOf, pairs, pullPath, relink, stranded, unlink, type Joint } from "./links";
@@ -197,7 +198,7 @@ export function useWires({ board, desk, lines, box, view, area, phone, planners,
           </Popover.Popup></Popover.Positioner></Popover.Portal></Popover.Root></>}
     {menu && <M.Root open onOpenChange={(next) => { if (!next) setMenu(null); }}><M.Portal><M.Positioner className="pos" anchor={menu.at} side="right" align="center" sideOffset={8} collisionPadding={8}>
       <M.Popup className="pop" aria-label={T(`把 ${menu.from.name} 连到`, `Connect ${menu.from.name} to`)} onPointerDown={stop} onClick={stop} onKeyDown={stop} onFocus={stop}>
-        {others(menu.from).map((e) => <M.Item key={e.id} className="item" onClick={() => connect(menu.from, e)}><Icon name={e.kind === "project" ? "folder" : e.kind === "env" ? "machine" : "link"} /><span className="grow">{e.name}</span></M.Item>)}
+        {others(menu.from).map((e) => <M.Item key={e.id} className="item" onClick={() => connect(menu.from, e)}>{e.kind === "env" ? <EnvIcon type={e.env_type} /> : <Icon name={e.kind === "project" ? "folder" : "link"} />}<span className="grow">{e.name}</span></M.Item>)}
         {!others(menu.from).length && <M.Item className="item" disabled><span className="grow">{T("能连的都连上了", "Everything it can be connected to is connected")}</span></M.Item>}
       </M.Popup></M.Positioner></M.Portal></M.Root>}
     {pull && mine && <svg id="pull" className={theirs ? "fits" : ""} aria-hidden="true"><path d={theirs ? edgePath(mine, theirs) : pullPath(mine, pull)} /><circle cx={pull.x} cy={pull.y} r={4 / view.k} /></svg>}

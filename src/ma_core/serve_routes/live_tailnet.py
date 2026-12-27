@@ -303,6 +303,16 @@ class Tailnet:
             "relation": "both" if is_host and is_helper else "host" if is_host else "helper" if is_helper else "none",
         }
 
+    async def exposed(self) -> bool:
+        """Whether other devices of the Tailscale network pass for the operator (B205): Tailscale with userspace networking
+        hands their connections on from 127.0.0.1, and local mode asks nobody there to sign in."""
+        if self._cfg.network_mode != "local":
+            return False
+        if self._clock() - self._read_at > FAST_SEC:
+            await self.read()
+        status = self._parts.tailscale.status()
+        return status.state == "userspace" and not status.detail
+
     # --- what the operator does -----------------------------------------------------------------------------------------
 
     async def require_tun(self) -> None:
@@ -386,6 +396,10 @@ def register_live_tailnet_routes(
     async def live_tailnet() -> dict[str, Any]:
         tailnet.look_after()
         return tailnet.document()
+
+    @app.get("/api/live/tailnet/exposed")
+    async def live_tailnet_exposed() -> dict[str, bool]:
+        return {"exposed": await tailnet.exposed()}
 
     @app.post("/api/live/tailnet/enable")
     async def live_tailnet_enable(body: EnableRequest, request: Request) -> dict[str, Any]:

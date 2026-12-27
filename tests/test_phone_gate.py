@@ -96,17 +96,26 @@ GET /openapi.json  /docs  /docs/oauth2-redirect  /redoc
 GET /api/live/status  /api/live/about  /api/live/brain-status  /api/live/diagnostics
 GET /api/live/app  /api/live/app/notifications           the desktop application's
 POST /api/live/app/winding-down  /api/live/app/notifications  /api/live/app/news
+GET /api/live/updates                                      a new version of the program on the computer
+PUT /api/live/updates
+POST /api/live/updates/look  /api/live/updates/start
+POST /api/live/activities/{activity_id}/cancel  /api/live/activities/{activity_id}/retry
 POST /api/live/mobile-login
 GET /api/live/mobile-login/{code_id}
 PUT /api/state                                           the canvas and everything behind it
 DELETE /api/canvases/{canvas_id}
 POST /api/projects/{project_id}/governing-canvas
+GET /api/live/agent-notes
+PUT /api/live/agent-notes/{kind}
 GET /api/network/health  /api/policy/compile  /api/prompts/preview
 POST /api/policy/publish  /api/prompts/preview  /api/prompts/cleanup  /api/prompts/cleanup/settle  /api/probe-all
 POST /api/directories/{dir_id}/open-explorer  /api/envs/{env_id}/probe  /api/envs/{env_id}/open-terminal
 POST /api/reset-empty  /api/agents/{agent_id}/probe
 GET /api/live/env/authorized
-POST /api/live/env/probe  /api/live/env/exec
+POST /api/live/env/probe  /api/live/env/exec  /api/live/env-commands/{command_id}/dismiss
+GET /api/live/env-commands/{command_id}/text
+GET /api/live/envs/found                                 what is on the computer
+DELETE /api/live/envs/{env_id}
 POST /api/live/brains  /api/live/brains/{brain_id}/wake  /api/live/brains/{brain_id}/revoke  /api/live/brains/{brain_id}/activate
 PUT /api/live/brains/{brain_id}/managed
 PATCH /api/live/brains/{brain_id}
@@ -118,7 +127,12 @@ PUT /api/live/runs/{run_id}/autonomy
 GET /api/live/projects/defaults  /api/live/folders       folders of the computer
 POST /api/live/projects  /api/live/projects/{project_id}/import  /api/live/projects/{project_id}/archive
 GET /api/live/projects/{project_id}/deletion
-POST /api/live/projects/{project_id}/delete
+POST /api/live/projects/{project_id}/delete  /api/live/projects/archive  /api/live/projects/delete
+PATCH /api/live/projects/{project_id}
+GET /api/live/projects/{project_id}/places               for changing them, with folders of the computer
+POST /api/live/projects/{project_id}/places  /api/live/projects/{project_id}/places/undo
+PUT /api/live/projects/{project_id}/places/{source_id}
+DELETE /api/live/projects/{project_id}/places/{source_id}
 POST /api/live/projects/{project_id}/integration/sync-from-node  /api/live/projects/{project_id}/integration/fast-forward
 POST /api/live/projects/{project_id}/integration/sync  /api/live/projects/{project_id}/sync
 POST /api/live/projects/{project_id}/sync/conflict-task  /api/live/projects/{project_id}/upstream/sync
@@ -152,7 +166,13 @@ GET /api/live/git-credentials
 PUT /api/live/git-credentials
 DELETE /api/live/git-credentials/{host}
 POST /api/live/source-imports  /api/live/source-imports/check
-GET /api/live/source-imports/{job_id}
+GET /api/live/source-imports/{job_id}  /api/live/source-imports/{job_id}/team
+DELETE /api/live/source-imports/{job_id}
+PUT /api/live/source-imports/{job_id}/team
+GET /api/live/example
+POST /api/live/example  /api/live/example/remove
+GET /api/live/takeover
+POST /api/live/takeover  /api/live/takeover/decline
 GET /api/live/projects/{project_id}/timer-rules
 POST /api/live/projects/{project_id}/timer-rules  /api/live/timer-rules/{rule_id}/enable  /api/live/timer-rules/{rule_id}/disable
 POST /api/live/timer-rules/{rule_id}/run-now  /api/live/timer-rules/{rule_id}/fires/{fire_id}/dismiss
@@ -167,6 +187,7 @@ GET /api/live/projects/{project_id}/skills  /api/live/projects/{project_id}/skil
 POST /api/live/projects/{project_id}/skills  /api/live/projects/{project_id}/skills/look
 POST /api/live/projects/{project_id}/skills/{skill_id}/check  /api/live/projects/{project_id}/skills/{skill_id}/replace
 PUT /api/live/projects/{project_id}/skills/{skill_id}/agents/{agent_id}
+POST /api/live/projects/{project_id}/skills/found/{removal_id}/uninstall  /api/live/skills/removed/{entry_id}/restore
 DELETE /api/live/projects/{project_id}/skills/{skill_id}
 GET /api/live/projects/{project_id}/team
 POST /api/live/projects/{project_id}/team  /api/live/projects/{project_id}/team/copy
@@ -567,6 +588,8 @@ def test_events_of_the_whole_computer_come_without_their_words(refusing) -> None
     said = {"seq": 3, "event_type": "worker.offline", "project_id": "_system", "summary": "Worker node 'x' is offline", "payload": {"node_id": "x"}}
     assert event(None, said) == {"seq": 3, "event_type": "worker.offline", "project_id": "_system"}
     assert event(None, {**said, "project_id": "demo"})["summary"]
+    # What has the page read an Env's commands again (F101) must reach a phone too: its card has no other way to change.
+    assert event(None, {"event_type": "env_use", "project_id": "_global", "env_id": "env-1"}) == {"event_type": "env_use", "project_id": "_global"}
 
 
 def test_a_folder_goes_by_its_name_in_events_and_errors_too(busy) -> None:

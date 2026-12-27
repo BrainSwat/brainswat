@@ -4,11 +4,16 @@ English · [中文](../../zh/guides/verification.md)
 
 An agent saying "I tested it" counts for nothing. When a task is done, BrainSwat runs your check commands itself, and only exit code 0 from all of them is a pass. If one fails, its output goes back to the agent for another round, until it passes or the attempts run out.
 
+**You need** a command that fails when something in your project is broken, such as its tests, a build or a linter. Without one only the review is left.
+
 ## Set the check commands
 
 Click the project's card, then "Settings" → "Check commands". When a project is opened, BrainSwat fills in a command if the project's own files name one. The commands hold for every new task.
 
+What is recognised: `test` in `package.json`, settings of pytest or test files written for pytest (in the root, `tests` or `test`), Rust, Go, and `test` in a Makefile. Nothing is filled in when the program it needs is not installed on this computer; you are told which command that is.
+
 - One command per line, the fast ones first: when one fails, the rest do not run.
+- Each line is one program with its arguments. `&&`, pipes and `>` are refused; put such steps into a script of the project and name the script here.
 - Write plain `python`, not a full path.
 - Run a command yourself before you rely on it: a wrong one wastes a whole round of quota.
 - The commands run on the agent's computer with your permissions, not in a sandbox.
@@ -18,6 +23,12 @@ One conversation can have checks of its own: "More" (⋯) at the top of the conv
 
 A project without check commands works too. You are asked before you hand work to an agent, and delivering a Git repository on this computer offers to add a command or to put the result on a new branch, unchecked. A plain folder is written back unchecked; a project from several places needs a check command first.
 
+## Check them together
+
+Two tasks can each pass and still break together. So when all tasks of a batch are done, BrainSwat runs the check commands once more on the code of all of them together; there is nothing to set. Commands that have just passed on the very same code are not run again.
+
+To find out earlier, tick "Settings" → "Advanced" → "Check at every merge". Each task is then tried together with the others first and merged only when the checks pass; every merge takes that much longer. A task that fails there says "Fails once merged", with what the check printed, and is done again from the latest code.
+
 ## Run everything once at the end
 
 Enter your whole test suite under "Settings" → "Advanced" → "Full check before delivery". It runs when all tasks of a batch are done, and again before anything is merged into your main branch. Each task then only needs the tests for what it changes.
@@ -26,7 +37,7 @@ If it fails at the end of a batch, the orchestrator has it fixed in the same bat
 
 With several computers, "Computer for the full check" says where it runs. If that computer is offline, another one takes over.
 
-If the field is empty, nothing extra runs at the end of a batch, and delivering uses the check commands.
+If the field is empty, the check commands are used.
 
 ## When the project has its own dependencies
 
@@ -36,6 +47,13 @@ Enter the commands that install them under "Advanced" → "Prepare the environme
 - To add a dependency, commit that change first and hand out the work that needs it afterwards: the environment is not prepared again during a task.
 - When preparing fails, that is not a failed attempt.
 - Install runtimes such as Node on the computer yourself.
+
+## Variables your checks need
+
+The commands do not see the environment you started BrainSwat in, so that keys lying around there do not reach them. They get what finds programs, your home folder, the language, the temporary folder and the proxy, nothing else. If your tests need more, such as `DATABASE_URL`:
+
+- **Write it into the command.** On Linux, WSL and macOS: `env DATABASE_URL=sqlite:///test.db python -m pytest`. On Windows, put it into a script of the project.
+- **Or let it through.** Set `MA_VERIFY_ENV_PASSTHROUGH=DATABASE_URL` and the variable itself for BrainSwat on the computer that runs the checks: see [Environment variables](../reference/cli.md#environment-variables).
 
 ## Have another agent review
 
@@ -64,6 +82,8 @@ When a task has failed or was cancelled, open it and click "Do it again…". You
 - **The code of attempt …:** an earlier one.
 - **From scratch, without the earlier code:** for when it went the wrong way. The old attempts can still be looked at.
 
+Another agent gets the saved code, the last summary and the checks that failed. It does not get the earlier agent's conversation, or changes that were not saved. If no code was saved, it starts from scratch. The page says so before and after.
+
 ## Undo a task you approved
 
 An approved task can be undone until it is delivered: its change is taken out of BrainSwat's branch, the changes of the other tasks stay, and your own branches and files are not touched. There are three places for it:
@@ -81,10 +101,12 @@ When it cannot be undone, nothing changes and the task says why:
 
 Tasks that only look, and explorations, merged nothing, so there is nothing to undo.
 
-## Only in the classic view: test again after each merge
+## Only in the classic view
 
-Two tasks can each pass and still break together. The full check at the end finds that. To find it after each task, open "Settings" at the bottom left → "Classic view" → "Build", select the project's card, and in "Advanced Settings" tick "Enable post-merge verification". Each merge is then tried on a temporary branch first and counts only if the command passes. It takes that much longer.
+Merge a change without the review by another agent: open "Settings" at the bottom left → "Classic view" and do it in the task. You are asked first, and it is recorded.
 
-![The post-merge verification settings in the classic view](../../assets/quickstart-en/21-post-merge-form.png)
+## Next
 
-There you can also merge a change without the review by another agent, after a question. That is recorded.
+- [Deliver](../quickstart.md#6-deliver): bring approved work into your code
+- [The orchestrator](brain-and-autonomy.md#the-three-levels): decide who approves
+- [Try several approaches](explorations.md)

@@ -2,7 +2,15 @@
 
 [English](../../en/guides/upgrade-and-backup.md) · 中文
 
-这一页讲用命令行安装的 BrainSwat。Windows 应用会自己更新，见[Windows 应用](windows-app.md#更新)。
+这一页讲用命令行安装的 BrainSwat。Windows 应用怎么更新，见[Windows 应用](windows-app.md#更新)。
+
+## 有新版本时
+
+BrainSwat 每天看一次有没有新版本。有的话，左边栏最下面会出现「更新到 <版本>」。点它，会看到有什么变化，和在你这台电脑上要运行的命令。它不会自己安装。
+
+- **先不想更新：** 点那一行右边的 ×，这个版本就不再提醒。「设置」里还能找到它。
+- **马上看一次：** 「设置」→「检查新版本」。
+- **不让它看：** 「设置」里关掉「每天检查新版本」。要在一台电脑上彻底关掉，给 BrainSwat 设[环境变量](../reference/cli.md#环境变量) `BSWAT_NO_UPDATE_CHECK=1`。
 
 ## 从 0.5 到 0.6
 
@@ -12,7 +20,7 @@
 - **叫法换了。** Brain 在工作台里叫**规划者**，旧版界面和命令行里还叫 Brain。
 - **一个 Agent 做第一个任务前可能会问你。** 现在 Agent 有[四档权限](permissions.md)。在它的电脑上保证不了那一档时，会问你一次。Linux 和 WSL 上的 Claude Code 需要装 `bubblewrap` 和 `socat` 才能保证。
 - **其他电脑**也要[升级](#其他机器上的-worker)。升级之前，那里的任务不受权限档位限制。
-- **Windows 应用是另外一份 BrainSwat**，数据是空的。想接着用现有的数据，就照下面用命令行升级。
+- **Windows 应用是另外一份 BrainSwat**，数据是空的。可以[把命令行版的数据接管过去](windows-app.md#从命令行版换过来)（命令行版在 WSL 里的，应用也要[选在 WSL 里运行](windows-app.md#在-wsl-里运行)），也可以照下面升级，接着用命令行版。
 
 升级后可以[退回去](#退回上一个版本)，但升级之后做的事在 BrainSwat 里就没有了。介意的话，先做一次[完整备份](#备份)。
 
@@ -22,13 +30,13 @@
 2. 再运行一次安装命令，它会装上最新版本：
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.sh | bash
    ```
 
    Windows 上在 PowerShell 里运行：
 
    ```powershell
-   irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 | iex
+   irm https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.ps1 | iex
    ```
 
 3. 重启 BrainSwat：`bswat service restart`。Windows 上安装脚本已经重启过，不用再做。用 `bswat serve` 启动的，按 Ctrl+C 停掉再启动。
@@ -39,7 +47,7 @@
 
 别的电脑上运行的是 Worker，可以在工作台里升级：
 
-1. 在[发布页](https://github.com/BrainSwat/brainswat-beta/releases)下载服务端正在用的那个版本的 `.whl`，放进服务端数据目录的 `releases/`。
+1. 在[发布页](https://github.com/BrainSwat/brainswat/releases)下载服务端正在用的那个版本的 `.whl`，放进服务端数据目录的 `releases/`。
 2. 打开「电脑」，等那台电脑没有任务时，点它旁边的「升级到 <版本>」。新版本起不来时，它会自动换回旧版本。
 
 提示那边的版本太旧，或者新版本的依赖有变化时，在那台电脑上关掉 Worker，再运行一次安装命令。
@@ -58,14 +66,14 @@
 4. 装回旧版本：
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.sh | BSWAT_VERSION=<旧版本> bash
+   curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.sh | BSWAT_VERSION=<旧版本> bash
    ```
 
    Windows 上在 PowerShell 里运行：
 
    ```powershell
    $env:BSWAT_VERSION = '<旧版本>'
-   irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 | iex
+   irm https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.ps1 | iex
    ```
 
 5. 启动：`bswat service restart`，或者用你原来的方式。
@@ -86,3 +94,9 @@
 - **WSL：** Windows 重启后要先打开一次 WSL，服务才会启动。
 - 在 Linux 和 WSL 上，安装时会记下当前的 PATH，后台的 Agent 靠它找到各家 CLI。之后新装的 CLI 找不到时，重新运行一次 `bswat service install`，并带上原来的参数。
 - 日志在数据目录的 `logs/serve.log`。Windows 上旁边还有 `logs/service.log`，记录服务何时、为什么被重启。
+
+## 接下来
+
+- [更新记录](../../../CHANGELOG.md)（英文）：新版本改了什么
+- 升级后有什么不对，看[故障排查](troubleshooting.md)
+- [命令和参数](../reference/cli.md#bswat-serve)：启动服务端时能用的全部参数

@@ -16,8 +16,11 @@ from ma_core.security import redact_secrets
 from ma_core.skills import SKILLS_CAPABILITY
 from ma_core.verification_commands import VerificationCommandError
 
-from ma_broker.scheduling.common import PolicyViolationError, StateConflictError, _parse_utc_dt
+from ma_broker.scheduling.common import (
+    BRANCH_CAPABILITY, TASK_BRANCH_FIELDS, PolicyViolationError, StateConflictError, _parse_utc_dt, pin_branch,
+)
 from ma_broker.scheduling.progress import PROGRESS_STATUSES, progress_view, sanitize_progress, stall_warn_sec
+from ma_broker.scheduling.recovery import must_stay_clean
 from ma_broker.scheduling.task_effort import TASK_MODEL_CAPABILITY, choose_effort
 from ma_broker.scheduling.task_permission import (
     ANSWERABLE, NO_REGISTRATION, WORKER_OUTDATED, is_outdated, put_level,
@@ -61,6 +64,11 @@ def _ts_to_utc_iso(ts: float) -> str:
 def _utc_timestamp(value: Any) -> float | None:
     parsed = _parse_utc_dt(value)
     return parsed.timestamp() if parsed is not None else None
+
+
+# What this Broker takes from a Worker beyond what every version does: an older one refuses a whole registration over a field
+# it does not know, so a Worker sends these only to a Broker that names them.
+ACCEPTS = ["account.identity", "install.waiting"]
 
 
 def _executor_fingerprint(registration: dict[str, Any]) -> frozenset[str]:
@@ -236,7 +244,7 @@ class DispatchMixin:
                 )
         self._broadcast_events(events)
         self._nodes_online.add(node_id)
-        result = {"registered": True, "node_id": node_id, "cleanup_worktree_paths": cleanup_paths}
+        result = {"registered": True, "node_id": node_id, "cleanup_worktree_paths": cleanup_paths, "accepts": ACCEPTS}
         if resend_programs:
             result["resend_verification_programs"] = True
         return result
@@ -429,7 +437,7 @@ class DispatchMixin:
             for row in conn.execute(
                 f"""
                 SELECT task_id, project_id, target_agent, permission_granted, created_at, rowid AS submission_rowid,
-                       spec_json
+                       spec_json, branch_json, base_commit
                 FROM tasks
                 WHERE task_id IN ({placeholders}) AND status = 'QUEUED'
                 """,
@@ -437,7 +445,7 @@ class DispatchMixin:
             )
         }
         reasons: dict[str, dict[str, Any] | None] = {}
-        check_agents: dict[str, tuple[str, frozenset[str], bool]] = {}
+        check_agents: dict[str, tuple[str, frozenset[str], frozenset[str]]] = {}
         specs: dict[str, dict[str, Any]] = {}
         prepares: dict[str, bool] = {}
         for task in pending:
@@ -489,7 +497,11 @@ class DispatchMixin:
             project_id = queued_row["project_id"]
             if project_id not in prepares:
                 prepares[project_id] = self._project_prepares_in_tx(conn, project_id)
-            check_agents[tid] = (task["target_agent"], direct_verification_hosts(spec), prepares[project_id])
+            merges = self.branch_merge_due(self.storage.loads(queued_row["branch_json"], None), queued_row["base_commit"])
+            needed = {PROJECT_PREPARE_CAPABILITY: prepares[project_id], BRANCH_CAPABILITY: merges}
+            check_agents[tid] = (
+                task["target_agent"], direct_verification_hosts(spec), frozenset(name for name, needs in needed.items() if needs),
+            )
 
         if not check_agents:
             return reasons
@@ -521,7 +533,7 @@ class DispatchMixin:
             pauses.setdefault(row["agent_id"], {})[row["node_id"]] = row["paused_reason"]
 
         node_capabilities: dict[str, list[str]] = {}
-        online_nodes: list[tuple[str, bool, str, bool, bool, dict[str, dict[str, Any]]]] = []
+        online_nodes: list[tuple[str, bool, str, bool, dict[str, dict[str, Any]]]] = []
         # Every machine an agent is known on, online or not, each with its Worker's capabilities.
         known_executors: dict[str, list[tuple[dict[str, Any], list[str]]]] = {}
         shared = self._shared_accounts(conn)
@@ -540,31 +552,30 @@ class DispatchMixin:
                 for ex in reg.get("executors") or [] if ex.get("agent_id")
             }
             supports_direct = DIRECT_EXEC_CAPABILITY in reg.get("worker_capabilities", [])
-            supports_prepare = PROJECT_PREPARE_CAPABILITY in reg.get("worker_capabilities", [])
             shell_host = "windows" if reg.get("host_os") == "windows" else "linux"
             online_nodes.append(
-                (r["node_id"], bool(r["executors_managed"]), shell_host, supports_direct, supports_prepare, execs)
+                (r["node_id"], bool(r["executors_managed"]), shell_host, supports_direct, execs)
             )
 
-        agent_reasons: dict[tuple[str, frozenset[str]], dict[str, Any] | None] = {}
-        agent_executors: dict[tuple[str, frozenset[str]], list[tuple[dict[str, Any], list[str]]]] = {}
+        agent_reasons: dict[tuple[str, frozenset[str], frozenset[str]], dict[str, Any] | None] = {}
+        agent_executors: dict[tuple[str, frozenset[str], frozenset[str]], list[tuple[dict[str, Any], list[str]]]] = {}
         for requirement in agent_requirements:
-            agent_id, direct_hosts, needs_prepare = requirement
+            agent_id, direct_hosts, needed = requirement
             eligible: list[tuple[str, dict[str, Any], bool]] = []
             missing_capabilities: list[str] = []
-            for node_id, managed, shell_host, supports_direct, supports_prepare, execs in online_nodes:
+            for node_id, managed, shell_host, supports_direct, execs in online_nodes:
                 ex = execs.get(agent_id)
                 if ex is None or ex.get("health") == "OFFLINE":
                     continue
                 if not _node_allows_executor(node_id, agent_id, managed, configs):
                     continue
                 direct_ok = supports_direct or shell_host not in direct_hosts
-                prepare_ok = supports_prepare or not needs_prepare
+                missing = needed.difference(node_capabilities[node_id])
                 if not direct_ok:
                     missing_capabilities.append(DIRECT_EXEC_CAPABILITY)
-                elif not prepare_ok:
-                    missing_capabilities.append(PROJECT_PREPARE_CAPABILITY)
-                eligible.append((node_id, ex, direct_ok and prepare_ok))
+                elif missing:
+                    missing_capabilities.append(min(missing))
+                eligible.append((node_id, ex, direct_ok and not missing))
             compatible = [(node, ex) for node, ex, supports_checks in eligible if supports_checks]
             agent_pauses = pauses.get(agent_id, {})
             available = [(node, ex) for node, ex in compatible if node not in agent_pauses]
@@ -923,6 +934,12 @@ class DispatchMixin:
                 # F59: an older Worker would ignore the prepare commands and verify in its own environment.
                 if not supports_prepare and (self.storage.loads(row["config_json"]) or {}).get("prepare_commands"):
                     continue
+                # F100: the branch that this attempt has to merge in; an older Worker would count it as the executor's work.
+                other_branch = self.storage.loads(row["branch_json"], None)
+                merge_due = self.branch_merge_due(other_branch, row["base_commit"])
+                if merge_due and BRANCH_CAPABILITY not in capabilities:
+                    continue
+                other_branch = other_branch or self.task_branch(row)
                 if row["project_id"] not in source_folders:
                     source_folders[row["project_id"]] = self._source_folders(row["project_id"])
                 folders = source_folders[row["project_id"]]
@@ -1008,6 +1025,13 @@ class DispatchMixin:
                 task_context = self._apply_retry_context(spec, retry, node_id) if retry else {}
                 if amended:
                     task_context["spec_amended"] = True  # a resumed session is sent the whole request again
+                for field in TASK_BRANCH_FIELDS:
+                    spec.pop(field, None)  # resolved when it was submitted; older Workers would refuse the spec
+                if merge_due and not must_stay_clean(spec) and "merge_base_update" not in task_context \
+                        and not (spec.get("context_pack") or {}).get("resume_from_branch"):
+                    task_context.update(reuse_worktree=False, merge_base_update={
+                        "from_branch": pin_branch(row["project_id"], other_branch["start"]), "from_commit": other_branch["commit"],
+                    })
                 if folders and may_write(spec):
                     # Only what the Worker gets: the stored spec stays as it was, so the next claim sees the sources of then.
                     pack = spec.setdefault("context_pack", {})
@@ -1055,6 +1079,7 @@ class DispatchMixin:
                         **({"topology_block": topology_block} if topology_block else {}),
                         **({"task_language": task_language} if task_language else {}),
                         **({"source_folders": folders} if folders else {}),  # older Workers ignore it
+                        **({"other_branch": {key: other_branch[key] for key in ("name", "commit")}} if other_branch else {}),
                         **({"skills": skills} if skills else {}),
                         **({"model_choice": model_choice} if model_choice and "not_applied" not in model_choice else {}),
                         **({"permission": {"level": level}} if "not_applied" not in permission else {}),
@@ -1145,6 +1170,9 @@ class DispatchMixin:
                     )
                 )
         self._broadcast_events(events)
+        if clean_progress and "transfer" in clean_progress:
+            for record in self._task_transfers(task_id):
+                self.activities.changed(record)
         return {"ok": True, "expires_at": now_ts + ttl, "stage": stage}
 
     def active_task_progress(

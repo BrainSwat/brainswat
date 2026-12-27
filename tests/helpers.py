@@ -164,6 +164,15 @@ def make_report(
     }
 
 
+def fetches_from(manager: Any, remote: Path) -> Any:
+    """A patch with which this Worker's `WorktreeManager` gets a project's code from the repository `remote`, not from
+    the server in the Worker's settings."""
+    fetch = manager.ensure_base_repo
+    return patch.object(
+        manager, "ensure_base_repo", side_effect=lambda project_id, _url, **more: fetch(project_id, str(remote), **more),
+    )
+
+
 SAMPLE_STUDIO_STATE = Path(__file__).resolve().parent / "fixtures" / "studio_sample_state.json"
 
 

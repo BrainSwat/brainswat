@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { paced, readings } from "./paced";
+import { paced } from "./paced";
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
@@ -29,17 +29,4 @@ it("a slow answer is waited for, and what was asked meanwhile is read after it",
   ask();
   await vi.advanceTimersByTimeAsync(3000);
   expect(run).toHaveBeenCalledTimes(2);
-});
-
-it("a step reads less, but never in place of a reading of everything that it overtakes", () => {
-  const { begin, end, due } = readings();
-  expect(begin(true)).toBe(true); // nothing was read yet
-  due(false); end(true);
-  expect(begin(true)).toBe(false);
-  end(false);
-  expect([begin(false), begin(true)]).toEqual([true, true]); // the second overtakes the first
-  end(true); end(true);
-  expect(begin(true)).toBe(false);
-  due(true); // a reading failed
-  expect(begin(true)).toBe(true);
 });

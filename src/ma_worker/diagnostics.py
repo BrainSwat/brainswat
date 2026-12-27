@@ -22,6 +22,7 @@ import httpx
 
 from ma_core.messages import english, msg
 from ma_core.security import redact_secrets
+from ma_git.transfer import TransferError
 from ma_network.tailscale_doctor import check_tailscale_health
 from ma_worker.adapters.agy_adapter import AGY_ENV_MCP_GLOBAL_NOTE, AgyCliOrSdkAdapter
 from ma_worker.adapters.base import ENV_MCP_NAME, EnvMcpServer, ExecutionInvocation, env_mcp_server
@@ -32,8 +33,10 @@ from ma_worker.brain_provision import BRAIN_ID_PATTERN, provision_brain, remove_
 from ma_worker.brain_supervisor import supervise_brain
 from ma_worker.brain_turns import AGY_TURN_NOTE, TurnTranscript, code_prompt, review_prompt, run_brain_turn, stopped_result
 from ma_worker.cli_install import InstallSteps
+from ma_worker.code_transfers import CodeWait
 from ma_worker.discovery import discover_host_tools, probe_host_environment
 from ma_worker.env_lock import write_env_lock_context
+from ma_worker.env_log import command_text, log_dir_for_policy
 from ma_worker.env_mcp import env_out_of_reach, probe_env_from_worker
 from ma_worker.env_probe import codex_sandbox_reads_commits, codex_sandbox_reads_file
 from ma_worker.env_remote import RELAY_START_SEC, relay_command_sec
@@ -46,7 +49,9 @@ from ma_worker.workspace_git import remove_instruction_block, write_instruction_
 # F55: how often a running Brain turn's latest steps go to the Broker (Studio refreshes every few seconds too).
 TURN_PROGRESS_INTERVAL_SEC = 3.0
 INSTALL_PROGRESS_INTERVAL_SEC = 1.0
-# B149: the code a turn reads and reviews is prepared first, out of the turn's own time limit; all of it together.
+CODE_PROGRESS_INTERVAL_SEC = 1.0
+# B149: the code a turn reads and reviews is prepared first, out of the turn's own time limit; all of it together. What
+# comes over the network counts here only for a Broker that does not wait for it.
 TURN_REVIEW_FETCH_SEC = 300
 _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
@@ -60,6 +65,18 @@ class DiagnosticResult:
 
 class _CodeReadyUnconfirmed(RuntimeError):
     """The Broker may still allow dispatch for a copy the Brain will not receive."""
+
+
+class _CodeNotHere(RuntimeError):
+    """The code a turn is about did not reach this computer: its CLI is not started (B212)."""
+
+    def __init__(self, failed: dict[str, dict[str, Any]]) -> None:
+        super().__init__("; ".join(f"{project_id}: {error['message']}" for project_id, error in failed.items()))
+        self.failed = failed
+
+
+class _TurnOver(RuntimeError):
+    """The turn ended while it waited: the operator stopped it, or the Broker gave it up."""
 
 
 async def _on_a_thread_of_its_own(work: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -536,6 +553,22 @@ class WorkerDiagnostics:
         finally:
             self._turn_stops.pop(diag["diag_id"], None)
 
+    async def _diag_fetch_code(self, diag: dict[str, Any], result: DiagnosticResult) -> bool:
+        """B212: bring a project's code here ahead of a planner's turn."""
+        self._turn_stops[diag["diag_id"]] = asyncio.Event()
+        try:
+            await self._wait_for_turn_code(diag["diag_id"], diag["payload"], set())
+            detail = "The code is here"
+        except _CodeNotHere as exc:
+            result.extra["code_failed"], detail = exc.failed, str(exc)[:300]
+        except _TurnOver:
+            detail = "Stopped by the operator"
+        finally:
+            self._turn_stops.pop(diag["diag_id"], None)
+        passed = detail == "The code is here"
+        result.checks.append({"name": "fetch_code", "passed": passed, "detail": detail})
+        return passed
+
     async def _run_turn(
         self, diag: dict[str, Any], payload: dict[str, Any], result: DiagnosticResult, stop: asyncio.Event,
     ) -> bool:
@@ -549,6 +582,14 @@ class WorkerDiagnostics:
                 prepared = await self._prepared_unless_stopped(
                     str(payload.get("brain_id") or ""), self._prepare_turn(diag["diag_id"], payload, adapter, transcript), stop,
                 )
+            except _CodeNotHere as exc:
+                detail = str(exc)[:300]
+                result.extra.update(turn_state="NO_CODE", turn_detail=detail, code_failed=exc.failed,
+                                    session_id=payload.get("session_id"))
+                result.checks.append({"name": "brain_turn", "passed": False, "detail": detail})
+                return False
+            except _TurnOver:
+                prepared = None
             except _CodeReadyUnconfirmed as exc:
                 result.extra.update(turn_state="FAILED", turn_detail=str(exc), session_id=payload.get("session_id"),
                                     **transcript.fields(finished=True))
@@ -605,9 +646,13 @@ class WorkerDiagnostics:
     async def _prepare_turn(
         self, diag_id: str, payload: dict[str, Any], adapter: Any, transcript: TurnTranscript,
     ) -> tuple[dict[str, Any], tuple[Path, ...]]:
-        """The code a turn reads and the changes it reviews, within one time limit and one fetch per project."""
-        deadline = time.monotonic() + TURN_REVIEW_FETCH_SEC
+        """The code a turn reads and the changes it reviews, with one fetch per project. What comes over the network has
+        no time limit where the Broker waits for it (`code_wait`); the work after it has one."""
         fetched: set[str] = set()
+        failed: dict[str, dict[str, Any]] = {}
+        if payload.get("code_wait") is True:
+            failed = await self._wait_for_turn_code(diag_id, payload, fetched)
+        deadline = time.monotonic() + TURN_REVIEW_FETCH_SEC
         code_dirs: tuple[Path, ...] = ()
         review_dirs: tuple[Path, ...] = ()
         brain_id = str(payload.get("brain_id") or "")
@@ -623,6 +668,7 @@ class WorkerDiagnostics:
         if isinstance(payload.get("code"), list) and BRAIN_ID_PATTERN.fullmatch(brain_id):
             payload, code_dirs = await self._prepare_turn_code(
                 diag_id, payload, adapter, transcript, deadline=deadline, fetched=fetched,
+                missing={project_id: error["message"] for project_id, error in failed.items()},
             )
         if payload.get("review"):
             payload, review_dirs = await self._prepare_turn_review(
@@ -653,22 +699,24 @@ class WorkerDiagnostics:
 
     async def _prepare_turn_code(
         self, diag_id: str, payload: dict[str, Any], adapter: Any, transcript: TurnTranscript, *, deadline: float,
-        fetched: set[str],
+        fetched: set[str], missing: dict[str, Any],
     ) -> tuple[dict[str, Any], tuple[Path, ...]]:
         """Check out the integration commit the Broker pinned for each project of the turn, and tell the Broker which
         are ready: it refuses new tasks for the others. Only uncertain dispatch permission stops the turn.
 
-        Only the fetch may outlive its time limit, and it touches no copy. The checkout ends at the limit by itself and
-        is awaited, so nothing changes a copy once it is given to the Brain or deleted.
+        `missing`: why there is none of a project, as a message or plain text. Only the fetch may outlive its time limit,
+        and it touches no copy. The checkout ends at the limit by itself and is awaited, so nothing changes a copy once
+        it is given to the Brain or deleted.
         """
         started = time.monotonic()
         brain_id = payload["brain_id"]
         items = [item for item in payload["code"] if BRAIN_ID_PATTERN.fullmatch(str(item["project_id"]))]
         await asyncio.to_thread(self.workspace.drop_code_copies, brain_id, payload.get("project_ids") or [])
         copies: dict[str, Path] = {}
-        missing: dict[str, Any] = {}  # why, as a message or plain text
         for item in items:
             project_id, commit = item["project_id"], str(item["integration_commit"])
+            if project_id in missing:
+                continue
             try:
                 if not _COMMIT.fullmatch(commit) or not await self.workspace.fetch_for_code(
                     project_id, item["git_remote_path"], commit, fetched, deadline=deadline,
@@ -734,6 +782,69 @@ class WorkerDiagnostics:
             **payload, "prompt": prompt,
             "timeout_sec": max(60, int(payload.get("timeout_sec") or 900) - int(time.monotonic() - started)),
         }, tuple((copies if agy else git_dirs).values())
+
+    async def _wait_for_turn_code(
+        self, diag_id: str, payload: dict[str, Any], fetched: set[str],
+    ) -> dict[str, dict[str, Any]]:
+        """B212: bring what the turn reads and reviews to this computer first, for as long as data keeps coming; the
+        reports of it keep the turn's lease. Returns why, for each project where it failed. Raises `_CodeNotHere` when
+        none of the code the turn is about is here, and `_TurnOver` once the operator stops it, with nothing changed."""
+        wanted: dict[str, tuple[str, set[str]]] = {}
+        for item in payload.get("code") or []:
+            wanted[item["project_id"]] = (item["git_remote_path"], {str(item["integration_commit"])})
+        for item in payload.get("review") or []:
+            wanted.setdefault(item["project_id"], (item["git_remote_path"], set()))[1].update((item["base"], item["head"]))
+        wait, stop = CodeWait(), self._turn_stops.get(diag_id) or asyncio.Event()
+
+        async def bring() -> dict[str, dict[str, Any]]:
+            failed: dict[str, dict[str, Any]] = {}
+            for project_id, (remote_path, commits) in wanted.items():
+                if not BRAIN_ID_PATTERN.fullmatch(str(project_id)):
+                    continue
+                fetched.add(project_id)
+                try:
+                    await self.workspace.bring_code(project_id, remote_path, sorted(commits), wait=wait)
+                    wait.ended(project_id)
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    failed[project_id] = self.code_error(exc, self.workspace.code_copy_path(payload["brain_id"], project_id))
+                    wait.ended(project_id, failed[project_id])
+            return failed
+
+        bringing = asyncio.create_task(bring())
+        stopping = asyncio.create_task(stop.wait())
+        reporter = asyncio.create_task(self._report_progress(diag_id, wait, CODE_PROGRESS_INTERVAL_SEC))
+        try:
+            await asyncio.wait({bringing, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (bringing, stopping, reporter):
+                task.cancel()
+            await asyncio.wait({bringing, stopping, reporter})
+        if stop.is_set():
+            raise _TurnOver
+        failed = bringing.result()
+        if wait.version:
+            await self._report_code_wait_over(diag_id, wait)
+        about = {item["project_id"] for item in payload.get("code") or []}
+        if about and about <= failed.keys():
+            raise _CodeNotHere({project_id: failed[project_id] for project_id in about})
+        return failed
+
+    async def _report_code_wait_over(self, diag_id: str, wait: CodeWait) -> None:
+        """The last word on the waiting, which gives the turn its whole time for the model. If it does not arrive, the
+        lease may end the turn before the model is done, so it is worth a few tries. Raises `_TurnOver` when the Broker
+        ended the turn meanwhile: nobody would hear what the model says."""
+        for attempt in range(3):
+            try:
+                return await self._report_turn_ready(diag_id, wait.live())
+            except httpx.HTTPError as exc:
+                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 409:
+                    raise _TurnOver from None
+                await asyncio.sleep(0.2 * (attempt + 1))
+
+    def code_error(self, exc: Exception, copy: Path) -> dict[str, Any]:
+        """As the Broker keeps it: what `ma_git.transfer` called it, else git's own words, without credentials."""
+        code = exc.code if isinstance(exc, TransferError) else "failed"
+        return {"code": code, "message": self._code_failure(exc, copy)}
 
     def _code_failure(self, exc: Exception, copy: Path) -> str:
         """A git or file error for the prompt and the chat: one line, without credentials or the copy's path."""
@@ -822,7 +933,7 @@ class WorkerDiagnostics:
                 print(f"[ma-worker] Could not write the review file of {item['task_id']}: {type(exc).__name__}", flush=True)
 
     async def _report_progress(
-        self, diag_id: str, source: TurnTranscript | InstallSteps, interval_sec: float | None = None,
+        self, diag_id: str, source: TurnTranscript | InstallSteps | CodeWait, interval_sec: float | None = None,
     ) -> None:
         """F55: send a running turn's latest steps, or an installation's, every few seconds, when they changed. Best
         effort: a refusal (404 from an older Broker, 409 once the turn is over, any other 4xx but 408 and 429) stops the
@@ -942,6 +1053,15 @@ class WorkerDiagnostics:
         )
         logs.append(f"[exec_env] node={self.config.node_id} env={exec_res.get('env_id')} ok={passed} exit={exec_res.get('exit_code')}")
         return passed
+
+    async def _diag_read_env_command(self, diag: dict[str, Any], result: DiagnosticResult) -> bool:
+        """What one call of a task ran on an Env, from this computer's own log: the operator opened it (F101)."""
+        asked = diag.get("payload") or {}
+        found = await asyncio.to_thread(
+            command_text, log_dir_for_policy(self.env_policy_path), str(asked.get("call_id") or ""), str(asked.get("task_id") or ""),
+        )
+        result.checks.append({"name": "env_command", "passed": found is not None, "detail": "", "env_command": found})
+        return found is not None
 
     async def _diag_remove_instructions(self, diag: dict[str, Any], result: DiagnosticResult) -> bool:
         """Remove the topology block an older version wrote into an instruction file (the operator asked for it)."""

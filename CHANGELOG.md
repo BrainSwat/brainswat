@@ -2,6 +2,95 @@
 
 What each release changes for people who use BrainSwat. Versions follow [PEP 440](https://peps.python.org/pep-0440/): `b` marks a beta.
 
+## 0.6.0b3
+
+Open and change projects freely, see code on its way, let the orchestrator ask you with choices, pages for projects, computers and connections, the Windows program in WSL, and a first program for macOS. Upgrade every Worker together with the server.
+
+The repository is now [BrainSwat/brainswat](https://github.com/BrainSwat/brainswat). Old addresses lead there, and older versions find this one through them.
+
+**macOS**
+
+- An application for macOS 14 or later, one for Apple silicon and one for Intel. It is an early version: the one for Intel has run by itself on one of GitHub's Macs, the one for Apple silicon has never been started, and no person has used either. It is not signed with Apple; the guide says how to open it.
+
+**Projects**
+
+- All projects in one list, opened with "Projects" in the sidebar: what runs, what waits for you and what is not delivered. Archive, put back or delete several at once. Without an open project it is the first page.
+- Open several folders or repositories at once and choose the branch of each; from GitHub too, where one click used to open the default branch. Git repositories inside a folder are found and offered.
+- Uncommitted changes can come along when you open a folder. Your folder is not touched, and they are listed apart when you deliver. Files that look like keys stay where they are.
+- Change an open project: add or remove a place, choose another branch, point it to a folder that moved, rename it. Work that is not delivered is never dropped without asking, and the last change can be taken back.
+- Opening a place that is open already says so and lets you go there instead.
+
+**Code on its way**
+
+- Every download and transfer of code shows how far it is, how much has come, how fast, and from where to where: in the list of projects, on the canvas, in the conversation and under "Computers". Stop it, or start it again.
+- None is given up while data still arrives. A broken one is tried again by itself, then says why and waits for "Download again".
+- An orchestrator on another computer waits for its code instead of starting without it. What you write in the meantime is kept and answered once the code is there.
+- Set up the team while the code is still on its way. The button used to fail with "has no code yet".
+
+**The orchestrator**
+
+- It asks with choices: click an option or write your own answer, one question at a time, on the computer or on the phone. Questions wait without using quota and survive a restart, and the conversation keeps what was asked and chosen.
+- It can list, fetch and read the other branches of a project's source, start a task from one, or have one merged in. What comes along is shown before you approve. Switching the project to another branch stays yours.
+- Fixed: a batch that named another start branch ignored it silently. It is refused now, with what to do instead.
+
+**Checks**
+
+- Tasks that each pass and break together are found when the batch ends: the check commands run once more on the code of all its tasks, before anything can be delivered or proposed as a pull request. Until now that needed a full check of its own. What has just passed on the very same code is not run again.
+- Such a clash is no longer called a merge conflict. The task says that it passes alone but not with the others, with what the check printed; the orchestrator reads the end of that output too, where the reason stands.
+- "Check at every merge" finds such a clash earlier. It is in the project's settings now, no longer only in the classic view.
+- Fixed: after a failed check at the end of a batch had been repaired, the orchestrator and the pull request could still read that it had failed or had not been run.
+- When a task goes to another agent, you are told what goes along (saved code, summary, failed checks) and what does not (the conversation, unsaved changes), and afterwards where the new attempt really begins.
+
+**Computers and agents**
+
+- "Computers", "Connections" and "Settings" open in the middle instead of covering the canvas.
+- Computers: a card for each agent with its state, account (masked), plan and quota. Agents of other computers can join the team there.
+- Several agents install at once, with progress that survives closing the page. An installation that was interrupted, or whose agent cannot run, says so.
+- One note for every agent of a kind, which all of them read.
+- LibreOffice for previews installs with one click on Windows and macOS too.
+- Uninstall a skill on the Skills page, and put it back if you want it again.
+- Fixed: an agent that joined under "Computers" was still offered in the conversation until the page was loaded again.
+
+**Servers, WSL and containers**
+
+- The Windows program can run in WSL. If your agents and your code are there, choose WSL when it asks at the first start: it installs what it needs in your distribution, and the window stays an ordinary Windows window. You can change sides later in the menu of its icon; each side keeps its own projects.
+- "Connections" lists the servers of your SSH configuration, WSL and the running containers of this computer; one click connects one, for all projects.
+- "Add to the canvas" is a column at the side: agents, code and environments.
+- The card of an environment says which command runs there, for how long, what waits and what failed; click it for the recent commands.
+
+**New versions and problems**
+
+- BrainSwat tells you in the sidebar when there is a new version, and what it brings. In the Windows program one click installs it, after asking; elsewhere the dialog shows the command. It asks GitHub once a day and sends nothing about you. You can switch it off in the settings.
+- "Report a problem" opens an issue on GitHub with the version and the system filled in. You see and can change everything before it is sent. A page that breaks says so now, and offers to load it again or to report it; it used to stay empty.
+- The settings lead to the documentation.
+
+**The workbench**
+
+- One word for one thing on all pages, and the names of the tabs are no longer cut short.
+- Fixed: a reply that arrived while a card's settings covered the conversation counted as read.
+- Fixed: making a window small could leave an empty strip at the right.
+- Fixed in the Windows program: "Open GitHub" and other links could do nothing. It tries another way now, and if that fails too, shows the address with a button to copy it.
+- Fixed: after the program had moved to another port, the orchestrator still looked for it at the old one.
+
+**Starting out**
+
+- A new logo.
+- The documentation is ordered by what you want to do, with pages for the concepts, a glossary, questions people ask and a roadmap, in English and Chinese. Every command and option is described.
+- See an example first: without any account, watch two example agents do a small batch, deliver it, and remove it all with one click. `bswat demo` shows it in the workbench too.
+- The Windows program can take over the data of the command line version: projects, conversations and logins are copied, and the old folder stays as it is. It finds that of a systemd service too, such as one in WSL.
+- Fixed: a repository with pytest tests but no pytest configuration got no check command.
+
+**Safety**
+
+- A task's commands no longer push to GitHub or other hosts with the Git login saved on the computer (except at "No limits"). Fetching still works.
+- Fixed: looking at a folder, by dropping it on the window or choosing it, could run a program that the folder's own Git settings name, and so could opening one with its uncommitted changes. A folder from a zip or a USB stick can carry such settings; a clone cannot.
+- Without sign-in, only addresses in numbers, `localhost` and the name of this computer open BrainSwat. Another name for it, for example from your `hosts` file, is refused now, because somebody in the same network could make one up.
+- A skill can hide text in characters nobody sees and an agent reads. The Skills page shows them now, with a warning.
+- Fixed: the file for a problem report and the form on GitHub could contain the name of the Windows user; the form also contained the names of projects. Neither does now.
+- Fixed: looking for SSH servers could run a `Match exec` command of your SSH configuration, when it was written in quotes.
+- A warning when Tailscale on this computer lets other devices use BrainSwat without signing in.
+- Fixed on Windows: folders of a deleted project stayed behind when their paths were very long.
+
 ## 0.6.0b2
 
 BrainSwat on your phone, pictures for the orchestrator, undo of a task you approved, search, and pages for memory and skills. Upgrade every Worker together with the server; [the guide](docs/en/guides/upgrade-and-backup.md) says how, and how to go back.

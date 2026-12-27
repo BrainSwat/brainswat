@@ -15,6 +15,8 @@ You see files that are committed to git, and you cannot edit them here. The "⋯
 
 How tabs work is in [Working in the workbench](workbench.md#tabs-and-split-view).
 
+**You need** an open project. Office files need LibreOffice, which one click installs.
+
 ## What can be shown
 
 | Type | Limit |
@@ -38,8 +40,24 @@ Agents write these pages, so they open in an isolated frame that cannot read you
 
 ## Office documents
 
-Open "Connections" at the bottom left and click "Download and install LibreOffice" under "Office file preview". BrainSwat downloads about 203 MB from LibreOffice's official site into the data directory, where it takes about 750 MB. No administrator password is needed. System libraries and a Chinese font, if missing, come from the system's own apt sources and also stay in the data directory. It is put into use only after a test document converts.
+If LibreOffice is installed on this computer, BrainSwat finds it, converts a test document, and uses it when that works. There is nothing to do for you.
 
-Files are converted to PDF on the computer that runs BrainSwat and are not uploaded. Macros and outside links in a document do nothing. The first opening takes a few seconds; after that it is immediate. Spreadsheets appear as printed pages, and the layout may differ slightly from Office.
+Otherwise open an Office file and click "Download and install LibreOffice", or click the download button of LibreOffice under "[Computers](computers.md)" at the bottom left. BrainSwat downloads it from LibreOffice's official site, compares its checksum, and puts it into its own data directory: no administrator password, and no new entry in the system's list of programs. It is put into use only after a test document converts.
 
-The one-click install works on Linux and WSL (x86_64 and ARM64, glibc 2.28 or newer). On a distribution without apt, first install the libraries the message names. On macOS and Windows, install LibreOffice yourself, then click "Use the installed LibreOffice". Those two systems and ARM64 have not been tested yet.
+| System | Download | Takes about |
+| --- | --- | --- |
+| Windows 10, 11 | about 349 MB | 970 MB |
+| macOS | about 290 MB | 900 MB |
+| Linux, WSL (glibc 2.28 or newer) | about 200 MB | 750 MB |
+
+- You can close the page while it downloads, and cancel at any time. After a lost connection the download goes on where it was, also when you click again after BrainSwat was restarted.
+- Once installed, "Remove" in its "⋯" deletes only the copy BrainSwat downloaded. A LibreOffice you installed yourself stays; it is only no longer used.
+- On Linux, system libraries and a Chinese font, if missing, come from the system's own apt sources and also stay in the data directory. On a distribution without apt, first install the libraries the message names.
+- Installing on macOS and on ARM64 computers has not been tried yet. If it does not work, get LibreOffice from [libreoffice.org](https://www.libreoffice.org/download/) yourself; BrainSwat finds it.
+
+Files are converted to PDF on the computer that runs BrainSwat and are not uploaded. Macros and outside links in a document do nothing. The first opening takes a few seconds, up to twenty; after that it is immediate. Spreadsheets appear as printed pages, and the layout may differ slightly from Office.
+
+## Next
+
+- [Working in the workbench](workbench.md): tabs, conversations and shortcuts
+- [Checks and review](verification.md): approve what you looked at or send it back

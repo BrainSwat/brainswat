@@ -5,14 +5,14 @@ Every function here may wait on the network. Call them off the event loop and ou
 Credentials: a token never appears in an address, an argument list or a config file. Git asks a credential helper
 given on the command line; the helper is a shell function that reads the user name and token from this process's
 environment and answers only for the host the token was stored for, so a redirect to another host gets nothing.
-Git never prompts (no terminal prompt, no askpass program) and every call has a time limit.
+Git never prompts (no terminal prompt, no askpass program). Every call has a time limit, except a fetch, which ends when
+nothing more comes (`transfer.py`).
 """
 
 from __future__ import annotations
 
 import os
 import re
-import signal
 import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -20,10 +20,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ma_core.security import redact_secrets
+from ma_git.transfer import TransferError, Watch, kill_group, own_group, run_transfer
 
 
 PROBE_TIMEOUT_SEC = 30
-FETCH_TIMEOUT_SEC = 3600  # a first clone over a slow link; git itself gives up once an HTTP transfer stalls
 PUSH_TIMEOUT_SEC = 120
 # The one prefix for branches BrainSwat pushes to a repository it does not own: a run's pull request head
 # (`bswat/<run id>`, F45) and a project's result branch (`bswat/<integration branch>`, F67).
@@ -119,10 +119,13 @@ def redact(text: str, credential: Mapping[str, Any] | None = None) -> str:
     return redact_secrets(out).strip()
 
 
-def _git_args(credential: Mapping[str, Any] | None) -> list[str]:
+_STALL_CONFIG = ("-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60")  # a fetch has its own, in `transfer.py`
+
+
+def _git_args(credential: Mapping[str, Any] | None, stall_config: tuple[str, ...] = _STALL_CONFIG) -> list[str]:
     args = [
-        "git", "--no-replace-objects", "-c", "credential.helper=", "-c", "core.askPass=",
-        "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60", "-c", "protocol.ext.allow=never",
+        "git", "--no-replace-objects", "-c", "credential.helper=", "-c", "core.askPass=", *stall_config,
+        "-c", "protocol.ext.allow=never",
     ]
     if credential:
         args += ["-c", _HELPER]
@@ -148,15 +151,11 @@ def _git_env(host: str | None, credential: Mapping[str, Any] | None) -> dict[str
 
 
 def run_remote(args: list[str], *, env: dict[str, str], timeout: float) -> subprocess.CompletedProcess[str]:
-    """Run git with its helpers in a process group of their own, and stop the whole group at the time limit:
-    killing `git` alone would leave `git-remote-https` running with the token in its environment."""
-    own_group: dict[str, Any] = (
-        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    )
+    """Run git with its helpers in a process group of their own, and stop the whole group at the time limit."""
     try:
         process = subprocess.Popen(
             args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            encoding="utf-8", errors="replace", env=env, **own_group,
+            encoding="utf-8", errors="replace", env=env, **own_group(),
         )
     except OSError as exc:
         raise UpstreamError("git_error", f"Could not run git ({type(exc).__name__})") from None
@@ -169,15 +168,7 @@ def run_remote(args: list[str], *, env: dict[str, str], timeout: float) -> subpr
 
 
 def _kill_group(process: subprocess.Popen[str]) -> None:
-    try:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False, timeout=15,
-            )
-        else:
-            os.killpg(process.pid, signal.SIGKILL)
-    except (OSError, subprocess.SubprocessError):
-        process.kill()
+    kill_group(process)
     try:
         process.communicate(timeout=10)
     except (subprocess.TimeoutExpired, OSError, ValueError):
@@ -237,8 +228,9 @@ def probe_upstream(
     timeout: float = PROBE_TIMEOUT_SEC,
 ) -> dict[str, Any]:
     """What the upstream has, without fetching: `{branch, commit, default_branch}` for the named branch, or for
-    the default branch when none is named. Raises UpstreamError for an unreachable address, missing or refused
-    credentials, an empty repository and a branch that is not there."""
+    the default branch when none is named, and `branches`, the commit of every branch by name. Raises UpstreamError
+    for an unreachable address, missing or refused credentials, an empty repository and a branch that is not
+    there."""
     url, host = normalize_upstream_url(url)
     if branch is not None and not valid_branch_name(branch):
         raise UpstreamError("invalid_branch", f"'{branch[:100]}' is not a valid branch name")
@@ -266,22 +258,29 @@ def probe_upstream(
                             ", ".join(sorted(heads)[:8]))
     if wanted not in heads:
         raise UpstreamError("branch_not_found", f"The repository has no branch '{wanted}'.", ", ".join(sorted(heads)[:8]))
-    return {"url": url, "host": host, "branch": wanted, "commit": heads[wanted], "default_branch": default_branch}
+    return {"url": url, "host": host, "branch": wanted, "commit": heads[wanted], "default_branch": default_branch,
+            "branches": heads}
 
 
 def fetch_upstream(
     bare_repo: Path, url: str, *, branch: str, dest_ref: str, credential: Mapping[str, Any] | None = None,
-    timeout: float = FETCH_TIMEOUT_SEC,
+    timeout: float | None = None, watch: Watch | None = None,
 ) -> str:
-    """Fetch the upstream branch into `dest_ref` of the Broker's bare repository (no tags) and return its commit."""
+    """Fetch the upstream branch into `dest_ref` of the Broker's bare repository (no tags) and return its commit. `watch`
+    hears how far it is and may stop it; `timeout` is for a caller somebody waits for."""
     url, host = normalize_upstream_url(url)
     if not valid_branch_name(branch):
         raise UpstreamError("invalid_branch", f"'{branch[:100]}' is not a valid branch name")
-    process = run_remote(
-        [*_git_args(credential), "--git-dir", str(bare_repo), "fetch", "--no-tags", "--recurse-submodules=no",
-         "--", url, f"+refs/heads/{branch}:{dest_ref}"],
-        env=_git_env(host, credential), timeout=timeout,
-    )
+    try:
+        process = run_transfer(
+            [*_git_args(credential, ()), "--git-dir", str(bare_repo), "fetch", "--progress", "--no-tags",
+             "--recurse-submodules=no", "--", url, f"+refs/heads/{branch}:{dest_ref}"],
+            env=_git_env(host, credential), timeout=timeout, watch=watch, pauses=None if host else (),
+        )
+    except TransferError as exc:
+        raise UpstreamError(exc.code, str(exc)) from None
+    except OSError as exc:
+        raise UpstreamError("git_error", f"Could not run git ({type(exc).__name__})") from None
     if process.returncode:
         if "couldn't find remote ref" in process.stderr.lower():
             raise UpstreamError("branch_not_found", f"The repository has no branch '{branch}'")

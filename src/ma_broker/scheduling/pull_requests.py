@@ -175,16 +175,18 @@ class PullRequestsMixin:
             if not merged or not merged["merge_commit"]:
                 raise ValueError("No merged integration commit recorded for this run")
             commit = merged["merge_commit"]
+        if self.in_given_up_code(run["project_id"], commit):
+            raise StateConflictError(tr("places.given_up"))
         return self.commit_after_undos(run["project_id"], commit)
 
     def latest_delivered_run(self, project_id: str) -> str | None:
-        """The project's most recently finished run that merged work, or None."""
+        """The project's most recently finished run that merged work which the project still has, or None."""
         row = self.storage.query_one(
-            "SELECT r.run_id FROM runs r WHERE r.project_id = ? AND r.status = 'COMPLETED' AND EXISTS (SELECT 1 FROM"
-            " tasks t WHERE t.run_id = r.run_id AND t.status = 'ACCEPTED' AND t.merge_commit IS NOT NULL)"
+            "SELECT r.run_id, t.merge_commit FROM runs r JOIN tasks t ON t.run_id = r.run_id WHERE r.project_id = ?"
+            " AND r.status = 'COMPLETED' AND t.status = 'ACCEPTED' AND t.merge_commit IS NOT NULL"
             " ORDER BY COALESCE(r.finished_at, r.started_at) DESC, r.rowid DESC LIMIT 1", (project_id,),
         )
-        return row["run_id"] if row else None
+        return row["run_id"] if row and not self.in_given_up_code(project_id, row["merge_commit"]) else None
 
     def _pr_body(self, run, commit: str) -> str:
         tasks = self.storage.query_all(

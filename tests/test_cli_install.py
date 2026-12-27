@@ -2,7 +2,9 @@
 
 import asyncio
 import subprocess
+import threading
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -76,6 +78,42 @@ def test_long_install_stays_exclusive(broker):
     assert client.post(f"{NODE}/cli/claude_code/update").status_code == 409
 
 
+def test_a_worker_that_can_installs_several_at_once(broker):
+    """B209: each agent still only once at a time."""
+    client, sched = broker
+    node = sched.storage.loads(sched.storage.query_one("SELECT registration_json FROM worker_nodes")["registration_json"])
+    sched.register_worker({**node, "worker_capabilities": ["worker.parallel_install"]})
+    assert [client.post(f"{NODE}/cli/{cli}/install").status_code for cli in ("codex", "claude_code", "codex")] == [200, 200, 409]
+    assert {d["payload"]["cli"] for d in sched.get_worker_runtime_config("node-a")["pending_diagnostics"]} == {"codex", "claude_code"}
+
+
+def test_an_installation_that_goes_on_is_not_given_up(broker):
+    client, sched = broker
+    diag_id = client.post(f"{NODE}/cli/codex/install").json()["diag_id"]
+    sched.get_worker_runtime_config("node-a")
+    with sched.storage.transaction() as conn:
+        conn.execute("UPDATE node_diagnostics SET dispatched_at = dispatched_at - 3600")
+    sched.record_diagnostic_progress(diag_id=diag_id, progress={"install": {"step": "install"}})
+    sched.get_worker_runtime_config("node-a")
+    assert sched.get_diagnostic(diag_id)["status"] == "RUNNING"
+
+
+def test_an_installation_ends_with_the_worker_that_ran_it(broker):
+    """A restart cuts it off: it is said at once, and not begun again by itself. The new process's own ones go on."""
+    client, sched = broker
+    diag_id = client.post(f"{NODE}/cli/codex/install").json()["diag_id"]
+    first, second = uuid4(), uuid4()
+    assert [d["diag_id"] for d in sched.get_worker_runtime_config("node-a", startup_env_probe=first)["pending_diagnostics"]
+            if d["kind"] == "install_cli"] == [diag_id]
+    sched.get_worker_runtime_config("node-a", startup_env_probe=first)  # the same process asks again
+    assert sched.get_diagnostic(diag_id)["status"] == "RUNNING"
+    given = sched.get_worker_runtime_config("node-a", startup_env_probe=second)["pending_diagnostics"]
+    assert "install_cli" not in {d["kind"] for d in given}
+    ended, = [a for a in sched.activities.view() if a["id"] == f"diag:{diag_id}"]
+    assert (ended["state"], ended["error"]["message"].split(":")[0]) == ("failed", "interrupted")
+    assert client.post(f"{NODE}/cli/codex/install").status_code == 200
+
+
 @pytest.mark.parametrize("system", ["linux", "darwin", "windows"])
 def test_official_commands(system):
     table = cli_install.COMMANDS[system]
@@ -132,6 +170,46 @@ def test_diagnostic_ignores_injected_command(worker, installer):
     }))
     assert installer.calls == [list(cli_install.COMMANDS["linux"]["install_cli"]["codex"].argv)]
     assert result["summary"] == "installed: 2" and worker._reregister_due
+
+
+@pytest.mark.parametrize("accepts", [["install.waiting"], []])  # []: a Broker that refuses a step it does not know
+def test_what_comes_from_npm_waits_for_its_turn_and_nothing_else_does(worker, monkeypatch, accepts):
+    """Two agents from npm share its folders and one Node.js; the vendors' own installers share nothing."""
+    order, steps, go_on = [], {}, threading.Event()
+
+    def install(kind, cli, report):
+        order.append(cli)
+        steps[cli] = report.live()["install"]
+        if cli == "dsh":  # the first one from npm is done only when the one that needs no npm is, and the other waits
+            assert go_on.wait(10)
+        if cli == "codex":
+            go_on.set()
+        return True, "installed: 1", ""
+
+    monkeypatch.setattr("ma_worker.daemon.run_cli_install", install)
+    monkeypatch.setattr("ma_worker.daemon.through_npm", lambda kind, cli: cli != "codex")
+    worker._broker_accepts = frozenset(accepts)
+
+    async def exercise():
+        run = lambda cli: asyncio.create_task(worker.run_diagnostic({"diag_id": cli, "kind": "install_cli", "payload": {"cli": cli}}))  # noqa: E731
+        first = run("dsh")
+        while not order:
+            await asyncio.sleep(0)
+        second = run("codebuddy")
+        while not worker._npm_free._waiters:
+            await asyncio.sleep(0)
+        assert order == ["dsh"]
+        await asyncio.gather(first, second, run("codex"))
+
+    asyncio.run(asyncio.wait_for(exercise(), 20))
+    assert order == ["dsh", "codex", "codebuddy"]
+    assert steps["codebuddy"] == ({"step": "waiting"} if accepts else {}) and steps["dsh"] == {}
+
+
+def test_which_installations_go_through_npm(installer):
+    installer.paths["npm"] = "npm"
+    assert [cli_install.through_npm("install_cli", cli) for cli in ("codex", "claude_code", "agy", "dsh", "codebuddy", "other")] \
+        == [False, False, False, True, True, False]
 
 
 @pytest.mark.parametrize(("new", "summary"), [("2", "updated: 1 -> 2"), ("1", "already_current: 1")])
@@ -199,6 +277,40 @@ def test_deepseek_harness_is_installed_with_npm_only_where_its_node_is_new_enoug
     versions["node"] = "v24.24.0"  # updated meanwhile: the answer above is not remembered
     cli_install.run_cli_install("install_cli", "dsh")
     assert installer.calls == [["npm", "install", "-g", "@deepseek-ai/dsh"]]
+
+
+@pytest.mark.parametrize(("launcher", "found"), [
+    ("#!/bin/sh\n# the distributed shell\n", "other_program"), ("#!/usr/bin/env node\nimport '@deepseek-ai/dsh'\n", "already_current"),
+])
+def test_another_program_of_that_name_is_not_taken_for_it(installer, monkeypatch, tmp_path, launcher, found):
+    first = tmp_path / "dsh"
+    first.write_text(launcher, encoding="utf-8")
+    installer.paths.update(node="node", npm="npm", dsh=str(first))
+    versions = {"node": "v24.24.0", str(first): "0.25"}
+    monkeypatch.setattr(discovery, "_probe_version", lambda path, *a, **k: versions.get(path, ""))
+    passed, summary, _ = cli_install.run_cli_install("install_cli", "dsh")
+    assert (passed, summary.split(":")[0]) == (found == "already_current", found)
+
+
+def test_an_agent_whose_node_is_still_too_old_does_not_count_as_installed(installer, monkeypatch, tmp_path):
+    """The list of programs would go on saying that it cannot run."""
+    launcher = tmp_path / "dsh"
+    launcher.write_text("#!/usr/bin/env node\nimport '@deepseek-ai/dsh'\n", encoding="utf-8")
+    installer.paths.update(node="node", npm="npm", dsh=str(launcher))
+    versions = {"node": "v24.24.0", str(launcher): "0.25"}
+    monkeypatch.setattr(discovery, "_probe_version", lambda path, *a, **k: versions.get(path, ""))
+    run = cli_install.subprocess.run
+
+    def changes_node(argv, **kwargs):
+        done = run(argv, **kwargs)
+        if "install" in argv:
+            versions["node"] = "v22.20.0"
+            discovery._CLI_VERSION_CACHE.clear()
+        return done
+
+    monkeypatch.setattr(cli_install.subprocess, "run", changes_node)
+    passed, summary, _ = cli_install.run_cli_install("install_cli", "dsh")
+    assert not passed and summary.startswith("missing_prerequisite") and "Node.js" in summary
 
 
 def test_failure_tail_only(installer):

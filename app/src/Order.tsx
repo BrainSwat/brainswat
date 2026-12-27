@@ -6,6 +6,7 @@ import { T, clock } from "./i18n";
 import { Rail } from "./Marks";
 import type { Line } from "./model";
 import { NODE_H, PAD, type Order } from "./sequence";
+import { stateWords } from "./stages";
 import { standOf } from "./TaskDialog";
 import type { InboxItem, Task } from "./types";
 
@@ -28,11 +29,11 @@ export function standing(task: Task, all: Task[], inbox: InboxItem[], reviewed =
       const reset = task.waiting?.resets_at;
       return reset ? { tone: inbox.some((i) => i.task_ids?.includes(task.task_id)) ? "wait" : "idle", text: T(`额度用完，${clock(reset)} 继续`, `Out of quota, goes on at ${clock(reset)}`) } : say("idle");
     }
-    case "RUNNING": case "LEASED": return task.stage === "VERIFYING" ? { tone: "run", text: T("正在验收", "Being checked") } : say("run");
+    case "RUNNING": case "LEASED": return task.stage === "VERIFYING" ? { tone: "run", text: T("检查中", "Checking") } : say("run");
     case "MERGE_VERIFYING": return say("run");
-    case "IN_REVIEW": return inbox.some((i) => i.task_id === task.task_id) ? { tone: "wait", text: T("等你批准", "Waits for your approval") }
+    case "IN_REVIEW": return inbox.some((i) => i.task_id === task.task_id) ? { tone: "wait", text: T("等你批准", "Needs your OK") }
       : reviewed ? { tone: "run", text: T("规划者在审查", "The orchestrator reviews it") } : { tone: "idle", text: T("等规划者审查", "Waits for the orchestrator's review") };
-    case "ACCEPTED": return say("ok");
+    case "ACCEPTED": return { tone: "ok", text: isUndone(task) ? standOf(task) : stateWords(phase(task, inbox)) };
     default: return say("wait");
   }
 }

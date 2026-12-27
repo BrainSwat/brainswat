@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import type { Task } from "./types";
+import type { Tailnet, Task } from "./types";
 
 vi.hoisted(() => {
   const kept = new Map<string, string>([["bswat-lang", "en"]]);
@@ -41,6 +41,14 @@ describe("network check", () => {
     for (const state of ["not_installed", "offline", "unavailable"]) expect(network.networkFindings(report("local", state), nodes.slice(0, 1)).map((f) => f.tone)).toEqual(["ok"]);
     expect(network.networkFindings(report("lan", "not_installed"), nodes).map((f) => f.tone)).toEqual(["ok", "wait"]);
     expect(network.networkFindings(report("tailscale", "not_installed"), nodes)[0]).toMatchObject({ tone: "wait", link: "https://tailscale.com/download" });
+  });
+  it("warns where Tailscale lets other devices in as this computer, which only the local mode asks no sign-in of", () => {
+    const tailnet = (detail = "") => ({ enabled: false, tailscale: { state: "userspace", detail } }) as Tailnet;
+    const found = network.networkFindings(report("local", "online"), nodes, tailnet());
+    expect(found.map((f) => f.tone)).toEqual(["wait", "wait"]);
+    expect(found[0]).toMatchObject({ text: expect.stringContaining("without signing in"), todo: expect.stringContaining("--tun=userspace-networking") });
+    expect(network.networkFindings(report("local", "online"), [], tailnet("not_said"))[0]!.tone).toBe("ok");
+    expect(network.networkFindings(report("tailscale", "online"), [], tailnet())[0]!.tone).toBe("ok");
   });
   it("tells signing in, connecting and restarting apart", () => {
     const todo = (state: string, detail = "") => network.networkFindings(report("tailscale", state, detail), [])[0]!;

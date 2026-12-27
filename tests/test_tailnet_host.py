@@ -661,6 +661,32 @@ def test_switching_on_and_off(operator) -> None:
     assert tailnet_settings.enabled(operator.app.state.broker_config) is False
 
 
+@pytest.mark.parametrize("mode", ["local", "tailscale"])
+def test_the_page_hears_that_other_devices_pass_for_this_computer(app, monkeypatch, mode) -> None:
+    """B205. Only local mode asks nobody to sign in."""
+    parts, now = FakeParts(), [100.0]
+    monkeypatch.setattr(app.state.broker_config, "network_mode", mode)
+    tailnet = Tailnet(app, app.state.broker_config, app.state.scheduler, make_parts=lambda: parts, clock=lambda: now[0])
+
+    def exposed(state, detail="", later=60.0):
+        vars(parts.tailscale.now).update({"state": state, "detail": detail, "tun": False})
+        now[0] += later
+        return asyncio.run(tailnet.exposed())
+
+    local = mode == "local"
+    assert [exposed("online"), exposed("userspace"), exposed("userspace", "not_said"), exposed("userspace")] == [False, local, False, local]
+    assert parts.tailscale.reads == (4 if local else 0)
+    exposed("userspace", later=1.0)  # several windows ask
+    assert parts.tailscale.reads == (4 if local else 0)
+
+
+def test_the_page_s_question_whether_others_pass_for_it(operator) -> None:
+    assert operator.client.get("/api/live/tailnet/exposed").json() == {"exposed": False}
+    operator.parts.tailscale.now.state = "userspace"
+    operator.client.portal.call(operator.tailnet.read)
+    assert operator.client.get("/api/live/tailnet/exposed").json() == {"exposed": True}
+
+
 def test_what_was_joined_is_known_without_a_look_and_shown_as_paused_while_off(operator) -> None:
     client, parts = operator.client, operator.parts
     folders = operator.app.state.broker_config.data_dir / "joined"

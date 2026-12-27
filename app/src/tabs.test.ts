@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CANVAS, DELIVER, EMPTY, MEMORY, SKILLS, close, closeOthers, compare, fileTab, isTwo, join, move, open, pin, restore, reviewTab, show, split, tabsOf, type Layout } from "./tabs";
+import { CANVAS, COMPUTERS, CONNECTIONS, DELIVER, EMPTY, HOME, MEMORY, PROJECTS, SETTINGS, SKILLS, close, closeOthers, compare, fileTab, isTwo, join, move, open, pin, restore, reviewTab, show, split, tabsOf, type Layout } from "./tabs";
 
 const at = (path: string) => ({ projectId: "p", path });
 const file = (path: string) => fileTab(at(path));
@@ -68,6 +68,19 @@ describe("after a reload", () => {
     expect(restore(JSON.stringify(l))).toEqual(l);
     expect(ids(restore(JSON.stringify(put(file("a"), DELIVER))))).toEqual(["canvas a"]);
   });
+  it("finds the pages again, and what an older version kept", () => {
+    const l = split(put(PROJECTS, COMPUTERS, CONNECTIONS, SETTINGS));
+    expect(restore(JSON.stringify(l))).toEqual(l);
+    expect(ids(restore('{"groups":[[{"id":"canvas","kind":"canvas"},{"id":"memory","kind":"memory"}]],"on":["memory"],"focus":0}'))).toEqual(["canvas memory"]);
+  });
+  it("without a project the list stands first, and nothing that needs one comes back", () => {
+    const l = split(open(open(HOME, SETTINGS), COMPUTERS));
+    expect(ids(l)).toEqual(["projects settings", "computers"]);
+    expect(restore(JSON.stringify(l), HOME)).toEqual(l);
+    expect(close(l, "projects")).toBe(l);
+    expect(ids(restore(JSON.stringify(put(MEMORY, SETTINGS, SKILLS, file("a"), reviewTab("t"))), HOME))).toEqual(["projects settings"]);
+    expect(restore(null, HOME)).toEqual(HOME);
+  });
   it("takes nothing on trust", () => {
     for (const bad of [null, "", "{", "[]", "7", '{"groups":3}', '{"groups":[null,[{}]],"on":[4],"focus":9}']) expect(restore(bad)).toEqual(EMPTY);
     expect(ids(restore(JSON.stringify({ groups: [[file("a")], [file("a"), CANVAS]], on: ["nowhere"], focus: 1 })))).toEqual(["canvas a"]);
@@ -82,7 +95,7 @@ it("whatever is done, the canvas stays first, there are at most two groups, and 
   for (let i = 0; i < 4000; i += 1) {
     const name = names[any(4)]!, id = any(9) ? file(name).id : "canvas";
     const before = l;
-    l = [() => open(l, temp(name)), () => open(l, file(name), any(2)), () => close(l, id), () => move(l, id, any(2), any(5)), () => split(l), () => pin(l, id), () => show(l, id), () => compare(l, at(name)), () => join(l), () => open(l, reviewTab(name))][any(10)]!();
+    l = [() => open(l, temp(name)), () => open(l, file(name), any(2)), () => close(l, id), () => move(l, id, any(2), any(5)), () => split(l), () => pin(l, id), () => show(l, id), () => compare(l, at(name)), () => join(l), () => open(l, reviewTab(name)), () => open(l, [PROJECTS, SETTINGS][any(2)]!, any(2))][any(11)]!();
     const all = tabsOf(l).map((t) => t.id);
     const fine = l.groups[0]![0]!.id === "canvas" && all.filter((x) => x === "canvas").length === 1 && new Set(all).size === all.length && l.groups.length <= 2 && l.on.length === l.groups.length
       && l.groups.every((g, n) => g.length > 0 && g.some((t) => t.id === l.on[n]) && g.filter((t) => t.temp).length <= 1) && l.focus < l.groups.length && isTwo(l) === (l.groups.length === 2);

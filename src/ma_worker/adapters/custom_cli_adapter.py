@@ -155,7 +155,6 @@ class CustomCliAdapter(ExecutorAdapter):
                 try:
                     raw = await asyncio.wait_for(managed.proc.stdout.readline(), timeout=min(remaining, 15.0))
                 except asyncio.TimeoutError:
-                    yield ExecutionEvent(kind="progress", message="Custom CLI running...")
                     continue
                 if not raw:
                     break

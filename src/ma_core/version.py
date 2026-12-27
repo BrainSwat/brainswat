@@ -10,6 +10,7 @@ import importlib
 from importlib.metadata import PackageNotFoundError, version
 
 DISTRIBUTION = "brainswat"
+REPOSITORY = "BrainSwat/brainswat"  # on GitHub: the releases, the install scripts and the problem reports. Nowhere else in src/ or app/
 
 
 def package_version() -> str | None:

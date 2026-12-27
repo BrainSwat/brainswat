@@ -1,35 +1,45 @@
 import { useState } from "react";
-import { recentErrors, useRead } from "./api";
+import { recentErrors } from "./api";
 import { T } from "./i18n";
+import { issueUrl } from "./issue";
+import { useQuery } from "@tanstack/react-query";
 import type { Workspace } from "./workspace";
-import { Dialog, useCopy } from "./ui";
+import { Dialog, Icon, useCopy } from "./ui";
+import { aboutQuery } from "./query";
 
-/** Say what went wrong in one box. Nothing is sent from here: the person copies the text, saves the file or opens GitHub. */
+/** A second way to reach us beside GitHub, such as a chat group, stands here: a name and an address. None yet. */
+const ALSO = null as { name: string; href: string } | null;
+
+/** Say what went wrong in one box. Nothing is sent from here: the person submits the form on GitHub, or copies the text. */
 export function Feedback({ ws, onClose }: { ws: Workspace | null; onClose: () => void }) {
-  const { data } = useRead<{ version: string; build: string | null; system: string; new_issue_url: string }>("/api/live/about");
+  const { data } = useQuery(aboutQuery);
   const copy = useCopy();
   const [note, setNote] = useState("");
   const [facts, setFacts] = useState<string | null>(null); // edited by hand, or as found
   const version = data ? (data.build ? `${data.version} (${data.build.slice(0, 8)})` : data.version) : "";
-  const found = [
+  const found = [ // what matters most comes first: the end is cut when it gets too long
     `BrainSwat ${version} · ${data?.system ?? ""}`,
-    navigator.userAgent.replace(/^Mozilla\/5\.0 /, ""),
+    ...(recentErrors.length ? [T("最近的错误：", "Recent errors:"), ...recentErrors.map((e) => `- ${e}`)] : []),
     ...(ws?.nodes ?? []).flatMap((n) => [
       T(`${n.is_embedded ? "这台电脑" : "另一台电脑"}：${n.node_status === "ONLINE" ? "在线" : "离线"}`, `${n.is_embedded ? "This computer" : "Another computer"}: ${n.node_status.toLowerCase()}`),
       ...n.discovered_tools.filter((t) => t.executor_type !== "mock").map((t) => `- ${t.name} ${t.available ? t.version ?? "" : T("没有找到", "not found")}${t.login_state === "logged_out" ? T("，未登录", ", signed out") : ""}`),
     ]),
-    ...(recentErrors.length ? [T("最近的错误：", "Recent errors:"), ...recentErrors.map((e) => `- ${e}`)] : []),
+    navigator.userAgent.replace(/^Mozilla\/5\.0 /, ""),
   ].join("\n");
-  const shown = facts ?? found;
-  const all = `${note.trim()}\n\n${shown}`;
-  const issue = data && `${data.new_issue_url}?${new URLSearchParams({ template: "bug.yml", what: note.trim(), version, system: data.system })}`;
+  const shown = facts ?? found, words = note.trim(), all = `${words}\n\n${shown}`;
+  const open = async () => {
+    const { url, whole } = issueUrl(data!.new_issue_url, { words, facts: shown, version, system: data!.system });
+    if (!whole) await copy(all, T("放不进链接的部分已经复制：在 GitHub 的页面里粘贴", "Not all of it fits into the link. The whole text is copied: paste it on GitHub's page"));
+    window.open(url, "_blank", "noreferrer");
+  };
   return <Dialog title={T("反馈问题", "Report a problem")} onClose={onClose}>
-    <form onSubmit={(e) => { e.preventDefault(); void copy(all, T("已复制，粘贴发给我们就行", "Copied. Paste it into a message to us")); }}>
+    <form onSubmit={(e) => { e.preventDefault(); void open(); }}>
       <textarea rows={4} autoFocus value={note} onChange={(e) => setNote(e.target.value)} aria-label={T("哪里不对", "What went wrong")} placeholder={T("哪里不对，或者哪里难用？一句话也行。", "What went wrong, or what was hard? One line is fine.")} />
       <details><summary>{T("会附上的信息，可以改", "What is added, which you can edit")}</summary><textarea className="mono" rows={9} value={shown} onChange={(e) => setFacts(e.target.value)} aria-label={T("会附上的信息", "What is added")} /></details>
-      <div className="acts"><button className="pri" disabled={!note.trim()}>{T("复制反馈", "Copy the report")}</button>
-        <a className="btn" href="/api/live/diagnostics" download>{T("下载诊断文件", "Download diagnostics")}</a>
-        {issue && <a className="btn" href={issue} target="_blank" rel="noreferrer">{T("去 GitHub 提交", "Open on GitHub")}</a>}</div>
-      <p className="h">{T("复制后发到群里或发给我们。诊断文件里没有代码和口令。GitHub 上的内容是公开的。", "Then paste it to us. The diagnostics file holds no code and no tokens. What you post on GitHub is public.")}</p>
+      <div className="acts"><button className="pri" disabled={!words || !data}>{T("去 GitHub 提交", "Open on GitHub")}</button>
+        <button type="button" disabled={!words} onClick={() => void copy(all)}><Icon name="copy" />{T("复制", "Copy")}</button>
+        {ALSO && <a className="btn" href={ALSO.href} target="_blank" rel="noreferrer">{ALSO.name}</a>}</div>
+      <p className="h">{T("GitHub 会打开一张填好的表，在那里点提交才会发出去。提交的内容是公开的，谁都能看到。要有 GitHub 账号。", "GitHub opens with the form filled in. Nothing is sent until you submit it there, and what you submit is public: anyone can read it. You need a GitHub account.")}</p>
+      <p className="h">{T("说不清时，再附上一个文件会很有帮助：", "When it is hard to describe, a file helps a lot: ")}<a href="/api/live/diagnostics" download>{T("下载诊断文件", "Download diagnostics")}</a>{T("，拖到 GitHub 的表里。里面没有代码和口令。", " and drop it into the form on GitHub. It holds no code and no tokens.")}</p>
     </form></Dialog>;
 }

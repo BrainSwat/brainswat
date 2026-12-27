@@ -3,6 +3,8 @@ import type { Desk } from "./Actions";
 import { api, q } from "./api";
 import { PHONE } from "./frame";
 import { T } from "./i18n";
+import { Path } from "./FileName";
+import { bringsText } from "./model";
 import type { Attempt, InboxItem, Task, TaskDetail } from "./types";
 import { useAct, useCopy, useSay } from "./ui";
 import { sure } from "./controls";
@@ -13,7 +15,7 @@ const RESUMES = ["claude_code", "codex", "agy"]; // the CLIs that can go on with
 export function OpenSession({ attempt, taskId, desk }: { attempt: Attempt; taskId: string; desk: Desk }) {
   const [shown, setShown] = useState<{ command: string; reason: string } | null>(null);
   const { busy, act } = useAct();
-  const say = useSay();
+  const say = useSay(), copy = useCopy();
   const kind = desk.ws.snap.workers.find((w) => w.agent_id === attempt.agent_id)?.executor_type ?? "";
   if (!attempt.report?.session_id || !RESUMES.includes(kind)) return null;
   const open = () => void act(async () => {
@@ -22,7 +24,6 @@ export function OpenSession({ attempt, taskId, desk }: { attempt: Attempt; taskI
     setShown(done.launched ? null : done);
     if (done.launched) say(T("已在终端打开", "Opened in a terminal"));
   });
-  const copy = useCopy();
   return <div className="session"><div className="acts"><button disabled={busy} onClick={open}>{T("在终端打开", "Open in terminal")}</button></div>
     {shown && <><p className="h">{shown.reason}</p>
       <pre className="cmd">{shown.command}</pre><div className="acts"><button onClick={() => void copy(shown.command)}>{T("复制", "Copy")}</button></div></>}</div>;
@@ -34,6 +35,19 @@ export function raiseItem(task: Task, projectId: string): InboxItem | undefined 
   if (!needs || PHONE) return undefined;
   return { kind: "needs_decision", run_id: null, task_id: task.task_id, task_title: task.title, agent_id: task.target_agent, permission: task.permission,
     actions: [{ id: "retry", method: "POST", path: `/api/live/tasks/${q(task.task_id)}/retry`, body: { project_id: projectId, permission_level: needs.level } }] };
+}
+
+/** The other branch a task starts from or merges in, and what of it comes along when the task is accepted. */
+export function OtherBranch({ task }: { task: TaskDetail["task"] }) {
+  const { from_branch: from, merge_branch: merge } = task.spec, brings = task.brings;
+  if (!from && !merge && !brings) return null;
+  return <>
+    {(from || merge) && <p className="h">{from ? T("从这个分支开始：", "Starts from the branch ") : T("要合并进来的分支：", "Merges the branch ")}<code>{from ?? merge}</code></p>}
+    {brings && <details><summary>{bringsText(brings, task.status === "ACCEPTED")}</summary>
+      <ul className="names">{brings.some_files.map((f) => <li key={f}><Path path={f} /></li>)}</ul>
+      {brings.files > brings.some_files.length && <p className="h">{T(`还有 ${brings.files - brings.some_files.length} 个`, `and ${brings.files - brings.some_files.length} more`)}</p>}</details>}
+    {!!brings?.protected?.length && <p className="h">{T(`其中有受保护的文件：${brings.protected.join("、")}`, `Protected files are among them: ${brings.protected.join(", ")}`)}</p>}
+  </>;
 }
 
 const ENDED = ["ACCEPTED", "CANCELLED", "DROPPED", "FAILED_EXHAUSTED"];

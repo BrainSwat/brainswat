@@ -6,18 +6,20 @@
 
 你至少要有一个 Agent 的账号：Claude Code、Codex、AGY（Antigravity）或 [DeepSeek Harness](guides/acp-agents.md#deepseek-harness)。还没安装、没登录都没关系，第 3 步会处理。干活用的是这个账号的额度。
 
-没有账号也想先看看效果：用命令行安装，再运行 [`bswat demo`](#没有账号时)。
+没有账号也想先看看效果：装好后点「先看一个示例」，见[没有账号时](#没有账号时)。
 
 ## 1. 安装
 
-**Windows 10 或 11（64 位）：** 在[发布页](https://github.com/BrainSwat/brainswat-beta/releases)下载 `BrainSwat-<版本>-setup.exe`，双击安装。不用装 Python 或 Git，也不需要管理员权限。安装包没有签名，Windows 可能提醒你它不认识这个程序，[这时怎么做](guides/windows-app.md#安装)。这种方式是新的，[不是每个 Agent 都试过](guides/windows-app.md)。
+**Windows 10 或 11（64 位）：** 在[发布页](https://github.com/BrainSwat/brainswat/releases)下载 `BrainSwat-<版本>-setup.exe`，双击安装。不用装 Python 或 Git，也不需要管理员权限。安装包没有签名，Windows 可能提醒你它不认识这个程序，[这时怎么做](guides/windows-app.md#安装)。这种方式是新的，[不是每个 Agent 都试过](guides/windows-app.md)。
 
-装完 BrainSwat 会打开，直接看[第 3 步](#3-打开项目)。
+装完 BrainSwat 会打开。电脑上有 WSL 2 时，它先问在哪里运行：Agent 和代码在哪边，就选哪边，[以后可以换](guides/windows-app.md#在-wsl-里运行)。然后看[第 3 步](#3-打开项目)。
 
-**Linux 或 WSL**（需要 git 2.25 以上；macOS 没有测过）：
+**macOS 14 或更新：** 早期版本，还没有真人用过。选哪个文件、第一次怎么打开，见 [macOS 应用](guides/macos-app.md)。装好后接着看[第 3 步](#3-打开项目)。
+
+**Linux 或 WSL**（需要 git 2.25 以上；同样的命令在 macOS 上没有测过）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.sh | bash
 ```
 
 脚本不需要 sudo，自带 Python。装完终端找不到 `bswat` 时，照脚本最后几行说的做，再重开终端。
@@ -25,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/insta
 **在 Windows 上用命令行装：** 要在别的电脑的浏览器里打开，或者让别的电脑用命令加入时，用这种方式代替安装包。先装 [Git for Windows](https://git-scm.com/download/win)，再在 PowerShell 里运行：
 
 ```powershell
-irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.ps1 | iex
 ```
 
 ## 2. 启动
@@ -36,25 +38,25 @@ irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 
 bswat service install --port 8443 --data-dir ~/ma-data
 ```
 
-BrainSwat 会在后台运行，关掉终端也不停。如果提示 systemd 没有运行，改用 `bswat serve --port 8443 --data-dir ~/ma-data`，并让那个终端一直开着。
+BrainSwat 会在后台运行，关掉终端也不停。如果提示 systemd 没有运行，或者在 macOS 上，改用 `bswat serve --port 8443 --data-dir ~/ma-data`，并让那个终端一直开着。
 
 在浏览器里打开 <http://127.0.0.1:8443>。
 
 ## 3. 打开项目
 
-点「选择文件夹…」选中你的项目，或者填路径、Git 地址，再点「打开项目」。Git 仓库从它当前所在的分支打开，普通文件夹也可以。BrainSwat 用的是一份副本，交付之前不会动你的文件。
+点「打开第一个」，再点「选文件夹」选中你的项目，也可以写路径、选 GitHub 上的仓库，或者写 Git 地址。看一眼分支对不对，点「打开项目」。普通文件夹也可以。BrainSwat 用的是一份副本，交付之前不会动你的文件。
 
-- **还没提交的改动**不会带进来，页面会写有几处。提交后点项目卡片，再点「拿最新代码」。
+- **还没提交的改动**默认一起带进来，去掉勾就不带。
 - **主目录或整个磁盘**不能打开。选放代码的那个文件夹。
-- **普通文件夹里的密钥和登录信息**（例如 `.ssh`、`.pem` 文件）会列出来，不带进项目：点「不带它们，打开项目」。
-- **文件夹里有几个仓库时**，可以合成一个项目，也可以只选一个，见[一个项目，几个地方的代码](guides/several-places.md)。
+- **密钥和登录信息**（例如 `.env`、`.pem` 文件）会列出来，留在原处。
+- **代码分在几处时**，接着再选，它们会合成一个项目，见[打开项目](guides/projects.md)。
 
 接着 BrainSwat 组建团队：找出这台电脑上的 Agent，选一个当**规划者**，由它拆任务、派活、审查。还差一步的 Agent 会列出来，旁边有按钮：
 
-- **没有安装：** 点它旁边的下载按钮。运行之前会先给你看命令。
+- **没有安装：** 点它旁边的下载按钮，马上开始安装。鼠标停在按钮上能看到要执行的命令。
 - **没有登录：** 点「登录」，在打开的页面里登录。页面没有打开时，点「再打开登录页」或「在终端里登录」。
 
-之后团队会自己接着组建。用 API Key 或 CC Switch 的不用点「登录」，半分钟内会自动认出来。自己装的 Agent 没有认出来时，看[故障排查](guides/troubleshooting.md#agent-和任务)。
+之后团队会自己接着组建。代码很大、还在下载时，也可以先组队、先说要做什么，代码到了规划者就开始。用 API Key 或 CC Switch 的不用点「登录」，半分钟内会自动认出来。装了哪些、登录的是谁、还剩多少额度，看左下角的[「电脑」](guides/computers.md)。自己装的 Agent 没有认出来时，看[故障排查](guides/troubleshooting.md#agent-和任务)。
 
 ## 4. 说要做什么
 
@@ -85,7 +87,7 @@ Agent 做完后，BrainSwat 自己运行项目的验收命令，比如测试，�
 - **「批准」**：合入 BrainSwat 自己的分支，不是你的分支。
 - **「打回重做」**：写上哪里要改，Agent 再做一次。
 
-规划者有事要问时，会在对话里问，在那里回答就行。
+规划者有事要问时，会在对话里列出选项，点一个，或者自己写。
 
 ## 6. 交付
 
@@ -105,14 +107,17 @@ Agent 做完后，BrainSwat 自己运行项目的验收命令，比如测试，�
 
 ## 没有账号时
 
-```bash
-bswat demo
-```
+还没有项目时，「项目」页上有「先看一个示例」。找不到能干活的 Agent 时也有。点一下，一个小项目就打开了，两个示例 Agent 当场做一小批任务：你看到规划者怎么拆、哪一件没过检查又改好、改了哪些代码，最后可以自己点「交付到 main」。大约半分钟。
 
-一个模拟 Agent 在示例项目里做一个小任务：第一次没通过检查，第二次通过并合入。它不用任何额度，也不碰你的项目。最后打开的是旧版界面。按 Ctrl+C 停止。Windows 应用里没有这个命令。
+它们说的话和写的代码是事先准备好的，不调用模型，不用登录，也不花钱；任务、检查、合入和交付是真的在做。问示例规划者别的事，它只会告诉你这是示例。
+
+看完点上方的「移除示例」：示例项目、两个示例 Agent 和它们的文件都会删掉，只有运行记录里留下几行。你自己的项目不受影响。
+
+用命令行安装的，也可以运行 `bswat demo`：同一个示例，放在一个临时目录里，另外在终端里说明每一步。按 Ctrl+C 停止，临时目录随之删掉。
 
 ## 接下来
 
+- [概念](concepts.md)：各部分怎么配合，五分钟看完
 - [用工作台干活](guides/workbench.md)：画布、标签、分屏、几个项目一起看、快捷键
 - [规划者和自主程度](guides/brain-and-autonomy.md)
 - [验收和审查](guides/verification.md)：验收命令、项目依赖、让另一个 Agent 审查
@@ -120,3 +125,4 @@ bswat demo
 - [Windows 应用](guides/windows-app.md)：右下角的图标、更新、卸载
 - [升级、备份和后台运行](guides/upgrade-and-backup.md)
 - [故障排查](guides/troubleshooting.md)，或者「设置」→「反馈问题」
+- [所有页面](README.md)，按你想做的事找

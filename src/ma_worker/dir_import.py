@@ -29,21 +29,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from ma_git.transfer import TransferError, connection_lost, run_transfer
+from ma_git.uncommitted import LOOK_ENV, uncommitted_at
+
 IMPORT_SETTINGS_FILE = "import.json"
 DEFAULT_MAX_FILES = 20_000
 # The Broker's Git gateway holds a whole push in memory, so the cap is sized for the Broker's RAM.
 DEFAULT_MAX_BYTES = 256 * 1024 * 1024
 LARGEST_SHOWN = 5
 NESTED_SHOWN = 5
-# Each Git call; an operation stays within the Broker's import deadline (IMPORT_OPERATION_DEADLINE_SEC, 30 min).
+# Each Git call on this computer; what crosses the network goes through `ma_git.transfer` and has no limit of its own.
 GIT_TIMEOUT_SEC = 600
-# A push crosses the network, possibly a slow relay (a 171 MiB push at 70 KB/s takes 40 minutes): it gets hours,
-# and git cuts it off once it stalls (below 1 KB/s for 10 minutes). The Broker allows an import 6 hours in all.
-PUSH_TIMEOUT_SEC = 5 * 3600
-PUSH_STALL_CONFIG = ("-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=600")
 IMPORT_AUTHOR = ("BrainSwat import", "import@brainswat.invalid")
 # Highest-precedence attributes for the snapshot repository: store every file's bytes as they are.
 SNAPSHOT_ATTRIBUTES = "* -text -filter -ident -working-tree-encoding\n"
+# `run_transfer`, with who is told how far it is and how long the Broker may be silent.
+Transfer = Callable[..., subprocess.CompletedProcess[str]]
 _GIT_LOCATION_VARS = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX",
@@ -231,9 +232,11 @@ def _git(
     args: list[str], *, cwd: str | None = None, env: dict[str, str] | None = None, check: bool = True,
     timeout: int = GIT_TIMEOUT_SEC, stdin: bytes | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
+    """Never crosses the network (`_transfer` does), and starts none of the commands that a folder's own settings name."""
     try:
         proc = subprocess.run(
-            ["git", "--no-replace-objects", *args], cwd=cwd, env=env or _git_env(), capture_output=True,
+            ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}", *args],
+            cwd=cwd, env={**(env or _git_env()), **LOOK_ENV}, capture_output=True,
             timeout=timeout, check=False, **({"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}),
         )
     except subprocess.TimeoutExpired as exc:
@@ -244,6 +247,19 @@ def _git(
         detail = proc.stderr.decode("utf-8", "replace").strip()[-500:]
         raise ImportRefused("git_error", f"git {' '.join(a for a in args if not a.startswith('-'))[:80]} failed: {detail}")
     return proc
+
+
+def _transfer(args: list[str], auth_env: dict[str, str] | None, run: Transfer) -> None:
+    """A fetch from the Broker or a push to it."""
+    try:
+        done = run(["git", "--no-replace-objects", *args], env=_git_env(auth_env))
+    except TransferError as exc:
+        raise ImportRefused(exc.code, str(exc)) from exc
+    except OSError as exc:
+        raise ImportRefused("git_error", f"Could not run git: {exc}") from exc
+    if done.returncode:
+        code = "lost" if connection_lost(done.stderr) else "git_error"
+        raise ImportRefused(code, f"git {'push' if 'push' in args else 'fetch'} failed: {done.stderr.strip()[-500:]}")
 
 
 def repository_top(path: str) -> str | None:
@@ -307,11 +323,7 @@ def _preview_repository(path: str, settings: ImportSettings) -> dict[str, Any]:
             sizes.append((int(fields[3]), name.decode("utf-8", "replace")))
         elif len(fields) >= 2 and fields[1] == b"commit":
             nested.append(name.decode("utf-8", "replace") + "/")
-    # --no-optional-locks: reading the status must not refresh (write) the repository's index.
-    status = _git(
-        ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"], cwd=path,
-    ).stdout
-    uncommitted = sum(1 for item in status.split(b"\0") if item)
+    uncommitted = uncommitted_at(path)
     objects = 0
     for line in _git(["count-objects", "-v"], cwd=path).stdout.decode("ascii", "replace").splitlines():
         name, _, value = line.partition(":")
@@ -424,6 +436,7 @@ def _add_nested(repo: Path, path: str, files: list[str]) -> None:
 def snapshot_directory(
     path: str, settings: ImportSettings, local_root: Path, *, inside_repo: str | None, parent: str | None = None,
     parent_source: tuple[str, str] | None = None, parent_env: dict[str, str] | None = None, include_nested: bool = False,
+    run: Transfer = run_transfer,
 ) -> dict[str, Any]:
     """Snapshot the directory as a commit of the snapshot repository (`refs/heads/preview`). With `parent` (B136: a
     sync), the commit is a child of the commit the directory last held, fetched first from `parent_source` (remote,
@@ -441,8 +454,8 @@ def snapshot_directory(
     if parent and _git(
         ["--git-dir", str(repo), "cat-file", "-e", f"{parent}^{{commit}}"], check=False,
     ).returncode and parent_source:
-        _git(["--git-dir", str(repo), *PUSH_STALL_CONFIG, "fetch", "--no-tags", "--quiet", parent_source[0],
-              f"+{parent_source[1]}:refs/heads/base"], env=_git_env(parent_env), timeout=PUSH_TIMEOUT_SEC)
+        _transfer(["--git-dir", str(repo), "fetch", "--no-tags", "--progress", parent_source[0],
+                   f"+{parent_source[1]}:refs/heads/base"], parent_env, run)
     if parent and _git(["--git-dir", str(repo), "cat-file", "-e", f"{parent}^{{commit}}"], check=False).returncode:
         raise ImportRefused("git_error", f"The commit '{parent[:12]}' the directory last held is not available")
     options = _snapshot_options(repo, parent, include_nested=include_nested)
@@ -539,6 +552,7 @@ def preview_import(raw_path: str, local_root: Path) -> dict[str, Any]:
 
 def push_import(
     raw_path: str, local_root: Path, *, commit: str, remote_url: str, ref: str, auth_env: dict[str, str],
+    run: Transfer = run_transfer,
 ) -> dict[str, Any]:
     """Push the commit the operator confirmed, and nothing else, to `ref` (the project's import staging ref)."""
     path, _settings = _resolve(raw_path, local_root, new=True)
@@ -557,23 +571,24 @@ def push_import(
         if present.returncode:
             raise ImportRefused("changed", f"The preview of '{path}' is no longer on this node; preview again", path=path)
         repo_args, source = ["--git-dir", str(repo)], "directory"
-    _push_commit(repo_args, commit, remote_url, ref, auth_env)
+    _push_commit(repo_args, commit, remote_url, ref, auth_env, run)
     return {"commit": commit, "ref": ref, "path": path, "source": source}
 
 
-def _push_commit(repo_args: list[str], commit: str, remote_url: str, ref: str, auth_env: dict[str, str]) -> None:
+def _push_commit(
+    repo_args: list[str], commit: str, remote_url: str, ref: str, auth_env: dict[str, str], run: Transfer,
+) -> None:
     # The Worker's own credential (GIT_ASKPASS, no credential helpers). None of the user repository's push settings
     # apply: no hooks, tags (push.followTags), signing (push.gpgSign), submodule pushes or push options.
-    _git(
-        [*repo_args, "-c", "push.pushOption=", *PUSH_STALL_CONFIG, "push", "--no-verify", "--quiet",
-         "--no-follow-tags", "--no-signed", "--recurse-submodules=no", remote_url, f"+{commit}:{ref}"],
-        env=_git_env(auth_env), timeout=PUSH_TIMEOUT_SEC,
+    _transfer(
+        [*repo_args, "-c", "push.pushOption=", "push", "--no-verify", "--progress",
+         "--no-follow-tags", "--no-signed", "--recurse-submodules=no", remote_url, f"+{commit}:{ref}"], auth_env, run,
     )
 
 
 def sync_from_node_directory(
     raw_path: str, local_root: Path, *, base_commit: str, remote_url: str, ref: str, auth_env: dict[str, str],
-    merge: bool = False, plain: bool = False, parent: str = "", integration_ref: str = "",
+    merge: bool = False, plain: bool = False, parent: str = "", integration_ref: str = "", run: Transfer = run_transfer,
 ) -> dict[str, Any]:
     """Push the repository's checked-out commit when it builds on `base_commit` (the project's integration commit),
     so the Broker can fast-forward to it. Uncommitted changes stay behind; the repository is not changed.
@@ -590,21 +605,18 @@ def sync_from_node_directory(
                                 path=path)
         snapshot = snapshot_directory(
             path, settings, local_root, inside_repo=top, parent=parent,
-            parent_source=(remote_url, integration_ref) if integration_ref else None, parent_env=auth_env,
+            parent_source=(remote_url, integration_ref) if integration_ref else None, parent_env=auth_env, run=run,
         )
         if not snapshot["changed"]:
             return {"source": "directory", "commit": parent, "up_to_date": True, "commits": 0, "path": path}
-        _push_commit(["--git-dir", str(snapshot_repo(local_root, path))], snapshot["commit"], remote_url, ref, auth_env)
+        _push_commit(["--git-dir", str(snapshot_repo(local_root, path))], snapshot["commit"], remote_url, ref, auth_env, run)
         return {"source": "directory", "commit": snapshot["commit"], "up_to_date": False, "commits": 1, "path": path,
                 "file_count": snapshot["file_count"]}
     if top is None or not _same_path(top, path):
         raise ImportRefused("kind_changed", f"'{path}' is no longer a git repository; nothing was synced", path=path)
     head = _git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd=path, check=False)
     commit = head.stdout.decode("ascii", "replace").strip()
-    status = _git(
-        ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"], cwd=path,
-    ).stdout
-    uncommitted = sum(1 for item in status.split(b"\0") if item)
+    uncommitted = uncommitted_at(path)
     if commit == base_commit:
         return {"source": "git", "commit": commit, "up_to_date": True, "commits": 0, "uncommitted": uncommitted, "path": path}
     if merge and not head.returncode:
@@ -612,7 +624,7 @@ def sync_from_node_directory(
             # The integration branch already contains the checked-out commit: nothing new here.
             return {"source": "git", "commit": commit, "up_to_date": True, "commits": 0, "uncommitted": uncommitted,
                     "path": path}
-        _push_commit(["-C", path], commit, remote_url, ref, auth_env)
+        _push_commit(["-C", path], commit, remote_url, ref, auth_env, run)
         return {"source": "git", "commit": commit, "up_to_date": False, "commits": None, "uncommitted": uncommitted,
                 "path": path}
     if head.returncode or _git(
@@ -626,7 +638,7 @@ def sync_from_node_directory(
             path=path,
         )
     count = _git(["rev-list", "--count", f"{base_commit}..{commit}"], cwd=path).stdout.decode("ascii").strip()
-    _push_commit(["-C", path], commit, remote_url, ref, auth_env)
+    _push_commit(["-C", path], commit, remote_url, ref, auth_env, run)
     return {
         "source": "git", "commit": commit, "up_to_date": False, "commits": int(count or 0),
         "uncommitted": uncommitted, "path": path,
@@ -638,20 +650,16 @@ EXPORT_REF = f"refs/heads/{EXPORT_BRANCH}"
 
 
 def _fetch_integration(
-    repo_args: list[str], remote_url: str, remote_ref: str, commit: str, auth_env: dict[str, str],
+    repo_args: list[str], remote_url: str, remote_ref: str, commit: str, auth_env: dict[str, str], run: Transfer,
 ) -> None:
     """Fetch the Broker's integration branch (its history included) and check it contains `commit`."""
-    _git(
-        [*repo_args, *PUSH_STALL_CONFIG, "fetch", "--no-tags", "--no-recurse-submodules", "--quiet", remote_url,
-         remote_ref],
-        env=_git_env(auth_env), timeout=PUSH_TIMEOUT_SEC,
-    )
+    _transfer([*repo_args, "fetch", "--no-tags", "--no-recurse-submodules", "--progress", remote_url, remote_ref], auth_env, run)
     if _git([*repo_args, "cat-file", "-e", f"{commit}^{{commit}}"], check=False).returncode:
         raise ImportRefused("git_error", f"The Broker's integration branch no longer contains {commit[:12]}")
 
 
 def _export_to_repository(
-    path: str, commit: str, remote_url: str, remote_ref: str, auth_env: dict[str, str],
+    path: str, commit: str, remote_url: str, remote_ref: str, auth_env: dict[str, str], run: Transfer,
 ) -> dict[str, Any]:
     """Update the repository's `agent/integration` branch to `commit` (fast-forward only); the checkout is not
     touched, as with the export to a repository on the Broker's machine."""
@@ -665,7 +673,7 @@ def _export_to_repository(
                 "checked_out", f"'{EXPORT_BRANCH}' is checked out in '{path}'; check out another branch first",
                 path=path,
             )
-    _fetch_integration(["-C", path], remote_url, remote_ref, commit, auth_env)
+    _fetch_integration(["-C", path], remote_url, remote_ref, commit, auth_env, run)
     old = _git(["-C", path, "rev-parse", "--verify", "--quiet", f"{EXPORT_REF}^{{commit}}"], check=False)
     old_commit = old.stdout.decode("ascii", "replace").strip() if old.returncode == 0 else None
     if old_commit and old_commit != commit and _git(
@@ -680,7 +688,7 @@ def _export_to_repository(
 
 def export_to_directory(
     path: str, local_root: Path, commit: str, base_commit: str, remote_url: str, remote_ref: str,
-    auth_env: dict[str, str],
+    auth_env: dict[str, str], run: Transfer = run_transfer,
 ) -> dict[str, Any]:
     """Make the directory's project files match `commit`: every file of the commit is written as stored (local
     edits to them are overwritten), and files the project removed since `base_commit` (the last import or
@@ -693,7 +701,7 @@ def export_to_directory(
             _git(["--git-dir", str(repo), "config", key, value])
     (repo / "info").mkdir(exist_ok=True)
     (repo / "info" / "attributes").write_text(SNAPSHOT_ATTRIBUTES, encoding="utf-8")
-    _fetch_integration(["--git-dir", str(repo)], remote_url, remote_ref, commit, auth_env)
+    _fetch_integration(["--git-dir", str(repo)], remote_url, remote_ref, commit, auth_env, run)
     files = _tree_files(repo, commit)
     removed: list[str] = []
     project_files: set[str] = set()
@@ -769,7 +777,7 @@ def in_the_way(path: str, files: list[str], project_files: set[str]) -> list[str
 
 def export_to_node_directory(
     raw_path: str, local_root: Path, *, commit: str, base_commit: str, is_git: bool, remote_url: str,
-    integration_branch: str, auth_env: dict[str, str],
+    integration_branch: str, auth_env: dict[str, str], run: Transfer = run_transfer,
 ) -> dict[str, Any]:
     """Take the project's integration branch back to the directory it was imported from (F60 point 6). In a
     repository it becomes the `agent/integration` branch, as with a repository on the Broker's machine."""
@@ -785,7 +793,7 @@ def export_to_node_directory(
             path=path,
         )
     if is_git:
-        return {**_export_to_repository(path, commit, remote_url, remote_ref, auth_env), "path": path}
+        return {**_export_to_repository(path, commit, remote_url, remote_ref, auth_env, run), "path": path}
     return {
-        **export_to_directory(path, local_root, commit, base_commit, remote_url, remote_ref, auth_env), "path": path,
+        **export_to_directory(path, local_root, commit, base_commit, remote_url, remote_ref, auth_env, run), "path": path,
     }

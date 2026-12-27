@@ -27,10 +27,11 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-from helpers import NO_GAPS, make_report, mock_executor, passing_result, sample_project_cfg, sample_task
+from helpers import NO_GAPS, fetches_from, make_report, mock_executor, passing_result, sample_project_cfg, sample_task
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ma_broker.scheduler import ACTIONABLE_EVENT_TYPES, BrokerScheduler, PolicyViolationError, StateConflictError
+from ma_broker.scheduling.common import pin_branch
 from ma_broker.server import create_broker_app
 from ma_broker.storage import BrokerStorage
 from ma_brain.handoff_policy import build_compact_snapshot, compact_event
@@ -539,12 +540,9 @@ class RetryFeedbackTests(InvariantTestCase):
                 (first,) = self.claim()
                 daemon = WorkerDaemon(WorkerConfig(node_id="node-1", local_root=root / "worker"))
                 manager = daemon.worktree_mgr
-                prepare = manager.prepare_worktree
 
                 async def checkout(claim):
-                    with patch.object(manager, "prepare_worktree", side_effect=lambda **kw: prepare(
-                        **{**kw, "remote_url": str(bare_repo)},
-                    )):
+                    with fetches_from(manager, bare_repo):
                         return await daemon.workspace.prepare(claim, claim["attempt_no"], AsyncMock())
 
                 original = asyncio.run(checkout(first))
@@ -999,6 +997,34 @@ class LeaseTests(InvariantTestCase):
         self.sched.reap_expired_leases()
         self.assertEqual(self.sched.reap_env_locks(now_ts=now + 302), 1, "a hold does not outlive its task's lease")
 
+    def test_a_command_on_an_env_is_over_with_its_hold_and_its_words_reach_no_event(self) -> None:
+        """(6) what the operator sees of it ends with the lease, however it ended; (4) nothing of it is in an event."""
+        self.sched.set_topology_policy(project_id=PID, policy={"envs": {"env-1": {"id": "env-1"}}, "agent_envs": {WORKER: [{"id": "env-1"}]}})
+        self.register()
+        self.submit("t1")
+        (c1,) = self.claim()
+        now = time.time()
+
+        def begin(hold_id: str) -> None:
+            self.sched.acquire_env_lock(
+                hold_id=hold_id, env_id="env-1", mode="shared", task_id="t1", lease_id=c1["lease_id"], now_ts=now,
+                about={"op": "exec", "description": "a-word-of-the-agent"},
+            )
+
+        def states() -> list[str]:
+            return [c["state"] for c in self.sched.env_commands(now_ts=now + 200)["commands"]]
+
+        begin("silent")
+        self.assertEqual(states(), ["lost"], "no heartbeat for too long")
+        self.sched.reap_env_locks(now_ts=now + 200)
+        begin("orphan")
+        self.expire_lease(c1)
+        self.sched.reap_expired_leases()
+        self.sched.reap_env_locks(now_ts=now)
+        rows = self.sched.storage.query_all("SELECT state, ended_at FROM env_commands")
+        self.assertEqual([(row["state"], row["ended_at"] is not None) for row in rows], [("lost", True)] * 2)
+        self.assertNotIn("a-word-of-the-agent", str(self.sched.storage.query_all("SELECT event_json FROM events")))
+
     def test_a_project_is_not_deleted_from_under_a_lease_and_deleting_touches_no_branch(self) -> None:
         """(6) deleting a project never orphans a lease; (3) and it writes no ref: the repository goes as a whole."""
         self.register()
@@ -1370,6 +1396,27 @@ class RunDurationTests(InvariantTestCase):
         self.assertEqual(self.sched.reap_overdue_runs(now_ts=resumed + 3500), [])
         self.assertEqual(len(self.claim()), 1)
         self.assertEqual(self.sched.reap_overdue_runs(now_ts=resumed + 3700), [self.run_id])
+
+    def test_the_wait_for_an_answer_of_the_operator_does_not_count_and_the_rest_of_the_time_does(self) -> None:
+        """F91: a question asked half an hour into the hour, answered ten hours later, leaves half an hour."""
+        self.sched.create_brain("asking", "Asking planner", [PID])
+        talk = self.sched.create_conversation(project_id=PID, brain_id="asking")["conversation_id"]
+        run_id = self.sched.start_conversation_run(talk, goal="ask first")["run"]["run_id"]
+        asked = self.sched.ask_operator("asking", PID, [{"question": "Which?", "options": [
+            {"label": "A", "description": "a"}, {"label": "B", "description": "b"}]}], run_id=run_id)["message_id"]
+        now = time.time()
+
+        def at(seconds: float) -> str:
+            return datetime.fromtimestamp(now + seconds, timezone.utc).replace(microsecond=0).isoformat()
+
+        with self.storage.transaction() as conn:
+            conn.execute("UPDATE runs SET started_at = ? WHERE run_id = ?", (at(-37800), run_id))
+            conn.execute("UPDATE runs SET started_at = ? WHERE run_id = ?", (at(0), self.run_id))
+            conn.execute("UPDATE brain_messages SET created_at = ? WHERE message_id = ?", (at(-36000), asked))
+        self.assertEqual(self.sched.reap_overdue_runs(now_ts=now), [])
+        self.sched.answer_questions(talk, asked, [{"choices": [0]}])
+        self.assertEqual(self.sched.reap_overdue_runs(now_ts=now + 1700), [])
+        self.assertEqual(self.sched.reap_overdue_runs(now_ts=now + 1900), [run_id])
 
     def test_a_changed_limit_applies_to_the_open_run_and_moves_its_shown_deadline(self) -> None:
         before = self.sched.get_project(PID)["config"]["guardrails"]
@@ -1748,10 +1795,8 @@ class HygieneFixRoundTests(InvariantTestCase):
             adapters={WORKER: adapter},
         )
         bare_repo = self.sched.config.bare_repos_dir / f"{PID}.git"
-        prepare_worktree = daemon.worktree_mgr.prepare_worktree
         with (
-            patch.object(daemon.worktree_mgr, "prepare_worktree",
-                         side_effect=lambda **kwargs: prepare_worktree(**{**kwargs, "remote_url": str(bare_repo)})),
+            fetches_from(daemon.worktree_mgr, bare_repo),
             patch.object(daemon, "_send_heartbeat"),
             patch.object(daemon, "_upload_artifacts_typed", return_value=[]),
             patch.object(daemon, "_submit_report_with_spool", side_effect=self.sched.submit_report),
@@ -1873,6 +1918,7 @@ class WorkerEnvironmentReportTests(InvariantTestCase):
                     command = [sys.executable, "-c", code]
                 with (
                     patch.object(adapter, "build_command", return_value=command),
+                    patch.object(daemon.worktree_mgr, "ensure_base_repo"),
                     patch.object(daemon.worktree_mgr, "prepare_worktree", return_value=(worktree, claim["branch"])),
                     patch.object(daemon.worktree_mgr, "run_hygiene_checks", return_value=hygiene),
                     patch.object(daemon.worktree_mgr, "cleanup_worktree"),
@@ -2580,6 +2626,45 @@ class TaskBranchCleanupRefTests(InvariantTestCase):
         self.assertEqual(refs(), before)
 
 
+class ChangeOfPlacesRefTests(InvariantTestCase):
+    """(3) Another branch for an open project moves its integration branch and refs of ours: no protected branch, nothing
+    in the user's repository, and never while a run is open."""
+
+    def test_a_change_of_the_branch_moves_only_the_integration_branch(self) -> None:
+        bare, mine = self.sched.config.bare_repos_dir / f"{PID}.git", Path(self._tmp.name) / "mine"
+
+        def git(repo: Path, *args: str) -> str:
+            return subprocess.check_output(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@x", *args], text=True).strip()
+
+        def refs(repo: Path) -> dict[str, str]:
+            return dict(line.split() for line in git(repo, "for-each-ref", "--format=%(refname) %(objectname)").splitlines())
+
+        def change(branch: str) -> None:
+            asyncio.run(self.sched.change_places(PID, {"change": "branch", "source_id": "main", "branch": branch, "discard": True}))
+
+        subprocess.run(["git", "clone", "-q", "-b", "main", str(bare), str(mine)], check=True)
+        git(mine, "checkout", "-q", "-b", "release")
+        git(mine, "commit", "-q", "--allow-empty", "-m", "release")
+        git(mine, "branch", "agent/integration")
+        head = git(mine, "rev-parse", "main")
+        with self.storage.transaction() as conn:
+            conn.execute("UPDATE projects SET integration_commit = ?", (git(bare, "rev-parse", "agent/integration"),))
+            conn.execute('INSERT OR REPLACE INTO project_sources (project_id, kind, path, is_git, "commit", recorded_at)'
+                         " VALUES (?, 'local_dir', ?, 1, ?, '2026')", (PID, str(mine), head))
+        ours, theirs = refs(bare), refs(mine)
+        with self.assertRaisesRegex(StateConflictError, "not finished"):
+            change("release")
+        self.sched.cancel_run(project_id=PID, run_id=self.run_id)
+        with self.assertRaisesRegex(StateConflictError, "cannot be used"):
+            change("agent/integration")
+        self.assertEqual((refs(bare), refs(mine)), (ours, theirs))
+        change("release")
+        now = refs(bare)
+        self.assertEqual({name for name in {*now, *ours} if now.get(name) != ours.get(name) and not name.startswith("refs/bswat/kept/")},
+                         {"refs/heads/agent/integration"})
+        self.assertEqual((now["refs/heads/agent/integration"], refs(mine)), (theirs["refs/heads/release"], theirs))
+
+
 class CircuitClosesWithItsRunTests(InvariantTestCase):
     """B19: a circuit opened for a run does not outlive it."""
 
@@ -2640,6 +2725,7 @@ class QuotaExhaustionTests(InvariantTestCase):
         )
         with (
             patch.object(adapter, "build_command", return_value=[sys.executable, "-c", code]),
+            patch.object(daemon.worktree_mgr, "ensure_base_repo"),
             patch.object(daemon.worktree_mgr, "prepare_worktree", return_value=(worktree, claim["branch"])),
             patch.object(daemon.worktree_mgr, "run_hygiene_checks", return_value=hygiene),
             patch.object(daemon.worktree_mgr, "cleanup_worktree"),
@@ -3746,6 +3832,7 @@ class WorkerPushLeaseTests(InvariantTestCase):
         self.sched.check_worker_push_refs(PID, [self.ref(claim)], None)
         self.assert_refused([self.ref(claim)], "node-2", "another node's credentials")
         self.assert_refused([self.ref(claim).replace("-a1", "-a2")], why="a branch without a lease")
+        self.assert_refused([f"refs/heads/{pin_branch(PID, 'a' * 40)}"], why="a fetched branch of the source (F100)")
         self.assertRaises(PolicyViolationError, self.sched.check_worker_push_refs, "other", [self.ref(claim)])
 
     def test_cancelled_expired_and_superseded_attempts_cannot_push(self) -> None:
@@ -3768,6 +3855,43 @@ class WorkerPushLeaseTests(InvariantTestCase):
         (claim,) = self.claim()
         self.sched.submit_report(make_report(claim, idempotency_key="push-1"))
         self.assert_refused([self.ref(claim)], why="lease completed on report")
+
+
+class OtherBranchTests(InvariantTestCase):
+    """F100 (invariants 2 and 3): what a task brings along of another branch is read from git and not from its report, and
+    a planner cannot merge it below the full level, however small the agent's own change is."""
+
+    def test_a_planner_cannot_merge_another_branch_unseen(self) -> None:
+        self.register()
+        self.sched.create_brain("planner", "planner", [PID])
+        self.sched.set_topology_policy(PID, {"brain_dispatch": {"planner": [WORKER]}})
+        bare = self.sched.config.bare_repos_dir / f"{PID}.git"
+
+        def git(*args: str, text: str = "") -> str:
+            who = ("-c", "user.name=t", "-c", "user.email=t@example.test")
+            # As bytes: in text mode Windows would write \r\n, and git would take the \r as part of a name.
+            return subprocess.run(["git", "--git-dir", str(bare), *who, *args], input=text.encode(), capture_output=True, check=True).stdout.decode().strip()
+
+        base = self.sched.get_project(PID)["integration_commit"]
+        blob = git("hash-object", "-w", "--stdin", text="x\n")
+        tree = git("mktree", text=git("ls-tree", base) + f"\n100644 blob {blob}\ttheirs.txt\n")
+        theirs = git("commit-tree", tree, "-p", base, "-m", "theirs")
+        for autonomy, task_id in (("semi", "t1"), ("full", "t2")):
+            run = self.sched.create_or_update_run(project_id=PID, goal="g", brain_id="planner", autonomy=autonomy)["run_id"]
+            self.submit(task_id, run_id=run)
+            branch = {"name": "feature/x", "merge": False, "commit": theirs, "start": theirs, "place": "one"}
+            with self.storage.transaction() as conn:
+                conn.execute("UPDATE tasks SET branch_json = ?, base_commit = ? WHERE task_id = ?", (json.dumps(branch), theirs, task_id))
+            (claim,) = self.claim()
+            git("update-ref", f"refs/heads/{claim['branch']}", theirs)
+            self.sched.submit_report(make_report(claim, idempotency_key=task_id))  # says nothing of the branch
+            result = self.sched.accept_and_merge_task(project_id=PID, task_id=task_id, brain_id="planner")
+            if autonomy == "semi":
+                self.assertEqual((result["merged"], result["status"]), (False, "NEEDS_OPERATOR"))
+                self.assertIn("feature/x", result["reasons"][0])
+                self.assertEqual(self.sched.get_project(PID)["integration_commit"], base)
+            else:
+                self.assertTrue(result["merged"], result)
 
 
 class NodeImportPushTests(InvariantTestCase):
@@ -3868,10 +3992,8 @@ class TimedOutAttemptTests(InvariantTestCase):
                 return ExecutionEvent(kind="failed", message="Executor timed out", stage="TIMED_OUT")
 
         daemon = self.worker("node-1", TimingOut(WORKER))
-        prepare = daemon.worktree_mgr.prepare_worktree
         with (
-            patch.object(daemon.worktree_mgr, "prepare_worktree",
-                         side_effect=lambda **kw: prepare(**{**kw, "remote_url": str(self.bare)})),
+            fetches_from(daemon.worktree_mgr, self.bare),
             patch.object(daemon, "_send_heartbeat"),
             patch.object(daemon, "_upload_artifacts_typed", return_value=[]),
             patch.object(daemon, "_submit_report_with_spool", side_effect=self.sched.submit_report),
@@ -3904,9 +4026,7 @@ class TimedOutAttemptTests(InvariantTestCase):
         self.assertIn("unfinished changes are already in your worktree", ctx["followup_prompt"])
         self.assertIn("instead of redoing the work", ctx["followup_prompt"])
         other = self.worker("node-2")
-        prepare = other.worktree_mgr.prepare_worktree
-        with patch.object(other.worktree_mgr, "prepare_worktree",
-                          side_effect=lambda **kw: prepare(**{**kw, "remote_url": str(self.bare)})):
+        with fetches_from(other.worktree_mgr, self.bare):
             resumed = asyncio.run(other.workspace.prepare(retry, retry["attempt_no"], AsyncMock()))
         self.assertEqual((resumed.path / "partial.py").read_text(encoding="utf-8"), "def half_done():\n    pass\n")
         self.assertEqual(
@@ -3986,11 +4106,9 @@ class TimedOutAttemptTests(InvariantTestCase):
         self.submit("t1", verify_cmd=self.verify_cmd)
         (first,) = self.claim()
         daemon = self.worker("node-1")
-        prepare = daemon.worktree_mgr.prepare_worktree
 
         def checkout(claim: dict):
-            with patch.object(daemon.worktree_mgr, "prepare_worktree",
-                              side_effect=lambda **kw: prepare(**{**kw, "remote_url": str(self.bare)})):
+            with fetches_from(daemon.worktree_mgr, self.bare):
                 return asyncio.run(daemon.workspace.prepare(claim, claim["attempt_no"], AsyncMock()))
 
         original = checkout(first)
@@ -4015,11 +4133,9 @@ class TimedOutAttemptTests(InvariantTestCase):
         self.sched.submit_task_dag(project_id=PID, run_id=self.run_id, tasks=[spec])
         (first,) = self.claim()
         daemon = self.worker("node-1")
-        prepare = daemon.worktree_mgr.prepare_worktree
 
         def checkout(claim: dict) -> Path:
-            with patch.object(daemon.worktree_mgr, "prepare_worktree",
-                              side_effect=lambda **kw: prepare(**{**kw, "remote_url": str(self.bare)})):
+            with fetches_from(daemon.worktree_mgr, self.bare):
                 return asyncio.run(daemon.workspace.prepare(claim, claim["attempt_no"], AsyncMock())).path
 
         (checkout(first) / "leftover.txt").write_text("scratch\n", encoding="utf-8")
@@ -4185,7 +4301,7 @@ class PostMergeVerificationTests(InvariantTestCase):
         diag_id = self.check(task_id)["diag_id"]
         result = {
             "status": "PASSED" if passed else "FAILED",
-            "checks": [{"name": "suite", "passed": passed, "exit_code": 0 if passed else 1, "detail": ""}],
+            "checks": [{"name": "suite", "passed": passed, "exit_code": 0 if passed else 1, "detail": "" if passed else "x" * 700 + "\nE 144 > 64"}],
             **extra,
         }
         self.sched.record_diagnostic_result(diag_id=diag_id, result=result)
@@ -4280,6 +4396,10 @@ class PostMergeVerificationTests(InvariantTestCase):
         self.assertIn("task.merge_conflict", ACTIONABLE_EVENT_TYPES)
         self.assertEqual(event["payload"]["kind"], "post_merge_verification")
         self.assertEqual(event["payload"]["failed_checks"][0]["name"], "suite")
+        self.assertIn("E 144 > 64", event["payload"]["failed_checks"][0]["detail"])  # the reason stands at the end
+        # The operator is not told of a conflict of the text: it passed alone and fails together with the others.
+        (shown,) = [t for run in self.sched.get_project_runs_overview(PID)["runs"] for t in run["tasks"] if t["task_id"] == "t1"]
+        self.assertEqual(shown["fails_together"], ["suite"])
         # The conflict path can continue from the pushed attempt on the current integration head.
         limit = self.task("t1")["max_retries"]
         self.sched.reject_and_requeue_task(project_id=PID, task_id="t1", review_feedback="breaks the suite")
@@ -4458,8 +4578,8 @@ class ExplorationNeverMergesTests(InvariantTestCase):
         self.assertEqual(refs(), before)
 
 
-class RunClosingCheckTests(InvariantTestCase):
-    """B100 ②: a run that merged work completes only after its closing check (the full verification) passes."""
+class ClosingCheckCase(InvariantTestCase):
+    """A project with a full verification, real merges, and what its closing checks say."""
 
     LAND = [{"name": "full", "cmd": "python -m pytest -q", "required": True, "timeout_sec": 1500}]
 
@@ -4481,6 +4601,9 @@ class RunClosingCheckTests(InvariantTestCase):
     def merge(self, task_id: str) -> dict:
         """Submit, run and accept `task_id` with one committed file; the merge needs no post-merge check here."""
         self.submit(task_id)
+        return self.finish(task_id)
+
+    def finish(self, task_id: str) -> dict:
         self._claims.update({c["task_spec"]["task_id"]: c for c in self.claim(5)})
         claim = self._claims.pop(task_id)
         root = Path(self._tmp.name)
@@ -4516,6 +4639,10 @@ class RunClosingCheckTests(InvariantTestCase):
             "SELECT event_json FROM events WHERE event_type = ? AND run_id = ? ORDER BY seq", (event_type, self.run_id),
         )
         return [json.loads(r["event_json"]) for r in rows]
+
+
+class RunClosingCheckTests(ClosingCheckCase):
+    """B100 ②: a run that merged work completes only after its closing check (the full verification) passes."""
 
     def test_pull_request_never_pushes_a_protected_head(self) -> None:
         cfg = sample_project_cfg(PID)
@@ -4933,6 +5060,72 @@ class RunClosingCheckTests(InvariantTestCase):
         self.sched.accept_and_merge_task(project_id=PID, task_id=task_id)
 
 
+class DefaultClosingCheckTests(ClosingCheckCase):
+    """Without landing commands a batch ends with the project's default check on the merged code, and nothing that has
+    passed on the very same files is run again."""
+
+    DEFAULT = [{"name": "pytest", "cmd": "python -m pytest -q", "required": True}]
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.sched.set_land_verification_commands(PID, [])
+        self.sched.set_default_verification_commands(PID, self.DEFAULT)
+
+    def test_two_tasks_that_each_passed_are_checked_together_at_the_end(self) -> None:
+        self.submit("t1", "t2")
+        self.assertTrue(self.finish("t1")["merged"])
+        self.assertEqual((self.run_status(), self.checks()), ("ACTIVE", []))
+        self.assertTrue(self.finish("t2")["merged"])  # begun from the same commit as t1: nobody has tested both
+        self.assertEqual(self.run_status(), "VERIFYING")
+        (check,) = self.checks()
+        payload = self.sched.get_diagnostic(check["diag_id"])["payload"]
+        self.assertEqual((payload["commit"], [c["cmd"] for c in payload["commands"]]), (self.integration_head(), ["python -m pytest -q"]))
+        self.answer(passed=False)
+        self.assertEqual(self.run_status(), "ACTIVE")
+        self.assertEqual(len(self.events_of("run.verification_failed")), 1)
+
+    def test_what_passed_on_the_same_files_is_not_run_again(self) -> None:
+        self.merge("t1")  # its own check is the project's, and the merge added nothing to its files
+        self.assertEqual((self.run_status(), self.checks()), ("COMPLETED", []))
+
+    def test_the_fix_of_a_failed_check_that_passed_everything_replaces_the_failure(self) -> None:
+        # B227: the batch was finished, and what the planner read beside it was still the old failure.
+        self.submit("t1", "t2")
+        self.finish("t1")
+        self.finish("t2")
+        self.answer(passed=False)
+        self.merge("t3")  # begun from the merged code, and its own check is the project's
+        self.assertEqual(self.run_status(), "COMPLETED")
+        shown = self.sched.latest_run_checks([self.run_id])[self.run_id]
+        self.assertEqual((shown["status"], shown["commit"]), ("PASSED", self.integration_head()))
+        self.assertIn("already passed", shown["summary"])
+        (done,) = self.events_of("run.completed")
+        self.assertEqual((done["severity"], done["payload"]["closing_check"]["status"]), ("SUCCESS", "PASSED"))
+
+    def test_a_smaller_check_of_the_task_does_not_stand_for_the_projects(self) -> None:
+        self.submit("t1", verify_cmd="python -m pytest -q tests/test_one.py")
+        self.finish("t1")
+        self.assertEqual(self.run_status(), "VERIFYING")
+        self.answer(passed=True)
+        self.assertEqual(self.run_status(), "COMPLETED")
+
+    def test_a_default_that_requires_nothing_checks_nothing(self) -> None:
+        self.sched.set_default_verification_commands(PID, [{**self.DEFAULT[0], "required": False}])
+        self.submit("t1", "t2")
+        self.finish("t1")
+        self.finish("t2")
+        self.assertEqual((self.run_status(), self.checks()), ("COMPLETED", []))
+
+    def test_the_check_of_the_last_merge_counts(self) -> None:
+        self.sched.set_post_merge_verification(PID, {"commands": self.DEFAULT, "include_task_commands": True})
+        self.submit("t1", "t2")
+        for task_id in ("t1", "t2"):
+            self.assertEqual(self.finish(task_id)["status"], "MERGE_VERIFYING")
+            (row,) = self.storage.query_all("SELECT diag_id FROM merge_checks WHERE status = 'RUNNING'")
+            self.sched.record_diagnostic_result(diag_id=row["diag_id"], result={"status": "PASSED", "checks": []})
+        self.assertEqual((self.run_status(), self.checks()), ("COMPLETED", []))
+
+
 class BrainTurnTests(InvariantTestCase):
     """(6)(7) F35: a turn-driven Brain (Codex, AGY) is woken per actionable event under a bounded Brain lease."""
 
@@ -5079,6 +5272,44 @@ class BrainTurnTests(InvariantTestCase):
         self.assertEqual(self.brain()["turn_failures"], 1)
         (retry,) = self.sched.schedule_brain_turns(now_ts=expired + 120)
         self.assertIn("run.planning_requested", self.payload(retry)["prompt"], "unhandled events are retried")
+
+    def test_only_code_that_really_comes_keeps_a_turn_and_silence_ends_it(self) -> None:
+        """B212: a turn waits for its code as long as that gets further. A Worker that says nothing new loses it, and
+        that is no failure of the planner; its message waits for the code."""
+        from ma_broker.scheduling.brain_turns import BRAIN_TURN_LEASE_GRACE_SEC, BRAIN_TURN_TIMEOUT_SEC
+
+        lease = BRAIN_TURN_TIMEOUT_SEC + BRAIN_TURN_LEASE_GRACE_SEC
+        self.register(worker_capabilities=["brain.code_copy", "code.transfers"], executors=[{
+            "agent_id": self.BRAIN, "executor_type": "codex", "adapter_mode": "cli_exec", "health": "READY",
+            "health_detail": "", "capabilities": ["static_review"], "max_concurrency": 1, "current_load": 0,
+        }])
+        talk = self.sched.create_conversation(project_id=PID, brain_id=self.BRAIN)["conversation_id"]
+        self.sched.post_conversation_message(talk, "status?")
+        (turn,) = self.sched.schedule_brain_turns()
+        start = time.time()
+
+        def report(now: float, **numbers) -> None:
+            with patch("ma_broker.scheduling.planner_code.time.time", return_value=now):
+                self.sched.record_diagnostic_progress(
+                    diag_id=turn["diag_id"], progress={"transfer": {PID: {"step": "receive", **numbers}}},
+                )
+
+        for hour in range(1, 5):  # far beyond any limit of the whole
+            self.assertEqual(self.sched.schedule_brain_turns(now_ts=start + hour * 1000 - 1), [])
+            report(start + hour * 1000, bytes=hour * 1000)
+        report(start + 4900, bytes=4000)  # said again, but nothing came
+        self.assertEqual(self.sched.schedule_brain_turns(now_ts=start + 4000 + lease - 1), [])
+        self.assertEqual(self.brain()["lease_holder"], turn["diag_id"])
+        self.assertEqual(self.sched.schedule_brain_turns(now_ts=start + 4000 + lease + 1), [])
+        brain = self.brain()
+        self.assertEqual((brain["lease_holder"], brain["driver_state"], brain["turn_failures"]), (None, "IDLE", 0))
+        self.assertEqual(self.sched.schedule_brain_turns(now_ts=start + 90_000), [], "nothing is tried again by itself")
+        with self.assertRaises(StateConflictError):
+            report(start + 90_000, bytes=9000)
+        with self.storage.transaction() as conn:
+            self.sched._give_back_in_tx(conn, project_id=PID)
+        (retry,) = self.sched.schedule_brain_turns(now_ts=start + 90_000)
+        self.assertEqual(self.payload(retry)["event_seqs"], self.payload(turn)["event_seqs"])
 
     def test_reclaimed_conversation_turn_fails_and_keeps_its_events(self) -> None:
         """F54: a conversation's turn is leased like any other; reclaiming it fails it and keeps its events queued."""

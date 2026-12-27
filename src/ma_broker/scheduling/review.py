@@ -22,6 +22,7 @@ from ma_broker.scheduling.explore import is_explore, with_carried_changes
 from ma_broker.scheduling.verification_counts import parse_pytest_counts, skip_jump_warnings
 from ma_broker.scheduling.brain_turns import UNREAD_REVIEW_REASON
 from ma_broker.scheduling.recovery import AMENDMENT_HEADING, TOPOLOGY_HEADING, retry_start
+from ma_broker.scheduling.source_branches import brings_reasons
 from ma_broker.scheduling.task_permission import needed_permission
 from ma_broker.scheduling.task_scope import files_outside_sources
 from ma_broker.scheduling.common import (
@@ -228,7 +229,8 @@ class ReviewMixin:
                     decision = evaluate_low_risk_auto_merge(
                         run=run_row, task_spec=spec, report=merging, folders=self._source_folders(project_id),
                     )
-                    if decision.eligible or read_only_ok:
+                    # What another branch brings along is never merged unseen (F100).
+                    if (decision.eligible and not self.task_brings(project_id, task_id)) or read_only_ok:
                         merge_res = self.accept_and_merge_task(
                             project_id=project_id,
                             task_id=task_id,
@@ -270,6 +272,8 @@ class ReviewMixin:
                 report = {**report, "request": "\n\n".join(asked)}
         if task and task["explore"]:
             report = {**report, "explore": True}  # F69: accepting it records an exploration; nothing merges
+        if brings := self.task_brings(project_id, task_id):
+            report = {**report, "brings": brings}
         if task and task["merge_commit"] and task["status"] == "ACCEPTED" and row.get("attempt_no") == task["attempt_no"]:
             report = {**report, "merge_commit": task["merge_commit"]}  # B107 ③: readable after the branch is gone
         return report
@@ -286,6 +290,8 @@ class ReviewMixin:
         if spec is not None and (outside := scope_outside_summary(spec, report))[0]:
             # B162: names, capped, so a reviewer sees them before accepting. Paths only (invariant 4).
             digest["scope_outside_count"], digest["scope_outside_files"] = outside
+        if brings := self.task_brings(project_id, task_id):
+            digest["brings"] = brings
         return digest
 
     def verification_skip_warnings(
@@ -527,7 +533,9 @@ class ReviewMixin:
         # F69: an exploration merges nothing, so it needs no cross review; a task continuing one merges the
         # exploration's changes too, so they count in the checks below.
         merging = with_carried_changes(conn, project_id, spec, report)
-        review_hits = [] if read_only_task or explore else matched_review_paths(proj["config"], merging)
+        brings = None if read_only_task or explore else self.task_brings(project_id, task_id, whole=True)
+        review_hits = [] if read_only_task or explore else matched_review_paths(
+            proj["config"], merging, brings["all_files"] if brings else [])
         if review_hits and not passing_review_in_tx(conn, project_id, task_id, report):
             # F31: only the operator may skip, and only on purpose; Brains and auto-merge wait for the review.
             if not skip_cross_review or brain_id is not None or auto_merge:
@@ -558,11 +566,14 @@ class ReviewMixin:
             )
             return {"merged": False, "status": "NEEDS_OPERATOR", "reasons": reasons}
 
-        if brain_id is not None and not read_only_task and run["autonomy"] != "full":
-            reasons = merge_escalation_reasons(
-                merging, escalate_lines=proj["config"]["guardrails"].get("escalate_lines", 400),
-                folders=folders,
-            )
+        full = run["autonomy"] == "full"
+        if brain_id is not None and not read_only_task and (not full or (brings and brings.get("protected"))):
+            reasons = brings_reasons(brings) if brings else []
+            if not full:
+                reasons += merge_escalation_reasons(
+                    merging, escalate_lines=proj["config"]["guardrails"].get("escalate_lines", 400),
+                    folders=folders,
+                )
             if run["autonomy"] == "suggest":  # docs/12 §5.1: at this level the operator reviews and merges
                 reasons = [SUGGEST_REVIEW_REASON, *reasons]
             if reasons:
@@ -601,8 +612,9 @@ class ReviewMixin:
         integration_branch = git_cfg.get("integration_branch", "agent/integration")
         protected = git_cfg.get("protected_branches", ["main", "master"])
         strategy = merge_strategy or git_cfg.get("default_merge_strategy", "merge-no-ff")
-        if self.is_sync_conflict_task(spec):
-            # B136: the task brings a sync's baseline commit in; a squash would leave that commit out.
+        if self.is_sync_conflict_task(spec) or brings:
+            # The task brings commits of a source in, a sync's baseline (B136) or another branch (F100): a squash would
+            # leave them out, and the next sync or merge would bring them once more.
             strategy = merge_strategy = "merge-no-ff"
 
         merged_commit = proj["integration_commit"]
@@ -797,6 +809,8 @@ class ReviewMixin:
                     f"Task '{task_id}' is {task['status']}; rejection requires {', '.join(REVIEWABLE_STATUSES)}"
                 )
 
+            if branch := self.storage.loads(task["branch_json"], None):
+                self.require_task_branch(project_id, branch)
             attempt_no = int(task["attempt_no"])
             spec = self.storage.loads(task["spec_json"])
             target_agent = (next_target_agent or task["target_agent"]).strip()

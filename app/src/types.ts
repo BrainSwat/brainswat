@@ -14,6 +14,7 @@ export interface Task {
   depends_on?: string[]; stage?: string | null; archived_at?: string | null;
   waiting?: { reason: string; agent_id?: string; resets_at?: string | null; kind?: string } | null;
   worktree_branch?: string | null; branch_deleted?: boolean; base_from_task?: string;
+  fails_together?: string[]; // MERGE_CONFLICT, but the texts fit: these checks failed on the merged code
   progress?: { stalled?: boolean; last_action?: string | null; started_at?: string; fix_round?: number; files_changed?: number; additions?: number; deletions?: number;
     verification?: { name: string; index: number; total: number }; env_wait?: { env_id: string } } | null;
   verification?: { report_status: string | null; summary: string | null; results: { name: string; passed: boolean }[] };
@@ -38,10 +39,24 @@ export interface Project {
     git: { integration_branch: string; protected_branches: string[] };
     default_verification_commands?: Command[];
     guardrails?: { protected_paths?: string[]; max_run_duration_sec?: number; default_task_timeout_sec?: number };
-    prepare_commands?: Command[]; land_verification_commands?: Command[]; closing_check_node_id?: string; cross_review?: { paths: string[] }; scope_overlap_policy?: string;
+    prepare_commands?: Command[]; land_verification_commands?: Command[]; /** Checked at every merge too. */ post_merge_verification?: { commands?: Command[]; include_task_commands?: boolean }; closing_check_node_id?: string; cross_review?: { paths: string[] }; scope_overlap_policy?: string;
     quota_policy?: QuotaPolicy;
   };
 }
+
+/** A place code comes from, in the list of all projects. `kind` null: not on record. */
+export interface ListedPlace { source_id: string; folder: string | null; kind: "git_dir" | "git_url" | "folder" | "push" | null; path: string | null; url: string | null; node_id: string | null; branch: string | null; /** Its folder is not there now. */ missing: boolean }
+export interface ListedProject {
+  project_id: string; name: string; created_at: string; last_activity: string; archived: boolean; archived_at: string | null; has_code: boolean; places: ListedPlace[];
+  /** Tasks at work now. */ running: number; /** Batches that are not finished: it cannot be archived. */ open_runs: number; planning: boolean; waiting: number; /** Files; null: not known. */ undelivered: number | null;
+  team: { agent_id: string; name: string; type: string; planner: boolean }[];
+}
+/** A place of an open project. `undelivered`: files; null: not known. */
+export interface CodePlace extends ListedPlace { undelivered: number | null }
+export interface PlacesChange { change: "add" | "remove" | "branch" | "move" | "undo"; at: string; /** What there is to tell of it. */ said: string; /** Where the code from before is kept. */ kept_ref: string; can_undo?: boolean }
+export interface CodePlaces { places: CodePlace[]; /** Why nothing can be changed now. */ blocked: { code: "no_code" | "not_here" | "busy"; message: string } | null; last_change: PlacesChange | null }
+/** What the files of a new place name as their check. */
+export interface SuggestedCheck { folder: string; command: Command }
 
 export type Schedule = { kind: "daily"; time: string } | { kind: "weekly"; time: string; days: number[] } | { kind: "hours"; every: number };
 export interface TimerRule {
@@ -59,12 +74,17 @@ export interface SyncPlan {
 
 export type QuotaPolicy = "ask" | "move" | "wait";
 
-/** A command that runs on an environment, or waits for its turn there; `since` in seconds. */
-export interface EnvHold { task_id?: string; agent_id?: string; mode?: string; since?: number }
+/** A command an agent runs on an environment, or a transfer of files; `At`: how a time is written. */
+export interface EnvCommand<At = string> {
+  id: string; env_id: string; project_id: string | null; task_id: string; task_title: string | null; agent_id: string;
+  /** Null: from a worker that says nothing but that there is one. */ op: "exec" | "upload" | "sync" | "download" | null; description: string; files: number | null;
+  /** `nothing`: it looked for something and answered with 1. `lost`: nobody heard how it ended. */ state: "waiting" | "running" | "ok" | "failed" | "nothing" | "not_run" | "lost";
+  /** Nothing else may run beside it. */ alone: boolean; /** A failure that the task has not made good and the operator not dismissed. */ stands: boolean;
+  exit_code: number | null; asked_at: At; began_at: At | null; ended_at: At | null;
+}
 export interface Snapshot {
   connected: boolean; network_mode: string; broker_url: string; project_id: string | null; projects: Project[]; project_index: Project[]; workers: Worker[]; canvas_revision: number; winding_down?: boolean;
   folder_dialog?: boolean; // the server can show its computer's own folder dialog to whoever looks at this page
-  env_locks?: Record<string, { holders?: EnvHold[]; waiting?: EnvHold[] }>; // of every project, not only the one shown
   snapshot: { runs: Run[]; last_event_seq: number; circuit_state: string; working_elsewhere?: Record<string, string[]> } | null;
 }
 
@@ -76,8 +96,8 @@ export interface InboxItem {
   kind: string; run_id: string | null; task_id: string | null; task_title?: string; agent_id?: string; brain_id?: string;
   actions: Action[]; run_title?: string | null; resets_at?: string | null; task_count?: number; task_ids?: string[];
   task_titles?: string[]; paused_reason?: string; text?: string; conversation_id?: string; message_id?: string; note_id?: string; rule_id?: string;
-  reason?: { summary?: string; kind?: string; blockers?: string[]; conflict_files?: string[] } | string; resume_at?: string | null;
-  scope_outside?: { count: number; files: string[] }; explore?: boolean; own_work?: boolean; no_changes?: boolean; sort_at?: string | null;
+  reason?: { summary?: string; kind?: string; blockers?: string[]; conflict_files?: string[]; failed_checks?: string[] } | string; resume_at?: string | null;
+  scope_outside?: { count: number; files: string[] }; brings?: Brings; explore?: boolean; own_work?: boolean; no_changes?: boolean; sort_at?: string | null;
 }
 
 export interface Brain {
@@ -120,19 +140,25 @@ export interface FeedCard {
 export interface FeedState {
   brain: { brain_id: string; driver_state: string; driver_detail: string; turn_here: boolean; managed: boolean;
     /** Whether the turn here can be stopped, or is being stopped. */ turn_stop: "can" | "too_old" | "stopping" | null;
-    stopped: { reason: string; limit: boolean } | null; steps: { steps: string[] } | null } | null;
+    stopped: { reason: string; limit: boolean } | null; steps: { steps: string[] } | null;
+    /** What was said here waits for the project's code. */ code?: CodeWait | null } | null;
   run: { run_id: string; status: string } | null;
 }
+/** `coming`: on its way to the planner's computer; `importing`: the project's first code, on its way to the server. `activity`: which long work that
+ *  is, null when the server knows no more of it. Without an `error` somebody stopped it. */
+export interface CodeWait { state: "coming" | "importing" | "failed"; activity: string | null; error: { code: string; message: string } | null }
 /** What became of a stop: see `stop_conversation_turn`. */
 export type TurnStop = "stopping" | "stopped" | "away" | "too_old" | "own_session" | "other_work" | "idle";
 export interface Feed { conversation: Conversation; cards: FeedCard[]; state: FeedState; next_seq: number; more: boolean }
 
 export interface Offer { binary: string; name: string; executor_type: string; need: "consent" | "install" | "login" }
 export interface Team {
+  /** The project's code is not here yet: what is read from it comes later. */ waits_for_code?: boolean;
   stage: "none" | "starting_agents" | "connecting_planner" | "ready" | "failed"; canvas_id: string | null; planner_id?: string | null;
   members?: { agent_id: string; name: string; executor_type: string }[];
-  verification?: { command: Command; source: string } | null; error?: string | null; offers?: Offer[];
+  verification?: { command: Command; source: string } | null; error?: string | null; offers?: Offer[]; /** Its agents, by the id of their cards. */ present?: string[];
   source_checks?: { folder: string; command: Command; source: string }[]; // a project of several places: each one's own
+  check_missing?: string[]; // checks its files name whose program is not on this computer: not set
   copied?: { from_project_id: string; envs: string[]; missing: string[] };
 }
 
@@ -146,7 +172,7 @@ export interface MachineNode {
   node_id: string; node_status: string; host_os: string; is_embedded: boolean; last_seen_at: number | null;
   tailnet?: boolean; // paired over Tailscale: nothing is installed or updated there from here
   executors: Worker[]; configured_executors: ExecutorConfig[]; discovered_tools: Tool[];
-  worker_version: string | null; version_status: string; upgrade_available: boolean; upgrade_unavailable_reason: string | null;
+  worker_capabilities?: string[]; worker_version: string | null; version_status: string; upgrade_available: boolean; upgrade_unavailable_reason: string | null;
   latest_upgrade: { state: string; waiting_idle?: boolean; detail?: string } | null; env_probe?: { issues: { name: string; detail: string }[] };
 }
 
@@ -166,8 +192,10 @@ export interface Attempt {
   report: { session_id?: string | null; summary?: string; details?: string; needs_permission?: { level: Level; reason: string }; blockers?: string[]; model?: string; reasoning_effort?: string; status?: string; git?: { branch?: string; pushed?: boolean; changed_files?: { path: string; change_type: string }[] };
     metrics?: { output_tokens?: number }; verification_results?: { name: string; cmd?: string; passed: boolean; skipped?: boolean; exit_code?: number | null; output_tail?: string }[] } | null;
 }
+/** What a task brings along of another branch of the source, beside the agent's own changes (F100). */
+export interface Brings { branch: string; commits: number; files: number; lines: number; some_files: string[]; protected?: string[] }
 export interface TaskDetail {
-  task: Task & { archived_at?: string | null; merge_commit?: string | null; escalation_reasons?: string[]; spec: { objective: { summary: string }; verification?: { commands?: Command[]; [key: string]: unknown }; task_type?: string; sandbox_mode?: string; permission_level?: Level }; notes?: TaskNote[] };
+  task: Task & { brings?: Brings | null; archived_at?: string | null; merge_commit?: string | null; escalation_reasons?: string[]; spec: { from_branch?: string; merge_branch?: string; objective: { summary: string }; verification?: { commands?: Command[]; [key: string]: unknown }; task_type?: string; sandbox_mode?: string; permission_level?: Level }; notes?: TaskNote[] };
   attempts: Attempt[]; events: TaskEvent[];
   logs: { artifact_id: string; attempt_no: number; filename: string; content: string; truncated: boolean }[];
 }
@@ -199,7 +227,14 @@ export interface Sources { project_id: string; several: boolean; sources: Source
 // Opening several places as one project.
 export interface CheckedPlace {
   place: string; kind: "git_dir" | "git_url" | "folder" | null; path?: string | null; url?: string | null; folder: string; branch: string | null;
-  branches?: string[] | null; repositories?: string[] | null; warnings: string[]; error: string | null;
+  branches?: { name: string; commit: string; date: string | null }[] | null; branch_count?: number; default_branch?: string | null; checked_out?: string | null;
+  uncommitted?: Uncommitted | null; repositories?: { name: string; path: string; branch: string | null; commit: string | null; recorded: string | null }[] | null;
+  open_in?: { project_id: string; name: string; archived: boolean; branch: string | null; folder: string | null }[]; warnings: string[]; error: string | null;
+}
+/** What of a repository no commit holds. `reason`: why it cannot come along; what looks like a key never does. */
+export interface Uncommitted {
+  count: number; changed: number; new: number; deleted: number; bytes: number; names: string[]; available: boolean; reason: string | null;
+  left_out: { keys: string[]; key_count: number; filtered: string[]; filtered_count: number };
 }
 export interface ImportJob {
   job_id: string; status: "RUNNING" | "DONE" | "FAILED"; project_id?: string | null; message: string | null;
@@ -225,6 +260,12 @@ export interface SyncPlan { sources?: SyncedPlace[] }
 /** A picture or another file that the operator added to a message; what it is was decided by its content. */
 export interface MessageFile { file_id: string; name: string; kind: "picture" | "file"; size: number }
 export interface FeedCard { attached?: MessageFile[] }
+/** The planner asks with choices (F91). `intro`: its words before the questions; `answers`: on the operator's card, to the set `answers_to`. */
+export interface Question { question: string; multiple?: boolean; options: { label: string; description: string; recommended?: boolean }[] }
+export interface FeedCard { intro?: string; questions?: Question[]; answers_to?: string; answers?: { question: string; chosen: string[]; text?: string }[] }
+/** What became of a question set, by the ID of its message: cards are never read twice. */
+export type Outcome = "open" | "answered" | "message" | "replaced" | "withdrawn" | "stopped";
+export interface FeedState { questions?: Record<string, Outcome> }
 /** Whether files get to this planner, and whether its model is known to see pictures. */
 export interface PlannerFiles { state: "yes" | "too_old" | "own_session"; pictures: boolean }
 export interface Brain { files?: PlannerFiles | null }
@@ -249,7 +290,9 @@ export interface Run { owner_brain_id?: string | null; brain_usage?: Usage }
 export interface InboxItem { needs_permission?: { level: Level; reason: string; gaps?: string[] }; permission?: TaskPermission }
 /** `amounts`: one per currency, the one with the most left first. `empty`: the provider answers no more requests. */
 export interface Balance { amounts: { currency: string; amount: string }[]; state: "ok" | "low" | "empty"; read_at: string }
-export interface Account { error?: string; source?: string; balance?: Balance }
+/** Whose account it is, as the vendor's own command says it. The address is cut (r***@example.com) before it leaves its computer. */
+export interface Identity { email?: string; plan?: string; organization?: string; expires_at?: string }
+export interface Account { error?: string; source?: string; balance?: Balance; identity?: Identity }
 export interface InboxItem { balance?: "empty" }
 export interface Tool { detail?: string }
 /** Where the result of a project with one source on this computer went last. */
@@ -299,8 +342,11 @@ export interface SkillAgent { agent_id: string; name: string; cli: string; plann
 /** One that was added; `agents` are the ticks. */
 export interface AddedSkill { skill_id: string; name: string; description: string; hash: string; source: SkillSource; agents: string[]; scripts: boolean; broken?: boolean }
 /** One the agents find by themselves; `agents` says who, null where nobody has checked. */
-export interface FoundSkill { kind: "project" | "home"; place: string; name: string; description: string; agents: Record<string, boolean | null>; scripts: boolean; broken?: boolean }
-export interface SkillsOverview { agents: SkillAgent[]; added: AddedSkill[]; found: FoundSkill[] }
+export interface FoundSkill { kind: "project" | "home"; place: string; name: string; description: string; agents: Record<string, boolean | null>; scripts: boolean; broken?: boolean; removal?: SkillRemoval }
+/** What uninstalling one takes away: `path` in the home folder (`link`: only the link to there), and the skills that go `with` it. Or `why` it stays. */
+export type SkillRemoval = { why: "cli" | "linked"; path?: undefined } | { id: string; path: string; link: string | null; with: string[]; why?: undefined };
+export interface RemovedSkill { id: string; path: string; names: string[]; link: boolean; removed_at: string }
+export interface SkillsOverview { agents: SkillAgent[]; added: AddedSkill[]; found: FoundSkill[]; removed: RemovedSkill[] }
 /** `text` is null for what is not text; `cut`: only its beginning. */
 export interface SkillFile { path: string; size: number; script: boolean; text: string | null; cut: boolean }
 /** `left_out`: what an agent is not handed. */

@@ -2,17 +2,18 @@
 
 A landing runs the project's full verification, which can take minutes, so it runs on its own thread: the server's
 event loop must stay free (the built-in Worker fetches Git from this same server). One job per project at a time;
-the latest job of each project stays queryable until the process restarts.
+the latest job of each project stays queryable until the process restarts, or longer where it is recorded (`storage`).
 """
 
 from __future__ import annotations
 
+import json
 import threading
 import uuid
 from typing import Any, Callable
 
 from ma_core.config import utc_now_iso
-from ma_core.messages import tr
+from ma_core.messages import english, msg, tr
 from ma_git.land_main import LandRefused
 
 
@@ -24,10 +25,36 @@ Runner = Callable[[str, Callable[[str], None]], dict[str, Any]]
 
 
 class LandJobs:
-    def __init__(self) -> None:
+    """With `storage`, each project's latest job is a `broker_meta` row as well (`<name>:<project_id>`): one that was
+    running when the server stopped is found again at the next start, as failed."""
+
+    def __init__(self, storage: Any = None, name: str = "") -> None:
         self._lock = threading.Lock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._threads: dict[str, threading.Thread] = {}
+        self._storage, self._prefix = storage, f"{name}:"
+        for row in storage.query_all("SELECT key, value FROM broker_meta WHERE key LIKE ?", (f"{name}:%",)) if storage else ():
+            job = json.loads(row["value"])
+            if job["status"] == "running":
+                stopped = msg("transfer.interrupted")
+                job.update(status="done", step="done", finished_at=utc_now_iso(), result={
+                    "action": job.get("action"), "outcome": "failed", "code": "interrupted",
+                    "message": english(stopped), "message_i18n": stopped,
+                })
+                self._record(job)
+            self._jobs[job["project_id"]] = job
+
+    def _record(self, job: dict[str, Any]) -> None:
+        if self._storage is not None:
+            with self._storage.transaction() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO broker_meta (key, value) VALUES (?, ?)",
+                    (self._prefix + job["project_id"], json.dumps(job, ensure_ascii=False)),
+                )
+
+    def all(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(job) for job in self._jobs.values()]
 
     def get(self, project_id: str) -> dict[str, Any] | None:
         """The project's latest job; its messages stay keyed (`*_i18n`) for the reader to render (F39)."""
@@ -39,8 +66,11 @@ class LandJobs:
         with self._lock:
             return sum(job["status"] == "running" for job in self._jobs.values())
 
-    def start(self, project_id: str, runner: Runner) -> dict[str, Any]:
-        """Start `runner(job_id, progress)` on a thread; LandJobBusy if this project already has a running job."""
+    def start(
+        self, project_id: str, runner: Runner, *, on_end: Callable[[dict[str, Any]], None] = lambda job: None, **about: str,
+    ) -> dict[str, Any]:
+        """Start `runner(job_id, progress)` on a thread; LandJobBusy if this project already has a running job. `on_end`
+        gets the job with its result, on that thread. `about`: what else the job says of itself."""
         with self._lock:
             current = self._jobs.get(project_id)
             if current and current["status"] == "running":
@@ -48,9 +78,10 @@ class LandJobs:
             job_id = uuid.uuid4().hex[:12]
             job = {
                 "job_id": job_id, "project_id": project_id, "status": "running", "step": "start",
-                "started_at": utc_now_iso(), "finished_at": None, "result": None,
+                "started_at": utc_now_iso(), "finished_at": None, "result": None, **about,
             }
             self._jobs[project_id] = job
+        self._record(job)
 
         def progress(step: str) -> None:
             with self._lock:
@@ -65,6 +96,8 @@ class LandJobs:
                 result = {"outcome": "error", "message": f"{type(exc).__name__}: {exc}"}
             with self._lock:
                 job.update(status="done", step="done", finished_at=utc_now_iso(), result=result)
+                on_end(dict(job))  # nobody finds the job over before this
+            self._record(job)
 
         thread = threading.Thread(target=run, name=f"land-main-{project_id}", daemon=True)
         self._threads[project_id] = thread

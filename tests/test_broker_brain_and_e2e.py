@@ -189,7 +189,7 @@ class BrokerStateAndBrainTests(unittest.TestCase):
 
                     mcp = create_mcp_server(BrokerBrainClient(scheduler=sched))
                     tools = await mcp.list_tools()
-                    self.assertEqual(len(tools), 20)
+                    self.assertEqual(len(tools), 22)
                     self.assertIn("get_capacity", {tool.name for tool in tools})
 
                     snap = await mcp.call_tool("get_project_snapshot", {"project_id": "mcpdemo"})

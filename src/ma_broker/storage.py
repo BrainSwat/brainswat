@@ -71,7 +71,8 @@ CREATE TABLE IF NOT EXISTS brains (
     turn_conversation_id TEXT,
     instructions_hash TEXT,
     turn_instructions_hash TEXT,
-    context_tokens INTEGER
+    context_tokens INTEGER,
+    code_holds_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS brain_messages (
@@ -194,6 +195,27 @@ CREATE TABLE IF NOT EXISTS project_source_items (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_source_items_folder ON project_source_items (project_id, folder_key)
     WHERE removed_at IS NULL;
 
+-- F100: a branch of a project's source beside the one the project works on, fetched for its planner
+-- (`scheduling/source_branches.py`). `place`: the `source_id`, or for a project of one place what its address and its
+-- branch make together, so that a row from before the operator changed either is not found any more. `commit_id`: that
+-- branch as a commit of this project; `start_commit`: what a task starts from. The rest is how the fetch went.
+CREATE TABLE IF NOT EXISTS source_branches (
+    project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+    place TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    source_commit TEXT,
+    commit_id TEXT,
+    start_commit TEXT,
+    fetch_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('running', 'done', 'failed', 'cancelled')),
+    error_json TEXT,
+    brain_id TEXT,
+    conversation_id TEXT,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    PRIMARY KEY (project_id, place, branch)
+);
+
 -- One delivery of a several-source project to all its places, and what it did at each. PARTIAL stays open until the
 -- rest is delivered or the operator cancels it; every step that works by itself has a deadline (invariant 7).
 CREATE TABLE IF NOT EXISTS project_deliveries (
@@ -287,6 +309,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     escalation_reasons_json TEXT NOT NULL DEFAULT '[]',
     merge_commit TEXT,
     permission_granted TEXT,
+    branch_json TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY(project_id) REFERENCES projects(project_id) ON DELETE CASCADE,
@@ -741,6 +764,31 @@ CREATE TABLE IF NOT EXISTS env_locks (
 
 CREATE INDEX IF NOT EXISTS idx_env_locks_env ON env_locks (env_id, seq);
 
+-- F101: what ran on an Env, for the operator: whose step it was, a few words of the agent, when, and how it ended. Never
+-- the command or its output. `hold_id`: the Env lock it was called under; while the row is open that hold is there.
+-- `node_id`: the computer whose log has the command. Times are in seconds. Bounded, see `scheduling/env_commands.py`.
+CREATE TABLE IF NOT EXISTS env_commands (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    hold_id TEXT NOT NULL UNIQUE,
+    env_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    lease_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    op TEXT NOT NULL,
+    description TEXT NOT NULL,
+    files INTEGER,
+    state TEXT NOT NULL,
+    only_looks INTEGER NOT NULL DEFAULT 0,
+    exit_code INTEGER,
+    asked_at REAL NOT NULL,
+    began_at REAL,
+    ended_at REAL,
+    dismissed_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_env_commands_env ON env_commands (env_id, ended_at);
+
 -- F72: what each managed Brain turn used, as its CLI reported it. `run_id`: the run the turn worked on, if one.
 CREATE TABLE IF NOT EXISTS brain_turn_usage (
     diag_id TEXT PRIMARY KEY,
@@ -867,6 +915,8 @@ class BrokerStorage:
                     ("turn_conversation_id", "TEXT"),
                     # F55: the running managed turn's latest steps, reported by its Worker while it runs.
                     ("turn_steps_json", "TEXT"),
+                    # B212: what waits for a project's code (`scheduling/planner_code.py`).
+                    ("code_holds_json", "TEXT"),
                 ):
                     if name not in brain_columns:
                         conn.execute(f"ALTER TABLE brains ADD COLUMN {name} {definition}")
@@ -937,8 +987,17 @@ class BrokerStorage:
                     conn.execute("ALTER TABLE brain_messages ADD COLUMN proposal_json TEXT")
                 if "steps_json" not in message_columns:  # F55: the steps of the managed turn a reply ended
                     conn.execute("ALTER TABLE brain_messages ADD COLUMN steps_json TEXT")
+                # F91: the choices a Brain message asks the operator for (`scheduling/questions.py`), what became of them
+                # and what was chosen.
+                for column in ("questions_json", "question_state", "answers_json"):
+                    if column not in message_columns:
+                        conn.execute(f"ALTER TABLE brain_messages ADD COLUMN {column} TEXT")
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_brain_messages_conversation ON brain_messages (conversation_id)"
+                )
+                conn.execute(  # one open set for each conversation
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_brain_messages_asking ON brain_messages (conversation_id) "
+                    "WHERE question_state = 'open'"
                 )
                 if "notify_only" not in message_columns:
                     conn.execute("ALTER TABLE brain_messages ADD COLUMN notify_only INTEGER NOT NULL DEFAULT 0")
@@ -1008,6 +1067,9 @@ class BrokerStorage:
                     conn.execute("ALTER TABLE attempts ADD COLUMN permission_json TEXT")
                 if "permission_granted" not in {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}:
                     conn.execute("ALTER TABLE tasks ADD COLUMN permission_granted TEXT")
+                # F100: the other branch a task starts from or merges in, resolved when it was submitted.
+                if "branch_json" not in {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}:
+                    conn.execute("ALTER TABLE tasks ADD COLUMN branch_json TEXT")
                 conn.execute(
                     "INSERT OR IGNORE INTO node_admin (node_id, executors_managed) "
                     "SELECT DISTINCT node_id, 1 FROM node_executor_configs"

@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
-from ma_git.commit_text import TASK_TRAILER
+from ma_git.commit_text import TASK_TRAILER, UNCOMMITTED_TRAILER
 
 
 MAX_FILE_PATCH_BYTES = 20 * 1024
@@ -48,6 +48,7 @@ class TaskDiff(TypedDict):
     truncated: bool
     source: str  # "branch", "head_commit" or "merge_commit" (B107 ③)
     tasks: NotRequired[list[BatchTask]]  # of a whole batch only
+    yours: NotRequired[list[str]]
 
 
 def _exact_pathspec(path: bytes) -> str:
@@ -156,7 +157,8 @@ def read_task_diff(
 
 def read_batch(bare_repo: Path, *, target: str, integration: str) -> TaskDiff:
     """What the integration commit would bring to `target`, the commit its code came from or goes to: its changes since
-    the two parted, and which task changed which of the files (`tasks`, in the order they came in)."""
+    the two parted, which task changed which of the files (`tasks`, in the order they came in), and which of them the user
+    had changed themselves and not committed when the project was opened (`yours`, `ma_git/uncommitted.py`)."""
     git = ["git", "--no-replace-objects", "--git-dir", str(bare_repo)]
     parted = subprocess.run([*git, "merge-base", target, integration], capture_output=True, text=True, encoding="utf-8", errors="replace",
                             check=False, timeout=30)
@@ -165,17 +167,22 @@ def read_batch(bare_repo: Path, *, target: str, integration: str) -> TaskDiff:
         raise TaskDiffUnavailable("The project's code and its source have no commit in common")
     diff = read_diff(bare_repo, base=base, head=integration, source="branch")
     logged = subprocess.run(
-        [*git, "log", "--no-merges", "--reverse", "-z", f"--format=%x01%(trailers:key={TASK_TRAILER},valueonly)%x02", "--name-only", f"{base}..{integration}"],
+        [*git, "log", "--no-merges", "--reverse", "-z", 
+         f"--format=%x01%(trailers:key={TASK_TRAILER},valueonly)%x03%(trailers:key={UNCOMMITTED_TRAILER},valueonly)%x02",
+         "--name-only", f"{base}..{integration}"],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=30,
     )
     here = {file["path"] for file in diff["files"]}
     tasks: dict[str, list[str]] = {}
+    yours: list[str] = []
     for commit in logged.stdout.split("\x01")[1:]:
         named, _, names = commit.partition("\x02")
-        if task_id := named.strip():
-            paths = tasks.setdefault(task_id, [])
+        task_id, _, own = (part.strip() for part in named.partition("\x03"))
+        if task_id or own:
+            paths = tasks.setdefault(task_id, []) if task_id else yours
             paths += [name for name in (part.strip("\n") for part in names.split("\0")) if name in here and name not in paths]
     diff["tasks"] = [{"task_id": task_id, "files": paths} for task_id, paths in tasks.items()]
+    diff["yours"] = yours
     return diff
 
 

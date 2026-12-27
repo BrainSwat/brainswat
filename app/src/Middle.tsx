@@ -1,16 +1,16 @@
-// The middle of the window: the canvas, changes, a delivery and files are tabs in it, in one row or in two beside each other.
+// The middle of the window: the canvas, pages, changes, a delivery and files are tabs in it, in one row or in two beside each other.
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { Tabs } from "@base-ui/react/tabs";
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, horizontalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Activity, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { State, type Stand } from "./State";
 import { Tip } from "./controls";
 import { plays } from "./fileKind";
 import { T } from "./i18n";
 import { Icon } from "./icons";
-import { CANVAS, close, closeOthers, isTwo, join, move, pin, show, split, tabsOf, type Layout, type Tab } from "./tabs";
+import { CANVAS, close, closeOthers, first, isPage, isTwo, join, move, pin, show, split, tabsOf, type Layout, type Tab } from "./tabs";
 import { useSay } from "./ui";
 
 /** What a tab is called and what stands before its name. */
@@ -20,11 +20,11 @@ export const tooTight = (): string => T("太窄了，放不下两栏", "Too narr
 
 const Looks = ({ face }: { face: Face }) => <>{face.icon}<span>{face.name}</span>{face.note && <em>{face.note}</em>}</>;
 
-function One({ tab, face, right, two, still, stays, set }: { tab: Tab; face: Face; right: boolean; two: boolean; still: boolean; stays: (id: string) => boolean; set: Change }) {
-  const fixed = tab.id === CANVAS.id, held = stays(tab.id);
+function One({ tab, fixed, face, right, two, still, stays, set }: { tab: Tab; fixed: boolean; face: Face; right: boolean; two: boolean; still: boolean; stays: (id: string) => boolean; set: Change }) {
+  const held = stays(tab.id);
   const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({ id: tab.id, disabled: fixed || still });
   const shut = () => set((l) => close(l, tab.id));
-  const box = <div ref={setNodeRef} className={`tab ${tab.temp ? "temp" : ""} ${isDragging ? "away" : ""} ${fixed ? "fixed" : held ? "" : "shuts"}`} style={{ transform: transform ? `translateX(${transform.x}px)` : undefined, transition }} {...listeners}
+  const box = <div ref={setNodeRef} className={`tab ${tab.temp ? "temp" : ""} ${isDragging ? "away" : ""} ${fixed ? "fixed" : held ? "" : "shuts"} ${isPage(tab) ? "named" : ""}`} style={{ transform: transform ? `translateX(${transform.x}px)` : undefined, transition }} {...listeners}
     onDoubleClick={() => set((l) => pin(l, tab.id))} onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }} onAuxClick={(e) => { if (e.button === 1 && !fixed && !held) shut(); }}>
     <Tabs.Tab value={tab.id} title={[face.title, tab.temp && T("临时标签，双击留住", "Opened for a look: double-click to keep it")].filter(Boolean).join("\n") || undefined}><Looks face={face} /></Tabs.Tab>
     {!fixed && !held && <button type="button" className="shutit" aria-label={T(`关闭 ${face.name}`, `Close ${face.name}`)} tabIndex={-1} onPointerDown={(e) => e.stopPropagation()} onClick={shut}><Icon name="close" size={12} /></button>}</div>;
@@ -98,7 +98,7 @@ export function Middle({ layout, seen, set, tight, waits, stays, face, inert, ch
     });
   };
   const faceOf = (tab: Tab): Face => (tab.id === CANVAS.id && waits && !canvasSeen ? { ...face(tab), icon: <State is={waits} at={3} size={14} word={waits === "you" ? T("有事等你", "Something waits for you") : T("进行中", "In progress")} /> } : face(tab));
-  const beside = T("在右边分屏", "Two beside each other");
+  const beside = T("在右边分屏", "Open on the right");
   return <div id="mid" inert={inert} className={`${bare ? "" : "tabbed"} ${held || pulling ? "busy" : ""}`}>
     <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={({ active }) => setHeld(tabsOf(seen).find((t) => t.id === active.id) ?? null)} onDragCancel={() => setHeld(null)} onDragEnd={drop}
       accessibility={{ screenReaderInstructions: { draggable: "" }, announcements: { onDragStart: () => undefined, onDragOver: () => undefined, onDragEnd: () => undefined, onDragCancel: () => undefined } }}>
@@ -108,10 +108,11 @@ export function Middle({ layout, seen, set, tight, waits, stays, face, inert, ch
           <Tabs.Root className={`pane ${two && seen.focus === i ? "focus" : ""}`} value={seen.on[i]} onValueChange={(v) => set((l) => show(l, String(v)))}
             onPointerDownCapture={() => { if (two && layout.focus !== i) set((l) => (l.focus === i || i >= l.groups.length ? l : { ...l, focus: i })); }}>
             {!bare && <div className="strip"><SortableContext items={group.map((t) => t.id)} strategy={horizontalListSortingStrategy}>
-              <Row label={i ? T("右边的标签", "Tabs on the right") : T("标签", "Tabs")} on={seen.on[i]!} count={group.length}>{group.map((t) => <One key={t.id} tab={t} face={faceOf(t)} right={i > 0} two={two} still={still} stays={stays} set={set} />)}</Row></SortableContext>
+              <Row label={i ? T("右边的标签", "Tabs on the right") : T("标签", "Tabs")} on={seen.on[i]!} count={group.length}>{group.map((t) => <One key={t.id} tab={t} fixed={t.id === first(seen).id} face={faceOf(t)} right={i > 0} two={two} still={still} stays={stays} set={set} />)}</Row></SortableContext>
               {!two && <Tip text={tight ? tooTight() : `${beside}  Ctrl \\`}><button type="button" className="ghost only" aria-label={beside} onClick={() => (tight ? say(tooTight()) : set(split))}><Icon name="halves" /></button></Tip>}
               {i > 0 && <Tip text={`${T("合成一栏", "Back to one")}  Ctrl \\`}><button type="button" className="ghost only" aria-label={T("合成一栏", "Back to one")} onClick={() => set(join)}><Icon name="whole" /></button></Tip>}</div>}
-            <div className="bodies">{group.map((t) => <Tabs.Panel key={t.id} value={t.id} keepMounted={t.kind !== "file" || !plays(t.source.path)} className="body" tabIndex={-1}>{children(t)}</Tabs.Panel>)}
+            {/* a page out of sight keeps what was typed in it and where it was scrolled to, and reads nothing */}
+            <div className="bodies">{group.map((t) => <Tabs.Panel key={t.id} value={t.id} keepMounted={t.kind !== "file" || !plays(t.source.path)} className="body" tabIndex={-1}>{isPage(t) ? <Activity mode={seen.on[i] === t.id ? "visible" : "hidden"}>{children(t)}</Activity> : children(t)}</Tabs.Panel>)}
               {held && (two ? <Drop id={`pane-${i}`} /> : !tight && <Drop id="edge" half />)}</div>
           </Tabs.Root></Panel>])}</Group>
       <DragOverlay dropAnimation={null}>{held && <div className="tab lifted"><span className="inner"><Looks face={faceOf(held)} /></span></div>}</DragOverlay>

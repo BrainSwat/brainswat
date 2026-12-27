@@ -20,11 +20,12 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from ma_broker.scheduler import BrokerScheduler
+from ma_broker.scheduling.project_list import main_branch
 from ma_core import file_preview, integrations
 from ma_core.config import BrokerConfig
 from ma_core.office_preview import OfficeError
 from ma_core.operator_auth import from_phone
-from ma_core.serve_routes.live_sync import batch_base, main_branch
+from ma_core.serve_routes.live_sync import batch_base
 from ma_git.repo_files import Blob, RepoFileError, branch_head, find_blob, list_folder, merge_base, read_blob, stream_blob
 from ma_git.task_diff import TaskDiffUnavailable, resolve_task_commits
 

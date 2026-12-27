@@ -18,6 +18,10 @@ export function entityOf(state: StudioState, id: string): Entity | undefined {
   return undefined;
 }
 
+export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+/** An ID like `base` that none of these has. */
+export const freeId = (base: string, taken: Iterable<string>): string => { const all = new Set(taken); let id = base.slice(0, 30); for (let n = 2; all.has(id); n += 1) id = `${base.slice(0, 27)}-${n}`; return id; };
+
 const joins = (e: Edge, a: string, b: string) => (e.source === a && e.target === b) || (e.source === b && e.target === a);
 
 export const edgeOf = (state: StudioState, projectId: string, a: string, b: string): Edge | undefined =>

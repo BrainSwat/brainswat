@@ -232,7 +232,7 @@ async def test_every_snapshot_says_what_a_task_and_the_closing_check_run(env):
     """B179: the Brain leaves the whole suite to the closing check, so it must see whether there is one."""
     sched = env["sched"]
     sched.set_default_verification_commands(PID, [{"name": "fast", "cmd": "pytest -m fast", "required": True}])
-    assert (await env["snapshot"]())["checks"] == {"task_default": ["pytest -m fast"], "closing_check": []}
+    assert (await env["snapshot"]())["checks"] == {"task_default": ["pytest -m fast"], "closing_check": ["pytest -m fast"]}
     sched.set_land_verification_commands(PID, [{"name": "all", "cmd": "pytest " + "x" * 300, "required": True}])
     seen = await env["snapshot"]()
     assert seen["checks"]["closing_check"] == ["pytest " + "x" * 193]

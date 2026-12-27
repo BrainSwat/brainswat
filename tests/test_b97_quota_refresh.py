@@ -29,8 +29,13 @@ WINDOWS = [
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("failure", [None, "rpc_error", "timeout", "invalid"])
-async def test_codex_account_uses_stdio_or_falls_back(tmp_path, monkeypatch, failure):
+@pytest.mark.parametrize(("failure", "whose", "identity"), [
+    (None, {"type": "chatgpt", "email": "rita@example.com", "planType": "plus"}, {"email": "r***@example.com", "plan": "plus"}),
+    (None, {"type": "chatgpt", "email": None, "planType": "unknown"}, None),
+    (None, None, None),  # an older Codex knows only the quota
+    ("rpc_error", None, None), ("timeout", None, None), ("invalid", None, None),
+])
+async def test_codex_account_uses_stdio_or_falls_back(tmp_path, monkeypatch, failure, whose, identity):
     script = tmp_path / "fake_codex.py"
     response = {"id": 2, "result": {"rateLimits": {
         key: {"usedPercent": 100 - window["remaining_percent"], "windowDurationMins": minutes,
@@ -65,6 +70,10 @@ elif not failure:
     response = {response!r}
     response["id"] = req["id"]
     print(json.dumps(response), flush=True)
+    req = json.loads(sys.stdin.readline())
+    assert req["method"] == "account/read" and req["params"] == {{"refreshToken": False}}
+    who = {whose!r}
+    print(json.dumps({{"id": req["id"], **({{"result": {{"account": who}}}} if who else {{"error": {{"code": -32601}}}})}}), flush=True)
 time.sleep(60)
 """, encoding="utf-8")
     launched = []
@@ -106,6 +115,7 @@ time.sleep(60)
         assert [args for args, _ in launched] == [["app-server"]]
         assert result["source"] == "codex app-server"
         assert result["windows"] == WINDOWS
+        assert result.get("identity") == identity
         assert result["observed_at"] == result["checked_at"]
         assert before <= datetime.fromisoformat(result["observed_at"]) <= datetime.fromisoformat(utc_now_iso())
 

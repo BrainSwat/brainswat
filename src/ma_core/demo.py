@@ -1,15 +1,8 @@
-"""`bswat demo`: one task through the whole loop on this machine, with the built-in mock executor.
+"""`bswat demo`: the example project (`ma_core/example.py`) on a server of its own, told step by step in the terminal.
 
-It boots the same unified server as `bswat serve` (Broker + Studio + embedded Worker) on a free loopback
-port with a fresh data directory, then does what a Brain does, through the same MCP tools: create a run,
-dispatch one task, wait for the Worker's reports, accept and merge. Every line it prints is built from what
-the Broker returned or from the bare repository; nothing here claims a result it did not read back.
-
-The task allows no fix round inside the Worker (`local_fix_rounds: 0`), so the first attempt's failed check
-reaches the Broker as a report of its own and the demo can print that check's real output. The Broker's
-bounded retry then sends the task back, and the mock executor fixes its bug once it receives that feedback.
-
-The verification command is plain `python -c`, so a plain install (no `dev` extra, no pytest) can run it.
+It boots the same unified server as `bswat serve` (Broker + Studio + embedded Worker) on a free loopback port with a
+fresh data directory, makes the example as a click in the workbench would, and opens the workbench on it. Every line it
+prints is built from what the Broker recorded or from the bare repository; nothing here claims a result it did not read.
 
 The server and its embedded Worker print to this process's stdout and stderr. Unless `--verbose` is given,
 those two streams point at a log file in the data directory while the server runs, and the demo's own lines
@@ -19,9 +12,8 @@ go to the real terminal; a failure prints the end of that log.
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
-import logging
+import locale
 import os
 import shutil
 import socket
@@ -31,22 +23,19 @@ import sys
 import tempfile
 import threading
 import time
-import uuid
 import webbrowser
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-PROJECT_ID = "multi-agent"  # the example project registered by auto_seed_project
-MOCK_AGENT_ID = "local-mock-1"
-TASK_TITLE = "[MOCK_FIX_ON_RETRY] Build adder"  # the mock writes a bug until the task comes back with feedback
+from ma_broker.scheduling.lifecycle import OPEN_RUN_STATUSES
+
 LOG_NAME = "demo-server.log"
 LOG_TAIL_LINES = 15
 WORKER_THREAD_NAME = "ma-embedded-worker"  # set in ma_core.serve.create_unified_app
 STARTUP_TIMEOUT_SEC = 60
-TASK_TIMEOUT_SEC = 180
-MERGE_TIMEOUT_SEC = 120
-CALL_TIMEOUT_SEC = 30
-STEPS = 6
+BATCH_TIMEOUT_SEC = 180
+STEPS = 5
 
 
 class DemoError(Exception):
@@ -75,180 +64,80 @@ def _one_line(value: Any, limit: int = 300) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def _ref_sha(bare_repo: Path, ref: str) -> str | None:
-    """The commit a ref of the Broker's bare repository points at, read with git itself."""
+def _ref_sha(git_dir: Path, ref: str) -> str | None:
+    """The commit a ref points at, read with git itself."""
     proc = subprocess.run(
-        ["git", "--git-dir", str(bare_repo), "rev-parse", "--verify", "--quiet", ref],
+        ["git", "--git-dir", str(git_dir), "rev-parse", "--verify", "--quiet", ref],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
     )
     return proc.stdout.strip() or None
 
 
-async def _tool(mcp: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
-    res = await asyncio.wait_for(mcp.call_tool(name, args), timeout=CALL_TIMEOUT_SEC)
-    content = res[0] if isinstance(res, tuple) else getattr(res, "content", res)
-    return json.loads(content[0].text)
+def _language() -> str:
+    """The language of the example's texts: the system's, as far as we have it."""
+    known = os.environ.get("LC_ALL") or os.environ.get("LANG") or locale.getlocale()[0] or ""
+    return "zh" if known.lower().startswith(("zh", "chinese")) else "en"
 
 
-async def _wait_for_executor(base_url: str, stopping: threading.Event) -> dict[str, Any]:
+def _drive(app: Any, base_url: str, data_dir: Path, stopping: threading.Event, watch: Callable[[str], None]) -> None:
     import httpx
 
-    deadline = time.monotonic() + STARTUP_TIMEOUT_SEC
-    async with httpx.AsyncClient(base_url=base_url, timeout=5.0, trust_env=False) as client:
-        while time.monotonic() < deadline and not stopping.is_set():
-            try:
-                resp = await client.get("/api/v1/brain/workers")
-                if resp.status_code == 200:
-                    for node in resp.json().get("workers", []):
-                        if any(ex.get("agent_id") == MOCK_AGENT_ID for ex in node.get("executors") or []):
-                            return node
-            except httpx.TransportError:
-                pass
-            await asyncio.sleep(0.3)
-    raise DemoError(f"executor '{MOCK_AGENT_ID}' did not register within {STARTUP_TIMEOUT_SEC}s")
+    def wait(what: str, seconds: float, look: Callable[[], Any]) -> Any:
+        deadline = time.monotonic() + seconds
+        while not (found := look()):
+            if stopping.is_set() or time.monotonic() > deadline:
+                raise DemoError(f"{what} within {seconds}s")
+            time.sleep(0.3)
+        return found
 
+    sched = app.state.scheduler
+    wait("this computer did not register", STARTUP_TIMEOUT_SEC, sched.list_workers)
+    _step(1, f"Server is up at {base_url}.")
+    with httpx.Client(base_url=base_url, timeout=STARTUP_TIMEOUT_SEC, trust_env=False) as client:
+        made = client.post("/api/live/example", headers={"X-BSwat-Lang": _language()})
+    if made.status_code != 200:
+        raise DemoError(f"the example could not be made: {_one_line(made.text)}")
+    project_id = made.json()["project_id"]
+    page = f"{base_url}/app/?project={project_id}"
+    _step(2, f"The example project is open in the workbench: {page}")
+    _say("      Its two agents only say and write what was prepared: no sign-in, no model, no quota. The rest is real.")
+    watch(page)
 
-async def _await_report(mcp: Any, task_id: str, attempt_no: int, events_seen: list[dict[str, Any]]) -> dict[str, Any]:
-    deadline = time.monotonic() + TASK_TIMEOUT_SEC
-    after_seq = max([0, *(int(e.get("seq") or 0) for e in events_seen)])
-    while time.monotonic() < deadline:
-        try:
-            report = await _tool(
-                mcp, "get_task_report", {"project_id": PROJECT_ID, "task_id": task_id, "attempt_no": attempt_no}
-            )
-        except asyncio.TimeoutError:
-            raise
-        except Exception:  # no report yet
-            report = {}
-        if report.get("status"):
-            return report
-        events = await _tool(
-            mcp, "await_events", {"project_id": PROJECT_ID, "after_event_seq": after_seq, "timeout_sec": 5}
-        )
-        events_seen.extend(events.get("events", []))
-        after_seq = max([after_seq, *(int(e.get("seq") or 0) for e in events.get("events", []))])
-    raise DemoError(f"no report for attempt {attempt_no} of task {task_id} within {TASK_TIMEOUT_SEC}s")
+    def query(sql: str) -> list[dict[str, Any]]:
+        return sched.storage.query_all(sql, (project_id,))
+
+    tasks = wait("the planner made no tasks", STARTUP_TIMEOUT_SEC,
+                 lambda: query("SELECT task_id, title, status FROM tasks WHERE project_id = ? ORDER BY rowid"))
+    _step(3, f"The planner made {len(tasks)} tasks: {'; '.join(task['title'] for task in tasks)}.")
+    told: set[str] = set()
+
+    def run_ended() -> dict[str, Any] | None:
+        for row in query("SELECT t.task_id, t.title, t.merge_commit, a.report_json FROM tasks t JOIN attempts a ON a.task_id = t.task_id "
+                         "WHERE t.project_id = ? AND t.status = 'ACCEPTED' ORDER BY t.updated_at, a.attempt_no DESC"):
+            if row["task_id"] not in told:
+                told.add(row["task_id"])
+                _say(f"      {row['title']}: {_checks(json.loads(row['report_json']))}, merged as {str(row['merge_commit'])[:12]}.")
+        return next((run for run in query("SELECT run_id, status FROM runs WHERE project_id = ?") if run["status"] not in OPEN_RUN_STATUSES), None)
+
+    run = wait("the batch did not end", BATCH_TIMEOUT_SEC, run_ended)
+    _step(4, f"The batch is {run['status']}: {len(told)} of {len(tasks)} tasks merged.")
+    if run["status"] != "COMPLETED" or len(told) != len(tasks):
+        raise DemoError(f"the batch ended as {run['status']}")
+    work = _ref_sha(data_dir / "repos" / f"{project_id}.git", "refs/heads/agent/integration")
+    source = sched.project_source(project_id)
+    theirs = _ref_sha(Path(source["path"]) / ".git", "refs/heads/main")
+    if not work or theirs != source["commit"]:
+        raise DemoError(f"agent/integration is at {work}, and main of the example at {theirs}, not at {source['commit']}")
+    _step(5, f"The result is at {work[:12]}. main of the example's own repository is still at {theirs[:12]}: "
+             "it changes only when you click \"Deliver to main\".")
 
 
 def _checks(report: dict[str, Any]) -> str:
-    results = report.get("verification_results") or []
-    return "; ".join(f"'{v.get('name')}' exit code {v.get('exit_code')}" for v in results) or "none reported"
-
-
-def _passed(report: dict[str, Any]) -> bool:
-    required = [v for v in report.get("verification_results") or [] if v.get("required", True)]
-    return report.get("status") == "SUCCESS" and bool(required) and all(v.get("exit_code") == 0 for v in required)
-
-
-async def _drive(base_url: str, data_dir: Path, stopping: threading.Event) -> None:
-    from ma_brain.mcp_server import BrokerBrainClient, create_mcp_server
-
-    node = await _wait_for_executor(base_url, stopping)
-    _step(1, f"Server is up at {base_url}. Executor '{MOCK_AGENT_ID}' registered on node '{node.get('node_id')}'.")
-    _say("      It is a mock: no agent login, no subscription used. It is scripted to get the task wrong first.")
-
-    bare_repo = data_dir / "repos" / f"{PROJECT_ID}.git"
-    main_before = _ref_sha(bare_repo, "refs/heads/main")
-    mcp = create_mcp_server(BrokerBrainClient(broker_url=base_url))
-    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per request would bury the steps
-
-    run = await _tool(mcp, "create_or_update_run", {"project_id": PROJECT_ID, "goal": "Demo: build an adder"})
-    run_id = run.get("run_id")
-    if not run_id:
-        raise DemoError(f"the Broker did not create a run: {_one_line(run)}")
-
-    task_id = f"demo-{uuid.uuid4().hex[:6]}"
-    module = f"{task_id.replace('-', '_')}_impl"  # the mock executor names its module after the task
-    # No shell and no test runner: the Harness splits this into argv and runs this interpreter directly.
-    # -B keeps __pycache__ out of the task's worktree. No `%` or `!`: cmd.exe rules reject them on Windows.
-    check = f"from {module} import add; got = add(2, 3); assert got == 5, 'add(2, 3) returned ' + str(got) + ', expected 5'"
-    verify_cmd = f'"{sys.executable}" -B -c "{check}"'
-    task = {
-        "task_id": task_id,
-        "target_agent": MOCK_AGENT_ID,
-        "title": TASK_TITLE,
-        "objective": {
-            "summary": "Implement add(a, b)",
-            "acceptance_criteria": [f"{module}.add(2, 3) returns 5"],
-        },
-        "verification": {
-            "commands": [{"name": "adder-test", "cmd": verify_cmd, "required": True, "timeout_sec": 60}]
-        },
-        # No fix round inside the Worker: a failed check is reported to the Broker, which retries once.
-        "execution_limits": {"local_fix_rounds": 0, "max_retries": 2},
-    }
-    submitted = await _tool(mcp, "submit_task_dag", {"project_id": PROJECT_ID, "run_id": run_id, "tasks": [task]})
-    if submitted.get("ok") is False:
-        raise DemoError(f"the Broker rejected the task: {_one_line(submitted)}")
-    _step(2, f"Run {run_id} created; task '{task_id}' dispatched to '{MOCK_AGENT_ID}'.")
-    _say("      The Worker will check the result itself, by running this with its own Python:")
-    _say(f"      {check}")
-
-    events_seen: list[dict[str, Any]] = []
-    first = await _await_report(mcp, task_id, 1, events_seen)
-    _step(3, f"Attempt 1. The executor said: \"{_one_line(first.get('summary'), 120)}\"")
-    _say(f"      The Worker ran the check itself (the executor's own claim is not trusted): {_checks(first)}.")
-    for result in first.get("verification_results") or []:
-        lines = [line for line in str(result.get("output_tail") or "").splitlines() if line.strip()]
-        if result.get("exit_code") != 0 and lines:
-            _say(f"      {_one_line(lines[-1], 160)}")
-    _say(f"      Report status: {first.get('status')}.")
-    if _passed(first):
-        raise DemoError("attempt 1 passed verification, so there is no failed check to show")
-
-    second = await _await_report(mcp, task_id, 2, events_seen)
-    # The reports can arrive before the event was read: fetch what is already there, without waiting.
-    after_seq = max([0, *(int(e.get("seq") or 0) for e in events_seen)])
-    late = await _tool(mcp, "await_events", {"project_id": PROJECT_ID, "after_event_seq": after_seq, "timeout_sec": 0})
-    events_seen.extend(late.get("events", []))
-    sent_back = next(
-        (e for e in events_seen if e.get("task_id") == task_id and e.get("type") == "task.failed_retryable"), None
-    )
-    if sent_back:
-        _step(4, f"Sent back by the Broker: {_one_line(sent_back.get('summary'), 160)}.")
-    else:  # say only what the report itself shows
-        _step(4, f"The task ran again as attempt {second.get('attempt_no')}.")
-    _say(
-        f"      Attempt 2 report: status {second.get('status')}, branch {(second.get('git') or {}).get('branch')}, "
-        f"checks run by the Worker: {_checks(second)}."
-    )
-    if not _passed(second):
-        raise DemoError(f"the task did not pass verification: {_one_line(second.get('summary') or second)}")
-
-    merged = await _tool(
-        mcp,
-        "accept_and_merge_task",
-        {"project_id": PROJECT_ID, "task_id": task_id, "review_summary": "bswat demo: Worker checks passed"},
-    )
-    deadline = time.monotonic() + MERGE_TIMEOUT_SEC
-    snap = await _tool(mcp, "get_project_snapshot", {"project_id": PROJECT_ID, "run_id": run_id})
-    # Only when the project has post-merge checks: the Worker verifies the staged merge before integration moves.
-    while (
-        merged.get("status") == "MERGE_VERIFYING"
-        and (snap.get("active_run") or {}).get("status") != "COMPLETED"
-        and time.monotonic() < deadline
-    ):
-        await asyncio.sleep(1.0)
-        snap = await _tool(mcp, "get_project_snapshot", {"project_id": PROJECT_ID, "run_id": run_id})
-    integration_branch = merged.get("integration_branch") or "agent/integration"
-    integration_sha = _ref_sha(bare_repo, f"refs/heads/{integration_branch}")
-    merge_commit = merged.get("integration_commit")
-    if not merged.get("merged") and merged.get("status") != "MERGE_VERIFYING":
-        raise DemoError(f"the merge did not happen: {_one_line(merged)}")
-    if not integration_sha or (merge_commit and integration_sha != merge_commit):
-        raise DemoError(
-            f"{integration_branch} is at {integration_sha}, but the Broker reported merge commit {merge_commit}"
-        )
-    _step(5, f"Accepted and merged into {integration_branch} at commit {integration_sha[:12]}.")
-    main_after = _ref_sha(bare_repo, "refs/heads/main")
-    if main_after != main_before:
-        raise DemoError(f"main moved from {main_before} to {main_after}; it must never be written")
-    _say(f"      main was not written: still at {str(main_after)[:12]}, as before the run.")
-
-    run_status = (snap.get("active_run") or {}).get("status")
-    _step(6, f"Run {run_id} status: {run_status}.")
-    if run_status != "COMPLETED":
-        raise DemoError(f"the run ended as {run_status}, not COMPLETED")
+    """What the Worker's own runs of the check said; the executor's word does not count."""
+    fixes = report.get("local_fix_rounds_used") or 0
+    again = f"failed the check {fixes} time{'s'[:fixes > 1]}, was sent back and then " if fixes else ""
+    codes = ", ".join(f"'{v.get('cmd')}' exit code {v.get('exit_code')}" for v in report.get("verification_results") or [])
+    return f"{again}passed ({codes})" if codes else "no check was run"
 
 
 def _log_tail(log_path: Path) -> list[str]:
@@ -279,8 +168,8 @@ def _remove_tree(path: Path) -> bool:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="bswat demo",
-        description="Run one task through the whole loop (dispatch, execute, verify, send back, fix, merge) with "
-        "the built-in mock executor. Free: no agent login and no test runner needed.",
+        description="Watch a small batch from the first word to the delivery: opens the workbench on an example project "
+        "whose agents only say and write what was prepared. Free: no agent and no sign-in needed.",
     )
     parser.add_argument("--port", type=int, default=None, help="HTTP port (default: a free one)")
     parser.add_argument(
@@ -294,8 +183,8 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Show the server's and the Worker's own output between the steps instead of writing it to {LOG_NAME} "
         "in the data directory",
     )
-    parser.add_argument("--no-browser", action="store_true", help="Do not open the Studio in a browser at the end")
-    parser.add_argument("--exit-when-done", action="store_true", help="Stop the server once the task is merged")
+    parser.add_argument("--no-browser", action="store_true", help="Do not open the workbench in a browser")
+    parser.add_argument("--exit-when-done", action="store_true", help="Stop the server once the batch is done")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
 
     temporary = args.data_dir is None
@@ -303,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
     remove_at_end = temporary and not args.keep
     log_path = None if args.verbose else data_dir / LOG_NAME
 
-    _say("BrainSwat demo: one task through the whole loop, on this machine only.")
+    _say("BrainSwat demo: a small batch from start to end, on this computer only.")
     _say(f"Data directory: {data_dir}" + (" (temporary; removed when the demo ends)" if remove_at_end else ""))
 
     global _terminal
@@ -371,7 +260,6 @@ def _serve(args: argparse.Namespace, data_dir: Path, state: dict[str, Any]) -> i
 
     port = args.port or _free_port()
     base_url = f"http://127.0.0.1:{port}"
-    os.environ.pop("MA_DISABLE_MOCK", None)  # the demo is the mock executor
 
     def fail(reason: Any) -> int:
         _say(f"Demo failed: {_one_line(reason)}")
@@ -384,7 +272,7 @@ def _serve(args: argparse.Namespace, data_dir: Path, state: dict[str, Any]) -> i
         cfg.port = port
         cfg.data_dir = data_dir
         cfg.allow_loopback_dev = True
-        app = state["app"] = create_unified_app(cfg, auto_seed_project=True, start_local_worker=True)
+        app = state["app"] = create_unified_app(cfg, auto_seed_project=False, start_local_worker=True)
     except Exception as exc:
         return fail(f"could not start the server: {exc}")
 
@@ -392,14 +280,19 @@ def _serve(args: argparse.Namespace, data_dir: Path, state: dict[str, Any]) -> i
     stopping = threading.Event()  # set once the server has stopped, so a late driver stays quiet
     outcome: dict[str, Any] = {}
 
+    def watch(page: str) -> None:
+        if not args.no_browser:
+            try:
+                webbrowser.open(page)
+            except Exception:
+                pass
+
     def driver() -> None:
         try:
-            asyncio.run(_drive(base_url, data_dir, stopping))
+            _drive(app, base_url, data_dir, stopping, watch)
         except BaseException as exc:  # one readable line, never a traceback from this thread
             if not stopping.is_set() and not server.should_exit:  # not a Ctrl-C in the middle of the run
                 reason = exc if isinstance(exc, DemoError) else f"{type(exc).__name__}: {exc}"
-                if isinstance(exc, asyncio.TimeoutError):
-                    reason = f"a Broker call did not answer within {CALL_TIMEOUT_SEC}s"
                 outcome["code"] = fail(reason)
             server.should_exit = True
             return
@@ -409,16 +302,10 @@ def _serve(args: argparse.Namespace, data_dir: Path, state: dict[str, Any]) -> i
             server.should_exit = True
             return
         _say()
-        # The workbench follows the agents on a project's canvas, and the demo has none there; the classic view lists the run.
-        _say(f"Done. The run, its task and the checks: {base_url}/index.html")
+        _say("Look around in the workbench: the tasks, the changes, and \"Deliver to main\" for the result.")
         _say("For a project of your own: stop this one and run `bswat serve`.")
         removes = args.data_dir is None and not args.keep
         _say("The server keeps running; press Ctrl-C to stop it" + (" and remove the data directory." if removes else "."))
-        if not args.no_browser:
-            try:
-                webbrowser.open(f"{base_url}/index.html")
-            except Exception:
-                pass
 
     driver_thread = threading.Thread(target=driver, name="bswat-demo-driver", daemon=True)
     driver_thread.start()

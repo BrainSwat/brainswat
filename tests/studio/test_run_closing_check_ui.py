@@ -37,6 +37,8 @@ for (const p of {json.dumps(FILES)}) vm.runInContext(fs.readFileSync(p, "utf8"),
 ctx.cases = {json.dumps(cases)};
 process.stdout.write(JSON.stringify(vm.runInContext("cases.map((c) => runClosingCheckHtml(c.run, c.tasks))", ctx)));
 """
+    if NODE_BIN is None:
+        raise unittest.SkipTest("Node.js is not installed here")
     proc = subprocess.run([NODE_BIN, "-e", script], capture_output=True, encoding="utf-8", check=False, timeout=15)
     if proc.returncode != 0:
         raise AssertionError(f"Node script failed (rc={proc.returncode}):\n{proc.stderr}\n{proc.stdout}")
@@ -144,6 +146,8 @@ process.stdout.write(JSON.stringify(vm.runInContext(`
   out;
 `, ctx)));
 """
+        if NODE_BIN is None:
+            raise unittest.SkipTest("Node.js is not installed here")
         proc = subprocess.run([NODE_BIN, "-e", script], capture_output=True, encoding="utf-8", check=False, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         res = json.loads(proc.stdout)
@@ -187,6 +191,8 @@ process.stdout.write(JSON.stringify(vm.runInContext(`
   ({{ zh, en }});
 `, ctx)));
 """
+        if NODE_BIN is None:
+            raise unittest.SkipTest("Node.js is not installed here")
         proc = subprocess.run([NODE_BIN, "-e", script], capture_output=True, encoding="utf-8", check=False, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         res = json.loads(proc.stdout)

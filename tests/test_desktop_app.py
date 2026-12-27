@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from ma_core import desktop, windows_service
+from ma_core import desktop, updates, windows_service
 
 
 class Machine:
@@ -28,6 +28,8 @@ class Machine:
         self.server: http.server.ThreadingHTTPServer | None = None
         self.posted: list[object] = []
         self.news: list[object] = []  # each question for news gets the next one, and None at the end
+        self.update: dict[str, object] = {}  # what goes with it about a new version
+        self.looked: dict[str, object] = {}  # what a look for one finds
 
     def serve(self, port: int, instance: str | None) -> http.server.ThreadingHTTPServer:
         machine = self
@@ -49,12 +51,15 @@ class Machine:
                 if self.path.endswith("/news"):
                     machine.posted.append(asked)
                     mine = asked["instance"] == instance
-                    body = json.dumps({"news": machine.news.pop(0) if machine.news else None}).encode()
+                    body = json.dumps({"news": machine.news.pop(0) if machine.news else None, "update": asked["update"], **machine.update}).encode()
                     self.send_response(200 if mine else 409)
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
                     return
+                if self.path.endswith("/look"):
+                    machine.state.update(machine.looked)
+                    return self.answer()
                 machine.posted.append(asked)
                 machine.state["winding_down"] = asked["on"]
                 self.answer()
@@ -83,6 +88,11 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     monkeypatch.setenv("LANG", "zh_CN.UTF-8")
     monkeypatch.setattr(desktop, "_chinese", lambda: os.environ["LANG"].startswith("zh"))  # Windows would be asked for its own
+    monkeypatch.setattr(desktop, "MAC", False)
+    monkeypatch.setattr(desktop, "service", windows_service)
+    # Without a name of its own, a test that uninstalls would take the installed program's name out of the registry.
+    real = desktop._take_our_name_back
+    monkeypatch.setattr(desktop, "_take_our_name_back", lambda: real() if os.environ.get("BSWAT_APP_NAME") else None)
     for name in ("BSWAT_APP_NAME", "BSWAT_APP_DATA", "BSWAT_APP_NO_SIGN_IN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(windows_service, "start", it.start)
@@ -92,6 +102,7 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(windows_service, "enable_at_sign_in", lambda name, argv=None: setattr(it, "sign_in", argv))
     monkeypatch.setattr(windows_service, "disable_at_sign_in", lambda name: setattr(it, "sign_in", None))
     monkeypatch.setattr(desktop, "START_TIMEOUT_SEC", 3.0)
+    monkeypatch.setattr(desktop.wsl, "distributions", list)  # whatever the computer these tests run on has
     with socket.socket() as free:  # a stretch of ports of its own: test runs side by side would take each other's
         free.bind(("127.0.0.1", 0))
         first = min(free.getsockname()[1], 65000)
@@ -168,7 +179,7 @@ def test_uninstalling_leaves_the_data(machine, tmp_path):
     kept = desktop.data_dir() / "broker.db"
     kept.parent.mkdir(parents=True, exist_ok=True)
     kept.write_text("x")
-    assert desktop.uninstall() == {"ok": True, "data": str(desktop.app_dir())}
+    assert desktop.uninstall() == {"ok": True, "data": str(desktop.app_dir()), "data_in_wsl": False}
     assert (machine.running, machine.sign_in, windows_service.read_definition("app")) == (False, None, None)
     assert kept.is_file()
 
@@ -185,18 +196,32 @@ def test_the_installer_asks_before_it_cuts_work_off_and_then_everything_makes_wa
     assert desktop.main(["make-way"]) == 0 and not left and not machine.running
 
 
-def _release(version, *assets):
-    return {"tag_name": f"v{version}", "draft": False, "assets": [{"name": name} for name in assets]}
+def test_what_can_be_installed_comes_from_the_server_and_without_one_from_the_list_itself(machine, monkeypatch):
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+    monkeypatch.setattr(desktop, "package_version", lambda: "0.6.0b1")
+    assert "switched off" in desktop.check_update()["message"], "by the administrator: nobody is asked"
+    monkeypatch.delenv(updates.OFF_ENV)
+    asked, release = [], {"version": "0.6.0b3"}
 
+    async def find(kind, now):
+        asked.append((kind, now))
+        if release is None:
+            raise updates.NoList("no network", answered=False)
+        return release
 
-def test_an_update_is_offered_only_when_it_is_newer_and_has_an_installer(machine, monkeypatch):
-    releases = [_release("0.6.0b1", "BrainSwat-0.6.0b1-setup.exe"), _release("0.7.0", "brainswat-0.7.0-py3-none-any.whl")]
-    monkeypatch.setattr(desktop, "_fetch", lambda url, limit: json.dumps(releases).encode())
-    for now, offered in (("0.5.0b5", "0.6.0b1"), ("0.6.0b1", None), ("0.6.0", None)):
-        monkeypatch.setattr(desktop, "package_version", lambda now=now: now)
-        assert desktop.check_update()["version"] == offered, now
-    monkeypatch.setattr(desktop, "_fetch", lambda url, limit: b"<html>")
-    assert desktop.check_update()["ok"] is False
+    monkeypatch.setattr(updates, "find", find)
+    assert desktop.check_update()["version"] == "0.6.0b3" and asked == [("windows", "0.6.0b1")]
+    release = None
+    assert desktop.check_update() == {"ok": False, "version": None, "message": desktop.say("no_check")}
+    desktop.open_app()
+    asked.clear()
+    machine.state["version"] = "0.6.0b2"
+    assert desktop.check_update()["message"].startswith("0.6.0b1 can be updated to 0.6.0b2.")
+    machine.state["version"] = None
+    machine.looked = {"version": None, "failed": False}
+    assert desktop.check_update() == {"ok": True, "version": None, "message": desktop.say("newest")}
+    machine.looked = {"version": "0.6.0b4"}
+    assert desktop.check_update()["version"] == "0.6.0b4" and not asked
 
 
 def test_a_download_that_does_not_match_is_not_kept(machine, monkeypatch):
@@ -236,11 +261,12 @@ def test_the_answer_is_one_line_of_plain_ascii(machine, capsys):
 def test_watching_hands_on_the_news_and_rests_longer_while_nobody_answers(machine, monkeypatch):
     rests = []
     monkeypatch.setattr(desktop.time, "sleep", rests.append)
+    monkeypatch.setattr(desktop, "windows_shows_none", lambda: True)
     desktop.open_app()
     machine.news = [{"title": "one"}, None, {"title": "two"}]
     news = desktop._news()
     assert [next(news), next(news)] == [{"title": "one"}, {"title": "two"}]
-    assert machine.posted[-1] == {"instance": windows_service.read_definition("app")["env"]["BSWAT_APP_INSTANCE"], "lang": "zh"}
+    assert machine.posted[-1] == {"instance": windows_service.read_definition("app")["env"]["BSWAT_APP_INSTANCE"], "lang": "zh", "update": None, "blocked": True}
     machine.stop("app")
     rests.clear()
 
@@ -253,6 +279,18 @@ def test_watching_hands_on_the_news_and_rests_longer_while_nobody_answers(machin
     monkeypatch.setattr(desktop.time, "sleep", back)
     assert next(news) == {"title": "three"}
     assert rests[:8] == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0]
+
+
+def test_watching_tells_of_a_new_version_once_and_of_every_click(machine, monkeypatch):
+    monkeypatch.setattr(desktop.time, "sleep", lambda rest: None)
+    desktop.open_app()
+    news = desktop._news()
+    machine.update = {"update": "0.6.0b4", "start_update": False}
+    assert next(news) == {"update": "0.6.0b4", "start_update": False}
+    machine.news = [None, {"title": "one"}]  # the version is known now: only this is new
+    assert next(news) == {"title": "one"} and machine.posted[-1]["update"] == "0.6.0b4"
+    machine.update["start_update"] = True
+    assert [next(news), next(news)] == [{"update": "0.6.0b4", "start_update": True}] * 2
 
 
 def test_watching_ends_when_the_window_program_does(machine, monkeypatch):

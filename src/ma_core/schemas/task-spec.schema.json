@@ -128,6 +128,18 @@
       "pattern": "^[a-z0-9][a-z0-9_-]{1,47}$",
       "description": "F69：从同一项目中一个已接受的探索任务的分支头开工（而非 integration 分支）；接受后照常合入 integration。"
     },
+    "from_branch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "description": "F100：从项目来源的另一个分支开工（先用 list_branches 取来）；多来源项目写成 <文件夹>:<分支>。Broker 在提交时解析成 commit，领取时从发给 Worker 的规格里去掉。"
+    },
+    "merge_branch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "description": "F100：从 integration 分支开工，并把来源的这个分支合并进来，冲突由执行者解决。写法与解析同 from_branch，两者不能同时设置。"
+    },
     "sandbox_mode": {
       "type": "string",
       "enum": ["workspace-write", "read-only"]

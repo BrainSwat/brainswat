@@ -1,4 +1,5 @@
 // Several places in one project: the names of their folders, and what is said about each of them. No React here.
+import type { ApiError } from "./api";
 import { T } from "./i18n";
 import type { CheckedPlace, DeliveredPlace, ImportJob, JointDelivery, PlaceDelivery, PlannedPlace, Source, SyncedPlace } from "./types";
 
@@ -7,6 +8,34 @@ export const isAddress = (place: string) => /^(https?:\/\/|git@|ssh:\/\/)/.test(
 export const list = (names: string[]) => names.join(T("、", ", "));
 
 /* ---------------- opening ---------------- */
+
+export const projectIdFrom = (name: string, taken: string[]): string => {
+  const base = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").slice(0, 28).replace(/^-+|-+$/g, "") || "project"; // the Broker takes 2 to 32
+  let id = base.length < 2 ? `${base}-1` : base;
+  for (let n = 2; taken.includes(id); n += 1) id = `${base}-${n}`;
+  return id;
+};
+
+/** Why a computer refused to hand over a folder, for the refusals an operator can act on; others come as the Worker put them. */
+export const REFUSED: Record<string, [string, string]> = {
+  not_absolute: ["请填写那台电脑上的完整路径。", "Enter the full path on that computer."],
+  no_commits: ["这个 Git 仓库还没有提交，先提交一次。", "This Git repository has no commits yet. Commit once first."],
+  // what a Git address was refused for
+  invalid_address: ["请填写 https:// 开头的 Git 地址，或这台电脑上文件夹的完整路径。不支持 SSH 地址。", "Enter a Git address that starts with https://, or a folder's full path on this computer. SSH addresses are not supported."],
+  unreachable: ["连不上这个地址。检查地址和网络，再试一次。", "This address cannot be reached. Check it and the network, then try again."],
+  not_found: ["没有找到。检查地址或路径。", "Nothing was found there. Check the address or path."],
+  timeout: ["太久没有回应，已停止。再试一次。", "It took too long to answer and was stopped. Try again."],
+  empty_repository: ["这个仓库还没有任何提交。", "This repository has no commits yet."],
+  changed: ["文件夹刚刚变了，请再看一次。", "The folder changed just now. Look at it again."],
+  too_wide: ["这是那台电脑的主目录或者整个磁盘，不能当成一个项目。填里面放代码的那个文件夹。", "This is a home folder or a whole drive on that computer, not one project. Enter the folder inside it that holds the code."],
+  over_limit: ["文件太多或太大。把依赖和构建产物加进 .gitignore 再试。", "Too many or too large files. Add dependencies and build output to .gitignore and try again."],
+};
+/** What went wrong with a folder on another computer, in our own words where there are some. */
+export const plain = (err: unknown): string => {
+  const detail = (err as ApiError).detail as { code?: string; refusal?: { code?: string } } | undefined;
+  const code = detail?.refusal?.code ?? detail?.code ?? "";
+  return REFUSED[code] ? T(...REFUSED[code]) : (err as Error).message;
+};
 
 const MAX_NAME = 24;
 const RESERVED = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³])$/i;
@@ -34,37 +63,71 @@ export function freeName(proposed: string, others: string[]): string {
   return name;
 }
 
-/** One place on the form: what was typed, the name of its folder, and what the server found there. */
-export interface Row { key: number; place: string; folder: string; named: boolean; found: CheckedPlace | null }
-const where = (found: CheckedPlace | null) => found && (found.url ?? found.path ?? found.place);
+/** One place that was chosen. `folder`: the name the user gave it; `bring`: what is not committed there comes along; `recorded`:
+    the commit the repository around it names; `node`: it is on that computer. */
+export interface Row { key: number; place: string; branch?: string; folder?: string; bring: boolean; recorded?: string; node?: string }
+/** What the server found there; undefined while it looks. */
+export type Found = CheckedPlace | undefined;
+const where = (found: Found) => found && (found.url ?? found.path ?? found.place);
 
-/** Why the project cannot be opened with this row as it is; null when it can, or while the row is being looked at. */
-export function rowProblem(row: Row, rows: Row[]): string | null {
-  if (!row.found) return null;
-  if (row.found.error) return row.found.error;
-  const before = rows.slice(0, rows.indexOf(row));
-  if (before.some((other) => where(other.found) === where(row.found))) return T("这个地方已经在上面了", "This place is listed above already");
-  return nameProblem(row.folder, before.map((other) => other.folder));
-}
-export const canOpen = (rows: Row[]) => rows.length > 1 && rows.every((row) => row.found && !rowProblem(row, rows));
-
-/** The rows with what the server said about some of them. A name the user chose stays. */
-export function withFound(rows: Row[], found: Map<number, CheckedPlace>): Row[] {
-  const next = [...rows];
-  next.forEach((row, i) => {
-    const now = found.get(row.key);
-    if (now) next[i] = { ...row, found: now, folder: row.named || !now.folder ? row.folder : freeName(now.folder, next.filter((other) => other.key !== row.key).map((other) => other.folder)) };
+/** What each place is called in the project: as the user says, or as proposed; every place needs a name of its own.
+    `beside`, here and below: the folders of the project they are added to, null when it is opened with them. */
+export function foldersOf(rows: Row[], found: Found[], beside: string[] | null = null): string[] {
+  const used = [...(beside ?? []), ...rows.flatMap((row) => row.folder ?? [])];
+  return rows.map((row, i) => {
+    if (row.folder !== undefined || !found[i]) return row.folder ?? "";
+    const name = freeName(found[i].folder, used);
+    used.push(name);
+    return name;
   });
-  return next;
+}
+
+/** Why the project cannot be opened with this place as it is; null when it can, or while it is being looked at. */
+export function rowProblem(at: number, rows: Row[], found: Found[], folders: string[], beside: string[] | null = null): string | null {
+  const now = found[at];
+  if (!now) return null;
+  if (now.error) return now.error;
+  if (rows.length === 1 && !beside) return null; // its files lie at the top of the project
+  if (rows[at]!.node) return T("别的电脑上的文件夹只能单独打开，把其他几处去掉。", "A folder on another computer can only be opened on its own. Remove the other places.");
+  if (found.slice(0, at).some((other) => where(other) === where(now))) return T("这个地方已经在上面了", "This place is listed above already");
+  return nameProblem(folders[at]!, [...(beside ?? []), ...folders.slice(0, at)]);
+}
+export const canOpen = (rows: Row[], found: Found[], folders: string[], beside: string[] | null = null): boolean => rows.length > 0 && rows.every((_, i) => found[i] && !rowProblem(i, rows, found, folders, beside));
+
+/** A place as the server is asked to open it. */
+export const sourceOf = (row: Pick<Row, "place" | "bring">, found: CheckedPlace, folder: string) => ({
+  place: row.place, folder, ...(found.branch ? { branch: found.branch } : {}), ...(row.bring && found.uncommitted?.available ? { uncommitted: true } : {}),
+});
+
+/** The repositories inside that are not on the list yet. In a repository they are only named, so they lie beside it; a folder is
+    read with everything in it, so they take its place, each with its history. */
+export const innerLeft = (found: CheckedPlace, all: Found[]) => (found.repositories ?? []).filter((one) => !all.some((other) => other?.path === one.path));
+
+/** `owner/name` for a repository on GitHub. */
+export const repoName = (url: string): string | null => url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i)?.[1] ?? null;
+
+/** Its branch, where that has a name the server takes. */
+export const branchFor = (name: string | null): string => (name && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(name) && !/\.\.|\.lock$|\/$/.test(name) ? name : "main");
+/** What a folder on another computer is, in the same words as one here. */
+export interface Preview { commit: string; head_branch: string | null; file_count: number; total_bytes: number; source: string; uncommitted?: number; nested_repos?: string[]; nested_repo_count?: number; key_files?: string[] }
+export function previewed(path: string, node: string, seen: Preview): CheckedPlace & { seen: Preview } {
+  const inner = seen.nested_repos ?? [], keys = seen.key_files ?? [];
+  return {
+    seen, place: path, path, kind: seen.source === "git" ? "git_dir" : "folder", folder: path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "project", branch: seen.head_branch, error: null,
+    warnings: [
+      ...(seen.uncommitted ? [T(`${seen.uncommitted} 处没提交的改动带不过来，先在 ${node} 上提交。`, `Changes that are not committed (${seen.uncommitted}) cannot come along. Commit them on ${node} first.`)] : []),
+      ...(inner.length ? [T(`里面的 ${list(inner)} 是另外的仓库，不会跟着进来。`, `Repositories of their own inside will not come along: ${list(inner)}.`)] : []),
+      ...(keys.length ? [T(`密钥文件留在原处：${list(keys)}。`, `Key files stay where they are: ${list(keys)}.`)] : []),
+    ],
+  };
 }
 
 /** How far the opening is with one place. */
-export function openingLine(job: ImportJob, folder: string): { tone: string; text: string } | null {
-  const at = job.sources.find((source) => nameKey(source.folder) === nameKey(folder));
-  if (at?.state === "FAILED") return { tone: "bad", text: at.message || T("没有拿到代码", "Its code could not be read") };
+export function openingLine(job: ImportJob, folder: string): { is: "wait" | "run" | "ok" | "bad"; text: string } | null {
+  const at = job.sources.length === 1 ? job.sources[0] : job.sources.find((source) => nameKey(source.folder) === nameKey(folder));
+  if (at?.state === "FAILED") return { is: "bad", text: at.message || T("代码没取到", "Its code did not arrive") };
   if (!at || job.status === "FAILED") return null;
-  return at.state === "READY" ? { tone: "ok", text: T("好了", "Ready") } : at.state === "FETCHING" ? { tone: "run", text: at.message || T("正在拿代码…", "Fetching the code…") }
-    : { tone: "idle", text: T("排队中", "Waiting") };
+  return at.state === "READY" ? { is: "ok", text: T("好了", "Ready") } : at.state === "FETCHING" ? { is: "run", text: T("正在取代码", "Getting its code") } : { is: "wait", text: T("排队中", "Queued") };
 }
 
 /* ---------------- what a place is, and what delivery does there ---------------- */

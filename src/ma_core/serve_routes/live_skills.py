@@ -7,6 +7,8 @@
 - `POST /api/live/projects/{id}/skills`: add what was looked at, by its hash.
 - `PUT  .../skills/{skill_id}/agents/{agent_id}`: a tick. `DELETE .../skills/{skill_id}`.
 - `POST .../skills/{skill_id}/check`: read its source again and say what is different; `.../replace` takes that version.
+- `POST .../skills/found/{id}/uninstall`: take one off this computer that the user installed for the CLIs (F93). The page
+  names it by the id the list gave it, never by a path. `POST /api/live/skills/removed/{id}/restore` puts it back.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from ma_broker.scheduling.source_places import PlaceError, fetch_commits, inspec
 from ma_core.config import BrokerConfig
 from ma_core.messages import tr
 from ma_core.serve_routes._support import _require_registered_project
+from ma_core.skill_bin import lead_there, put_back, removable, removed, take_away
 from ma_core.skills import (
     HANDED_TO, HOME_FOLDERS, PROJECT_FOLDERS, SKILLS_CAPABILITY, Files, Found, SkillRefused, describe, finds, place_name,
     read_commit, read_folder,
@@ -194,8 +197,23 @@ def register_live_skill_routes(
                 listed.append({
                     "kind": kind, "place": path, "name": name, "agents": readers,
                     **(item or {"description": files.words() if isinstance(files, SkillRefused) else "", "scripts": False, "broken": True}),
+                    **({"removal": removable(path)} if kind == "home" else {}),
                 })
+        at_home = [item["place"] for item in listed if item["kind"] == "home"]
+        for item in listed:
+            if path := item.get("removal", {}).get("path"):
+                inside = [place for place in at_home if f"{place}/".startswith(f"{path}/")]
+                item["removal"]["with"] = [place for place in [*inside, *lead_there(path, at_home)] if place != item["place"]]
         return listed
+
+    def uninstall(project_id: str, removal_id: str) -> dict[str, Any]:
+        listed = found_ones(project_id, [])
+        item = next((item for item in listed if item.get("removal", {}).get("id") == removal_id), None)
+        if item is None:
+            raise SkillRefused("skills.gone")
+        path = item["removal"]["path"]
+        names = [each["name"] for each in listed if each["kind"] == "home" and f"{each['place']}/".startswith(f"{path}/")]
+        return take_away(cfg.data_dir, path, names)
 
     def read_source(source: dict[str, Any], project_id: str) -> tuple[dict[str, Any], Found]:
         """The skills at a source now, and what is written down about it: a Git source gets its branch and commit."""
@@ -307,6 +325,7 @@ def register_live_skill_routes(
         return {
             "agents": agents, "added": await asyncio.to_thread(with_scripts),
             "found": await asyncio.to_thread(found_ones, project_id, agents),
+            "removed": await asyncio.to_thread(removed, cfg.data_dir),
         }
 
     @app.post("/api/live/projects/{project_id}/skills/look")
@@ -357,3 +376,14 @@ def register_live_skill_routes(
         with _http_errors():
             files, source = looked_at(body.hash)
             return sched.replace_skill(project_id, skill_id, files, source)
+
+    @app.post("/api/live/projects/{project_id}/skills/found/{removal_id}/uninstall")
+    async def live_uninstall_skill(project_id: str, removal_id: str) -> dict[str, Any]:
+        _require_registered_project(app, project_id)
+        with _http_errors():
+            return await asyncio.to_thread(uninstall, project_id, removal_id)
+
+    @app.post("/api/live/skills/removed/{entry_id}/restore")
+    async def live_restore_skill(entry_id: str) -> dict[str, Any]:
+        with _http_errors():
+            return await asyncio.to_thread(put_back, cfg.data_dir, entry_id)

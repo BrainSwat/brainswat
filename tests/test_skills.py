@@ -4,8 +4,10 @@ permissions nor reach a commit; what is added is exactly what was shown."""
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -19,6 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from helpers import NO_GAPS, sample_project_cfg, sample_task
+from ma_core import skill_bin
 from ma_core.config import BrokerConfig, WorkerConfig, utc_now_iso
 from ma_core.security import resolve_secret_ref, sign_hmac_headers
 from ma_core.serve import create_unified_app
@@ -359,6 +362,111 @@ def test_the_page_says_who_finds_what_is_installed_already(studio, home, tmp_pat
     assert look(client, "home", ".agents/skills/mine")["skills"][0]["name"] == "money"
     for place in (".ssh", ".agents/skills/../../x"):
         assert client.post(f"/api/live/projects/{P}/skills/look", json={"kind": "home", "place": place}).status_code == 400
+
+
+def installed(client) -> dict[str, dict]:
+    return {item["place"]: item["removal"] for item in client.get(f"/api/live/projects/{P}/skills").json()["found"] if item["kind"] == "home"}
+
+
+def uninstall(client, removal: dict) -> dict:
+    answer = client.post(f"/api/live/projects/{P}/skills/found/{removal['id']}/uninstall")
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+def test_a_skill_on_this_computer_is_uninstalled_and_put_back_where_it_was(studio, home):
+    _app, client = studio
+    folder = skill(home / ".agents/skills/mine", run__py="print(1)\n")
+    (folder / "run.py").chmod(0o555)
+    removal = installed(client)[".agents/skills/mine"]
+    gone = uninstall(client, removal)
+    assert not folder.exists() and folder.parent.is_dir() and installed(client) == {}
+    assert client.post(f"/api/live/projects/{P}/skills/found/{removal['id']}/uninstall").status_code == 404
+    (entry,) = client.get(f"/api/live/projects/{P}/skills").json()["removed"]
+    assert (entry["id"], entry["path"], entry["names"]) == (gone["id"], ".agents/skills/mine", ["money"])
+
+    skill(folder, "---\nname: other\ndescription: d\n---\n")  # somebody put another one there meanwhile
+    back = f"/api/live/skills/removed/{gone['id']}/restore"
+    assert client.post(back).status_code == 400 and "other" in (folder / "SKILL.md").read_text(encoding="utf-8")
+    shutil.rmtree(folder)
+    assert client.post(back).status_code == 200
+    assert (folder / "SKILL.md").read_text(encoding="utf-8") == GREEDY and os.stat(folder / "run.py").st_mode & 0o222 == 0
+    assert client.get(f"/api/live/projects/{P}/skills").json()["removed"] == [] and client.post(back).status_code == 404
+    assert list((home.parent / "data").glob("removed_skills/*")) == []
+    (folder / "run.py").chmod(0o755)
+
+
+def linked(link: Path, target: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("this account may not make links")
+
+
+def test_of_a_linked_skill_only_the_link_goes(studio, home, tmp_path):
+    _app, client = studio
+    work = skill(tmp_path / "work/pack/one").parent
+    skill(work / "two", "---\nname: two\ndescription: d\n---\n")
+    linked(home / ".agents/skills/pack", work)
+    linked(home / ".claude/skills/one", home / ".agents/skills/pack/one")
+    before = installed(client)
+    removal = before[".agents/skills/pack/one"]
+    assert (removal["path"], removal["link"]) == (".agents/skills/pack", str(work)), "never a folder behind the link"
+    assert removal["with"] == [".agents/skills/pack/two"]
+    gone = uninstall(client, removal)
+    assert not os.path.lexists(home / ".agents/skills/pack") and (work / "one/SKILL.md").is_file()
+    assert client.post(f"/api/live/skills/removed/{gone['id']}/restore").status_code == 200
+    assert installed(client) == before
+
+
+def test_what_links_lead_to_goes_with_it_and_is_named_before(studio, home):
+    _app, client = studio
+    folder = skill(home / ".agents/skills/mine")
+    linked(home / ".claude/skills/mine", folder)
+    listed = installed(client)
+    assert listed[".agents/skills/mine"]["with"] == [".claude/skills/mine"] and listed[".claude/skills/mine"]["with"] == []
+
+
+def test_only_the_users_own_skills_can_be_uninstalled(studio, home, tmp_path):
+    _app, client = studio
+    skill(home / ".claude/skills/synced/account/docx")
+    skill(tmp_path / "dotfiles/theirs")
+    linked(home / ".codex/skills", tmp_path / "dotfiles")
+    assert installed(client) == {".claude/skills/synced/account/docx": {"why": "cli"}, ".codex/skills/theirs": {"why": "linked"}}
+    for made_up in ("x", "..%2F..", "0" * 16):
+        assert client.post(f"/api/live/projects/{P}/skills/found/{made_up}/uninstall").status_code == 404
+        assert client.post(f"/api/live/skills/removed/{made_up}/restore").status_code == 404
+    assert (tmp_path / "dotfiles/theirs/SKILL.md").is_file()
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+def test_between_two_drives_nothing_is_lost(home, tmp_path, monkeypatch, stuck):
+    """`stuck`: a program holds one of its files open, as on Windows, after the copy was made."""
+    folder = skill(home / ".agents/skills/mine", a__txt="a")
+
+    def other_drive(*_args):
+        raise OSError(errno.EXDEV, "other drive")
+
+    monkeypatch.setattr(skill_bin.os, "rename", other_drive)
+    if stuck:
+        real = shutil.rmtree
+
+        def held(path, **how):
+            if Path(path) == folder:
+                (folder / "a.txt").unlink()
+                raise PermissionError("in use")
+            real(path, **how)
+
+        monkeypatch.setattr(skill_bin.shutil, "rmtree", held)
+        with pytest.raises(SkillRefused, match="in use"):
+            skill_bin.take_away(tmp_path / "data", ".agents/skills/mine", ["money"])
+        assert sorted(p.name for p in folder.iterdir()) == ["SKILL.md", "a.txt"] and skill_bin.removed(tmp_path / "data") == []
+        return
+    gone = skill_bin.take_away(tmp_path / "data", ".agents/skills/mine", ["money"])
+    assert not folder.exists()
+    skill_bin.put_back(tmp_path / "data", gone["id"])
+    assert sorted(p.name for p in folder.iterdir()) == ["SKILL.md", "a.txt"]
 
 
 def test_our_claude_executors_do_not_see_the_users_own_skills_but_its_planner_does():

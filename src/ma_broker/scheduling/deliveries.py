@@ -45,7 +45,8 @@ from ma_git import compose
 from ma_git.github_pr import (
     DEFAULT_API_BASE, branch_contains, build_delivery_body, merge_commit_of, open_pull_request, repository_facts,
 )
-from ma_git.upstream import FETCH_TIMEOUT_SEC, RESULT_BRANCH_PREFIX, UpstreamError, probe_upstream, push_commit
+from ma_git.uncommitted import taken_commits, undelivered_files
+from ma_git.upstream import UpstreamError, probe_upstream, push_commit
 from ma_worker import dir_import
 
 from ma_broker.scheduling.common import StateConflictError
@@ -54,13 +55,13 @@ from ma_broker.scheduling.merge_checks import (
     DEFAULT_COMMAND_TIMEOUT_SEC, DEFAULT_PREPARE_TIMEOUT_SEC, MERGE_CHECK_GRACE_SEC, stage_branch_for,
 )
 from ma_broker.scheduling.projects import _git_at, is_repository_at
-from ma_broker.scheduling.source_items import OPEN_DELIVERY_STATUSES
+from ma_broker.scheduling.source_items import OPEN_DELIVERY_STATUSES, carried_refs
 
 
 logger = logging.getLogger(__name__)
 
 SYNC_REF = "refs/bswat/sources/sync"
-PREPARE_DEADLINE_SEC = FETCH_TIMEOUT_SEC + 900
+PREPARE_DEADLINE_SEC = 4500
 PUBLISH_DEADLINE_SEC = 1800  # for one place; each one starts it again
 NAMES_SHOWN = 5
 DETAIL_CHARS = 200
@@ -221,7 +222,7 @@ class DeliveriesMixin:
         named: list[str] = []  # the kinds of the places that pull requests will name and link
         for item in items:
             entry = {"source_id": item["source_id"], "folder": item["folder"], **views[item["source_id"]], "files": None,
-                     "commits": None}
+                     "commits": None, "yours": None}
             details["items"].append(entry)
             if refused is None:
                 try:
@@ -230,7 +231,7 @@ class DeliveriesMixin:
                     logger.warning("Delivery plan of %s: %s", project_id, exc.reason)
                     refused = ("unreadable", msg("delivery.unreadable"))
                     continue
-                entry.update(files=work["files"], commits=work["commits"])
+                entry.update(files=work["files"], commits=work["commits"], yours=work["yours"])
                 if work["unchanged"]:
                     entry.update(kind="unchanged", available=True, reason_code="unchanged", reason=tr("delivery.unchanged"))
                     continue
@@ -315,8 +316,10 @@ class DeliveriesMixin:
         return kept[1]
 
     def _make_source_work(self, project: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
-        """The source's commit for the project's present code and what it brings: `{commit, files, commits, unchanged,
-        rewritten}`; `rewritten`: it stands on history that the source itself has replaced since."""
+        """The source's commit for the project's present code and what it brings: `{commit, files, commits, yours, agents,
+        unchanged, rewritten}`; `rewritten`: it stands on history that the source itself has replaced since. `yours`: how
+        many of the files the user had changed and not committed at the opening; those alone are nothing to deliver.
+        `agents`: how many are not just as the user had them."""
         project_id, taken, delivered = project["project_id"], item["taken_commit"], item["delivered_commit"]
         source = compose.Source(item["source_id"], item["folder"])
         commit = compose.project(self._delivery_repo(project_id), project["integration_commit"], source)
@@ -326,10 +329,14 @@ class DeliveriesMixin:
         files = len([name for name in names.split("\0") if name])
         # Equal files end it only when no earlier delivery waits at the source: taking that work back changes it too.
         unchanged = commit in (taken, delivered) or (taken_in and not files)
+        own = taken_commits(self._delivery_repo(project_id), base, commit)
+        unchanged = unchanged or (len(own) == self._count_commits(project_id, f"{base}..{commit}"))
+        yours = {name for one in own for name in self._changed_files(project_id, f"{one}^", one)[0]}
+        agents = undelivered_files(self._delivery_repo(project_id), base, commit) or ()
         new = self._bare_git(project_id, "rev-list", "--count", commit, f"^{taken}", *([f"^{delivered}"] if delivered else []))
         ours = {row["commit"] for row in self.storage.query_all(
             'SELECT "commit" FROM project_delivery_items WHERE project_id = ? AND source_id = ?', (project_id, item["source_id"]),
-        )}
+        )} | set(self._bare_git(project_id, "for-each-ref", "--format=%(objectname)", carried_refs(item["source_id"])).stdout.split())
         tips = self._bare_git(
             project_id, "for-each-ref", "--format=%(objectname)", f"refs/bswat/compose/{item['source_id']}/source",
         ).stdout.split()
@@ -338,7 +345,7 @@ class DeliveriesMixin:
             for tip in tips
         )
         return {"commit": commit, "unchanged": unchanged, "rewritten": rewritten, "files": 0 if unchanged else files,
-                "commits": 0 if unchanged else int(new.stdout.strip() or 0)}
+                "yours": 0 if unchanged else len(yours), "agents": 0 if unchanged else len(agents), "commits": 0 if unchanged else int(new.stdout.strip() or 0)}
 
     def _was_taken_in(self, project_id: str, item: dict[str, Any], delivered: str) -> bool:
         """Whether the source has a commit we delivered: its history does, or the last sync proved it for a squash
@@ -713,7 +720,7 @@ class DeliveriesMixin:
             try:
                 targets[source_id] = target = self._delivery_target(item)
                 if target["kind"] != "write_back":
-                    entry["head_branch"] = RESULT_BRANCH_PREFIX + project_id
+                    entry["head_branch"] = self.result_branch(item)
                 self._preflight_source(project, item, target, entry)
             except _PlaceFailed as exc:
                 errors[source_id] = exc.reason

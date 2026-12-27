@@ -1,6 +1,7 @@
 // What the part "Tailscale" shows, worked out from the server's document. No React and no requests here.
 import type { Question } from "./controls";
 import { T, clock } from "./i18n";
+import { size } from "./sizes";
 import type { MachineNode, Tailnet, TailnetAsking, TailnetHost, TailnetPeer, TailnetRequest } from "./types";
 
 /** `todo`: what the operator can do about it, in a line of its own. */
@@ -27,6 +28,7 @@ export const underWay = (doc: Tailnet, asked = false): boolean => doc.install.ru
 const DETAIL: Record<string, [string, string]> = {
   not_read: ["正在读取 Tailscale 的状态", "Reading the state of Tailscale"], signing_in: ["正在登录", "Signing in"],
   open_tailscale: ["在这台电脑上打开 Tailscale，在它里面登录。", "Open Tailscale on this computer and sign in there."],
+  not_said: ["这台电脑上的 Tailscale 太旧，看不出它用的是哪种网络，所以不能启用。先更新它。", "Tailscale on this computer is too old to say which networking it uses, so this cannot be switched on. Update it first."],
   own_settings: ["先运行这条命令。它会给出一条完整的命令，保留你原来的设置，再运行那一条。", "Run this command first. It prints a full command that keeps your own settings; run that one next."],
   permission: ["在这台电脑上，只有管理员能登录 Tailscale。", "Only an administrator can sign in to Tailscale on this computer."],
   login_failed: ["没有登录成功，再试一次。", "The sign-in failed. Try again."], login_timeout: ["等太久了，登录已经停下。再试一次。", "The sign-in took too long and was stopped. Try again."],
@@ -41,6 +43,12 @@ export function detailText(detail: string): string {
   return /^[a-z_]+$/.test(detail) ? T("Tailscale 现在用不了，重新启动它再看。", "Tailscale cannot be used now. Start it again, then look here.") : detail;
 }
 
+const noUserspace = () => T("去掉 tailscaled 的 --tun=userspace-networking，再重新启动它。", "Remove --tun=userspace-networking from tailscaled and start it again.");
+/** With such a Tailscale the other devices come in as if they were this computer, which nobody asks to sign in (B205). */
+export const exposedText = () => ({ tone: "wait" as const, text: T("你 Tailscale 网络里的其他设备，不用登录就能操作这里的 BrainSwat。", "Other devices in your Tailscale network can use this BrainSwat without signing in."),
+  todo: noUserspace() + T("去不掉时（例如在容器里），给 BrainSwat 的启动命令加上 --network-mode lan --host 127.0.0.1 再启动，它就要求登录。",
+    " Where that is not possible, as in some containers, add --network-mode lan --host 127.0.0.1 to the command that starts BrainSwat and start it again; it then asks for a sign-in.") });
+
 export function haltText({ tailscale: { state, detail, command } }: Tailnet): Say {
   const run = command ?? undefined;
   switch (state) {
@@ -50,20 +58,19 @@ export function haltText({ tailscale: { state, detail, command } }: Tailnet): Sa
     case "offline": return { tone: "wait", text: T("Tailscale 没有连上网。", "Tailscale has no connection."), command: run, todo: T("看看这台电脑的网络。连上后会自动继续。", "Check this computer's network. It goes on by itself once connected.") };
     case "needs_approval": return { tone: "wait", text: T("这台电脑还没有被批准进入你的 Tailscale 网络。", "This computer is not approved in your Tailscale network yet."),
       todo: T("在 Tailscale 的管理页批准它，这里会自动继续。", "Approve it on Tailscale's admin page; it goes on here by itself."), link: { url: "https://login.tailscale.com/admin/machines", label: T("打开管理页", "Open the admin page") } };
-    case "userspace": return { tone: "wait", text: T("这台电脑上的 Tailscale 用的是 userspace 网络，在这种方式下分不清连接来自哪台电脑，所以不能启用。", "Tailscale on this computer uses userspace networking. That hides which computer a connection comes from, so this cannot be switched on."),
-      todo: T("去掉 tailscaled 的 --tun=userspace-networking，再重新启动它。", "Remove --tun=userspace-networking from tailscaled and start it again.") };
+    case "userspace": return detail ? { tone: "wait", text: detailText(detail) } : { tone: "wait", text: T("这台电脑上的 Tailscale 用的是 userspace 网络，在这种方式下分不清连接来自哪台电脑，所以不能启用。", "Tailscale on this computer uses userspace networking. That hides which computer a connection comes from, so this cannot be switched on."),
+      todo: noUserspace() };
     default: return { tone: "wait", text: T("读不到 Tailscale 的状态。", "The state of Tailscale cannot be read."), todo: detailText(detail) || T("重新启动 Tailscale，再看一次。", "Start Tailscale again, then look here."), command: run };
   }
 }
 
-export const megabytes = (bytes: number): string => `${Math.round(bytes / 1048576)} MB`;
 const JOB: Record<string, [string, string]> = {
   download: ["正在下载 Tailscale", "Downloading Tailscale"], check: ["正在核对下载的文件", "Checking the download"],
   install: ["正在安装", "Installing"], firewall: ["等你在 Windows 的窗口里同意", "Waiting for your consent in the window of Windows"],
 };
 /** The step under way. The question of Windows names its command processor, not Tailscale, and may only blink in the taskbar. */
 export function jobText({ step, percent, download_bytes }: Tailnet["install"]): Say {
-  const how = step !== "download" ? "" : [percent != null && `${percent}%`, download_bytes > 0 && T(`共 ${megabytes(download_bytes)}`, `of ${megabytes(download_bytes)}`)].filter(Boolean).join(T("，", " "));
+  const how = step !== "download" ? "" : [percent != null && `${percent}%`, download_bytes > 0 && T(`共 ${size(download_bytes)}`, `of ${size(download_bytes)}`)].filter(Boolean).join(T("，", " "));
   return { tone: "run", text: T(...(JOB[step ?? ""] ?? JOB.check!)) + (how && ` ${how}`),
     todo: step === "install" || step === "firewall" ? T("Windows 会问是否允许「Windows 命令处理程序」，点「是」。没看到就看任务栏。", "Windows asks whether to allow “Windows Command Processor”: choose Yes. If you do not see it, look at the taskbar.") : undefined };
 }

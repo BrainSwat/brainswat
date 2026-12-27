@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 import { T } from "./i18n";
 import { ARRIVED, takeArrived } from "./arrived";
@@ -16,13 +16,14 @@ export function useArrived(take: ((paths: string[]) => void) | null): void {
   }, []);
 }
 
-/** The ways to find a folder on this computer: the system's own dialog where the server can show it to whoever looks at this page, and the list in the page. */
-export function ChooseFolder({ dialog, start, main, onPick, onBrowse }: { dialog: boolean; start: string; main: boolean; onPick: (path: string) => void; onBrowse: () => void }) {
+/** The ways to find a folder on this computer: the system's own dialog where the server can show it to whoever looks at this page, and the list in the page.
+    `big`: what is written on the first button, where that is a field of its own. */
+export function ChooseFolder({ dialog, start, main, big, onPick, onBrowse }: { dialog: boolean; start: string; main: boolean; big?: ReactNode; onPick: (path: string) => void; onBrowse: () => void }) {
   const [asking, setAsking] = useState<AbortController | null>(null);
   const [error, setError] = useState("");
   const left = useRef<AbortController | null>(null);
   useEffect(() => () => left.current?.abort(), []); // leaving the form closes the dialog too
-  if (!dialog) return <button type="button" className="btn pick" onClick={onBrowse}><Icon name="folder" />{T("浏览这台电脑的文件夹…", "Browse this computer's folders…")}</button>;
+  if (!dialog) return big ? <button type="button" className="drop1" onClick={onBrowse}>{big}</button> : <button type="button" className="btn pick" onClick={onBrowse}><Icon name="folder" />{T("浏览这台电脑的文件夹…", "Browse this computer's folders…")}</button>;
   const choose = async () => {
     const mine = left.current = new AbortController();
     setAsking(mine); setError("");
@@ -33,6 +34,8 @@ export function ChooseFolder({ dialog, start, main, onPick, onBrowse }: { dialog
       if (!mine.signal.aborted) setError((err as Error).message);
     } finally { setAsking(null); }
   };
+  if (big) return <><button type="button" className="drop1" disabled={asking !== null} onClick={() => void choose()}>{asking ? <b>{T("请在弹出的窗口里选…", "Choose it in the window that opened…")}</b> : big}</button>
+    <button type="button" className="link browses" onClick={asking ? () => asking.abort() : onBrowse}>{asking ? T("取消", "Cancel") : T("在页面里浏览", "Browse here")}</button>{error && <p className="err" role="alert">{error}</p>}</>;
   return <><div className="acts ways"><button type="button" className={`btn pick ${main ? "pri" : ""}`} disabled={asking !== null} onClick={() => void choose()}><Icon name="folder" />{asking ? T("请在弹出的窗口里选…", "Choose it in the window that opened…") : T("选择文件夹…", "Choose a folder…")}</button>
     {asking ? <button type="button" className="ghost" onClick={() => asking.abort()}>{T("取消", "Cancel")}</button> : <button type="button" className="ghost" onClick={onBrowse}>{T("在页面里浏览", "Browse here")}</button>}</div>
     {error && <p className="err" role="alert">{error}</p>}</>;

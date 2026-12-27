@@ -1,0 +1,6 @@
+BrainSwat for macOS brings this program along, unchanged except for parts it does not use:
+
+Python 3.12, from python-build-standalone    Python Software Foundation License    https://www.python.org/
+
+The Python packages carry their licences in python/lib/python3.12/site-packages/*.dist-info. The window program is built with
+Tauri (MIT or Apache-2.0) and the Rust crates listed in desktop/Cargo.lock of the source code.

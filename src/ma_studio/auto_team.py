@@ -56,7 +56,7 @@ def usable_tools(
         kind = tool.get("executor_type")
         if not tool.get("available") or tool.get("login_state") == "logged_out":
             continue
-        if kind in PLANNER_TYPES or (kind == "acp" and tool.get("binary") in CONSENT_ACP_BINARIES & agreed) or (
+        if kind in PLANNER_TYPES or (kind == "acp" and tool.get("binary") in agreed) or (
             kind == "mock" and include_mock
         ):
             usable.append(tool)
@@ -106,12 +106,14 @@ def plan_team(
     return TeamPlan(members=members, planner_id=planner["agent_id"] if planner else None)
 
 
-def _agent_entity(member: dict[str, Any], *, node_id: str, role: str) -> dict[str, Any]:
+def _agent_entity(member: dict[str, Any], *, node_id: str, role: str, here: bool = True) -> dict[str, Any]:
     return {
         "id": member["agent_id"], "kind": "agent", "agent_id": member["agent_id"], "name": member["name"], "role": role,
         "provider": {"type": "custom_cli" if member["executor_type"] == "mock" else member["executor_type"]},
-        "connector": {"type": "local", "endpoint": f"{node_id}://{member['agent_id']}", "host_env_id": None}, "visibility_depth": "2",
-        "summary_hint": "", "base_prompt": "",
+        "connector": {
+            "type": "local" if here else "tailscale_worker", "endpoint": f"{node_id}://{member['agent_id']}", "host_env_id": None,
+        },
+        "visibility_depth": "2", "summary_hint": "", "base_prompt": "",
     }
 
 
@@ -256,8 +258,11 @@ def copy_team(
     }
 
 
-def add_members(state: dict[str, Any], canvas_id: str, project_id: str, members: list[dict[str, Any]], *, node_id: str) -> None:
-    """Add agents the operator agreed to below the others on the team's canvas; nothing already there changes."""
+def add_members(
+    state: dict[str, Any], canvas_id: str, project_id: str, members: list[dict[str, Any]], *, node_id: str, here: bool = True,
+) -> None:
+    """Add agents the operator agreed to below the others on the team's canvas; nothing already there changes. `here`:
+    they are on the Broker's computer."""
     canvas = next(item for item in state["canvases"] if item["id"] == canvas_id)
     inventory = state["inventory"]
     project = next(item for item in inventory["projects"] if item.get("project_id") == project_id)
@@ -269,7 +274,7 @@ def add_members(state: dict[str, Any], canvas_id: str, project_id: str, members:
         if agent_id in on_canvas:
             continue
         if agent_id not in known:
-            inventory["agents"].append(_agent_entity(member, node_id=node_id, role="worker"))
+            inventory["agents"].append(_agent_entity(member, node_id=node_id, role="worker", here=here))
         column = [card for card in canvas["cards"] if card["kind"] == "agent" and card["entity_id"] not in planners]
         spot = max(column, key=lambda card: card["y"], default={"x": COLUMN_X["executor"], "y": 100 - ROW_HEIGHT})
         canvas["cards"].append({
@@ -314,12 +319,14 @@ def stop_planning(state: dict[str, Any], agent_id: str) -> None:
         ]
 
 
-def suggest_verification(read: Callable[[str], str | None], names: set[str]) -> dict[str, Any] | None:
+def suggest_verification(
+    read: Callable[[str], str | None], names: set[str], pytest_files: Callable[[], list[str]] = list,
+) -> dict[str, Any] | None:
     """A verification command the project's own files name, with the file it came from, or None.
 
-    `names` are the entries of the project's root, `read` returns a root file's text. Nothing is guessed from the
-    language alone: a command is suggested only where the project says it has tests, because a command that cannot
-    pass would fail every task.
+    `names` are the entries of the project's root, `read` returns a root file's text, `pytest_files` the test files in the
+    root and its `tests` folder that only pytest runs. Nothing is guessed from the language alone: a command is suggested
+    only where the project says it has tests, because a command that cannot pass would fail every task.
     """
     def found(name: str, cmd: str, source: str) -> dict[str, Any]:
         return {"command": {"name": name, "cmd": cmd, "required": True}, "source": source}
@@ -341,10 +348,18 @@ def suggest_verification(read: Callable[[str], str | None], names: set[str]) -> 
             tools = {}
         if "pytest" in tools:
             return found("pytest", "python -m pytest -q", "pyproject.toml")
+    for name, section in (("tox.ini", "pytest"), ("setup.cfg", "tool:pytest")):
+        if name in names and re.search(rf"(?m)^\[{section}\]", read(name) or ""):
+            return found("pytest", "python -m pytest -q", name)
     if "Cargo.toml" in names:
         return found("cargo test", "cargo test", "Cargo.toml")
     if "go.mod" in names:
         return found("go test", "go test ./...", "go.mod")
     if "Makefile" in names and re.search(r"(?m)^test\s*:(?!=)", read("Makefile") or ""):
         return found("make test", "make test", "Makefile")
+    if files := sorted(pytest_files()):
+        # Where they are, not everywhere: tests of an example or of a copied library would be collected too.
+        folders = {file.partition("/")[0] if "/" in file else "" for file in files}
+        where = "" if "" in folders else "".join(f" {folder}" for folder in sorted(folders))
+        return found("pytest", f"python -m pytest -q{where}", files[0])
     return None

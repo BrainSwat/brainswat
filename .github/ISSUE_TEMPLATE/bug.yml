@@ -7,6 +7,7 @@ body:
       value: |
         **This page is public.** Please check that nothing here shows a token, a private path or private code.
         **这个页面是公开的。** 提交前请确认没有令牌、私有路径或私有代码。
+        BrainSwat fills in most of this for you: "Settings" → "Report a problem". / 在 BrainSwat 里点「设置」→「反馈问题」，大部分会自动填好。
   - type: textarea
     id: what
     attributes:
@@ -18,25 +19,25 @@ body:
     id: version
     attributes:
       label: BrainSwat version / 版本
-      description: Filled in from Studio, or run `bswat --version`.
+      description: Shown under "Settings" → "Report a problem", or by `bswat --version`. / 在「设置」→「反馈问题」里能看到，或运行 `bswat --version`。
     validations:
       required: true
   - type: input
     id: system
     attributes:
       label: System / 系统
-      placeholder: WSL (Ubuntu), Windows 11, macOS 15…
+      placeholder: Windows 11, WSL (Ubuntu 24.04), Debian 13, macOS 15…
     validations:
       required: true
   - type: input
     id: agents
     attributes:
       label: Agents involved / 用到的 Agent
-      placeholder: Claude Code, Codex, AGY, OpenCode…
+      placeholder: Claude Code, Codex, Antigravity, OpenCode…
   - type: textarea
     id: files
     attributes:
-      label: Diagnostics and screenshots / 诊断包和截图
+      label: Diagnostics and screenshots / 诊断文件和截图
       description: |
-        Studio → "Report a problem" → "Download diagnostics", or run `bswat diagnostics`. Look through the zip, then drop it here.
-        Studio「反馈问题」→「下载诊断包」，或运行 `bswat diagnostics`。看过内容后拖到这里。
+        "Settings" → "Report a problem" → "Download diagnostics", or run `bswat diagnostics`. Look through the zip, then drop it here.
+        「设置」→「反馈问题」→「下载诊断文件」，或运行 `bswat diagnostics`。看过内容后拖到这里。

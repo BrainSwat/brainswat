@@ -38,9 +38,9 @@ from ma_broker.scheduling.common import TERMINAL_TASK_STATUSES, StateConflictErr
 from ma_broker.scheduling.explore import is_explore
 from ma_broker.scheduling.merge_checks import (
     DEFAULT_COMMAND_TIMEOUT_SEC, DEFAULT_PREPARE_TIMEOUT_SEC, MERGE_CHECK_GRACE_SEC, MERGE_CHECK_MAX_REBUILDS,
-    stage_branch_for,
+    stage_branch_for, failed_checks,
 )
-from ma_broker.scheduling.run_checks import FAILED_DETAIL_CHARS, closing_check_commands
+from ma_broker.scheduling.run_checks import closing_check_commands
 
 OPEN = ("VERIFYING", "READY")
 HELPER_PREFIX = "undo-"  # of the ID of a task that takes a change out by hand
@@ -50,7 +50,7 @@ LOOK_TIMEOUT_SEC = 15
 
 def undo_commands(config: dict[str, Any]) -> list[dict[str, Any]]:
     """What the code without the change must pass: what a merge is checked with, and what is checked before delivery."""
-    wanted = [*post_merge_commands(config), *(closing_check_commands(config) or config.get("default_verification_commands") or [])]
+    wanted = [*post_merge_commands(config), *closing_check_commands(config)]
     return list({command["cmd"]: dict(command) for command in reversed(wanted)}.values())[::-1]
 
 
@@ -87,7 +87,9 @@ class TaskUndoMixin:
     def require_nothing_undone(self, project_id: str, branch: str) -> None:
         """Refuse to merge a branch that holds a part of an undone task's own commits: git knows them from before the
         undo and would leave them out without a word. A branch that began at the merged result is fine, and so is one
-        from before it."""
+        from before it. Refuse one as well that stands on code the project gave up with its branch or places (F99)."""
+        if self.in_given_up_code(project_id, branch):
+            raise StateConflictError(tr("places.given_up"))
         for undo in self._standing_undos(project_id):
             merged = undo["target_commit"]
             shared = self._bare_git(project_id, "merge-base", branch, merged).stdout.strip()
@@ -260,6 +262,8 @@ class TaskUndoMixin:
                 return msg("undo.not_undone")
             if standing[-1]["helper_task_id"]:
                 return msg("undo.by_agent")
+            if self.in_given_up_code(project_id, standing[-1]["commit"]):
+                return msg("places.given_up")
             return msg("undo.delivering") if self._delivery_busy(project_id) else None
         spec = self.storage.loads(task["spec_json"], {}) or {}
         commit = task["merge_commit"]
@@ -561,10 +565,7 @@ class TaskUndoMixin:
                 self._stop_undo_in_tx(conn, row, "ERROR", events, reason=msg("undo.check_did_not_run"),
                                       detail=result["environment_error"])
             elif str(result.get("status", "")).upper() != "PASSED":
-                self._stop_undo_in_tx(conn, row, "FAILED", events, reason=msg("undo.check_failed"), failed_checks=[
-                    {"name": c.get("name"), "exit_code": c.get("exit_code"), "detail": str(c.get("detail") or "")[-FAILED_DETAIL_CHARS:]}
-                    for c in result.get("checks") or [] if not c.get("passed") and c.get("exit_code", 0) is not None
-                ])
+                self._stop_undo_in_tx(conn, row, "FAILED", events, reason=msg("undo.check_failed"), failed_checks=failed_checks(result.get("checks") or []))
             else:
                 conn.execute("UPDATE task_undos SET status = 'READY', verified = 1 WHERE undo_id = ?", (row["undo_id"],))
         self._after_undo(row["project_id"], row["undo_id"], events)

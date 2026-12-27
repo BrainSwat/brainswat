@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
@@ -14,7 +15,7 @@ import time
 import traceback
 import uuid
 from asyncio import sleep
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,12 +33,14 @@ from ma_core.config import (
     save_paired_credentials,
     utc_now_iso,
 )
+from ma_core.example_story import EXAMPLE_BINARY
 from ma_core.instruction_files import cli_name, task_language_note
 from ma_core.messages import english, msg
 from ma_core.permission_levels import EDIT, EDIT_NET, FULL, READ, rank
 from ma_core.schemas import validate_payload
 from ma_core.security import redact_secrets, resolve_secret_ref, sign_hmac_headers
 from ma_core.skills import Files
+from ma_git.transfer import TransferError, Watch, run_transfer
 from ma_git.worktree_manager import HygieneResult
 from ma_network.tailscale_doctor import TailscaleComplianceError, check_tailscale_health
 from ma_worker import private_node
@@ -53,10 +56,14 @@ from ma_worker.adapters.codex_adapter import CodexCliAdapter
 from ma_worker.adapters.acp_adapter import AcpAdapter
 from ma_worker.adapters.custom_cli_adapter import CustomCliAdapter
 from ma_worker.adapters.dsh_adapter import DshAdapter
+from ma_worker.adapters.example_adapter import ExampleAdapter
 from ma_worker.adapters.mock_adapter import MockAdapter
 from ma_worker.brain_provision import protect_brain_tokens
-from ma_worker.cli_install import InstallSteps, add_vendor_dirs_to_path, run_cli_install
-from ma_worker.diagnostics import INSTALL_PROGRESS_INTERVAL_SEC, DiagnosticResult, WorkerDiagnostics
+from ma_worker.cli_install import InstallSteps, add_vendor_dirs_to_path, run_cli_install, through_npm
+from ma_worker.code_transfers import CodeTransfers, CodeWait
+from ma_worker.diagnostics import (
+    CODE_PROGRESS_INTERVAL_SEC, INSTALL_PROGRESS_INTERVAL_SEC, DiagnosticResult, WorkerDiagnostics,
+)
 from ma_worker.dir_import import (
     ImportRefused,
     export_to_node_directory,
@@ -81,6 +88,7 @@ from ma_worker.harness import (
 )
 from ma_worker.progress import ExecutionProgress
 from ma_worker.project_prepare import PrepareOutcome, ProjectSetup, prepare_commands, project_env, run_prepare
+from ma_worker.push_guard import push_guard
 from ma_worker.self_upgrade import WorkerUpgrade
 from ma_worker.skills import fetch_skills, lay_out, skill_cli
 from ma_worker.slots import Slots
@@ -350,7 +358,8 @@ def build_adapters_from_config(cfg: WorkerConfig) -> dict[str, ExecutorAdapter]:
         etype = entry["executor_type"]
         conc = int(entry.get("max_concurrency", 1))
         if etype == "mock":
-            adapters[agent_id] = MockAdapter(agent_id, max_concurrency=conc, capabilities=entry.get("capabilities"))
+            kind = ExampleAdapter if entry.get("binary") == EXAMPLE_BINARY else MockAdapter
+            adapters[agent_id] = kind(agent_id, max_concurrency=conc, capabilities=entry.get("capabilities"))
             adapters[agent_id].instruction_file = entry.get("instruction_file") or None
         elif etype == "codex":
             adapters[agent_id] = CodexCliAdapter(
@@ -476,7 +485,9 @@ class WorkerDaemon(WorkerDiagnostics):
         self._transport = transport
         self.workspace = GitWorkspace(config, lambda: self._worker_token)
         self.harness = VerificationHarness(config.artifacts_dir)
-        self._maintaining_cli: str | None = None
+        self._maintaining_clis: set[str] = set()  # being installed or updated: they get no tasks meanwhile
+        self._npm_free = asyncio.Lock()  # npm's folders and the one Node.js are shared by the agents that come from npm
+        self._broker_accepts: frozenset[str] = frozenset()  # what this Broker's schema knows; an older one names nothing
         self._background_diagnostics: set[str] = set()
         self._turn_stops: dict[str, asyncio.Event] = {}  # the planner turns that run here, to end them (F86)
         self._preparing_turns: dict[str, asyncio.Task[Any]] = {}  # by planner, the last one
@@ -490,6 +501,7 @@ class WorkerDaemon(WorkerDiagnostics):
         self._broker_failures: dict[str, _BrokerFailure] = {}
         self.config.spool_dir.mkdir(parents=True, exist_ok=True)
         self._active_handles: dict[str, ExecutionHandle] = {}
+        self._code_waits: dict[str, CodeWait] = {}  # by lease: the code a task waits for
         self._progress: dict[str, ExecutionProgress] = {}
         self._verification_progress: dict[str, dict[str, Any] | None] = {}
         self._prepare_locks: dict[str, asyncio.Lock] = {}
@@ -698,11 +710,13 @@ class WorkerDaemon(WorkerDiagnostics):
                         account["balance"] = fresh["balance"]
                     elif SIGNED_OUT.search(account["error"]):
                         account.pop("balance", None)  # nobody's any more
+                    if SIGNED_OUT.search(account["error"]):
+                        account.pop("identity", None)
                 self._accounts[adapter] = account
                 if SIGNED_OUT.search(account.get("error") or ""):
                     self._next_account_probe[adapter] = time.monotonic() + SIGNED_OUT_REFRESH_SEC
                 state = (account.get("balance") or {}).get("state")
-                if (previous or {}).get("error") != account.get("error") \
+                if any((previous or {}).get(key) != account.get(key) for key in ("error", "identity")) \
                         or ((previous or {}).get("balance") or {}).get("state") != state:
                     self._reregister_due = True
                 if adapter not in self._account_probe_pending:
@@ -711,6 +725,13 @@ class WorkerDaemon(WorkerDiagnostics):
         finally:
             self._account_probes.pop(adapter, None)
             self._account_probe_pending.discard(adapter)
+
+    def _told_account(self, account: ExecutorAccount) -> ExecutorAccount:
+        """The account as this Broker is told it. Whose it is stays here when an older Broker would refuse the whole
+        registration over it, or when the Broker is another computer's."""
+        if "identity" not in account or (self.home and "account.identity" in self._broker_accepts):
+            return account
+        return {key: value for key, value in account.items() if key != "identity"}  # type: ignore[return-value]
 
     def _queue_model_probe(self, adapter: ExecutorAdapter, *, force: bool = False) -> asyncio.Task[None] | None:
         """Start the adapter's model probe in the background (joined when one already runs)."""
@@ -755,7 +776,7 @@ class WorkerDaemon(WorkerDiagnostics):
             profiles.append(profile)
             executor = profile.to_registration_dict()
             if adapter in self._accounts:
-                executor["account"] = self._accounts[adapter]
+                executor["account"] = self._told_account(self._accounts[adapter])
             executors.append(executor)
         reg = {
             "schema_version": "1.0",
@@ -778,6 +799,7 @@ class WorkerDaemon(WorkerDiagnostics):
             if programs_digest != self._programs_digest_sent:
                 reg["verification_programs"] = programs
         validate_payload("worker-profile.schema.json", reg)
+        known, self._broker_accepts = self._broker_accepts, frozenset()  # one that refuses this gets the plain form next
         async with self._broker_client() as client:
             resp = await self._post_signed(client, "/api/v1/worker/register", reg)
             resp.raise_for_status()
@@ -785,6 +807,9 @@ class WorkerDaemon(WorkerDiagnostics):
                 self._upgrade.mark_healthy(reg.get("worker_build"))
             self._last_register_ts = time.time()
             data = resp.json()
+            self._broker_accepts = frozenset(map(str, data.get("accepts") or ()))
+            if self._broker_accepts - known and any("identity" in account for account in self._accounts.values()):
+                self._reregister_due = True
             if "verification_programs" in reg:
                 self._programs_digest_sent = programs_digest
             if programs_digest is None or data.get("resend_verification_programs"):
@@ -918,13 +943,18 @@ class WorkerDaemon(WorkerDiagnostics):
                 self._background_tasks.add(stop)  # ending a process tree can take seconds
                 stop.add_done_callback(self._background_tasks.discard)
 
+        for lease_id, wait in self._code_waits.items():
+            if lease_id in cancelled:
+                wait.given_up.set()
+
+        self.workspace.git_progress = data.get("git_progress") is True
         for diag_id in data.get("stopped_turns") or []:
             if (stop := self._turn_stops.get(diag_id)) is not None:
                 stop.set()
 
         pending_diags = data.get("pending_diagnostics") or []
         # Somebody waits for these, and they wait for nothing before them.
-        pending_diags.sort(key=lambda diag: diag.get("kind") not in ("exec_env", "probe_env"))
+        pending_diags.sort(key=lambda diag: diag.get("kind") not in ("exec_env", "probe_env", "read_env_command"))
         for diag in pending_diags:
             diag["asked_at"] = asked_at
             if diag.get("kind") == "upgrade_worker" and not upgrade_reported:
@@ -935,12 +965,13 @@ class WorkerDaemon(WorkerDiagnostics):
             if self._refusal(diag) is None and kind in (
                 "verify_merge", "brain_turn", "probe_node_env", "import_preview", "import_push", "export_to_node",
                 "sync_from_node", "refresh_account", "refresh_models", "install_cli", "update_cli", "exec_env", "probe_env",
+                "read_env_command", "fetch_code",
             ):
                 # Keep syncing and claiming while long-running diagnostics execute. Reading an account starts its CLI,
                 # which can take many seconds: making an agent a planner waited behind the reading its card had asked for.
                 if diag["diag_id"] not in self._background_diagnostics:
                     if kind in ("install_cli", "update_cli"):
-                        self._maintaining_cli = diag["payload"]["cli"]
+                        self._maintaining_clis.add(diag["payload"]["cli"])
                     self._background_diagnostics.add(diag["diag_id"])
                     task = asyncio.create_task(self._run_background_diagnostic(diag), name=kind)
                     self._background_tasks.add(task)
@@ -960,7 +991,8 @@ class WorkerDaemon(WorkerDiagnostics):
             "import_preview": "Import preview", "import_push": "Import push", "export_to_node": "Take-back to node",
             "install_cli": "CLI installation", "update_cli": "CLI update",
             "sync_from_node": "Sync from node", "refresh_account": "Account reading", "refresh_models": "Model refresh",
-            "exec_env": "Relayed command", "probe_env": "Env check",
+            "exec_env": "Relayed command", "probe_env": "Env check", "read_env_command": "Reading of a command's text",
+            "fetch_code": "Fetch of code",
         }[diag["kind"]]
         print(f"[ma-worker] {label} {diag['diag_id']} started...", flush=True)
         try:
@@ -969,7 +1001,7 @@ class WorkerDaemon(WorkerDiagnostics):
                 print(f"[ma-worker] {label} {diag['diag_id']} -> {res.get('status')}: {res.get('summary')}", flush=True)
         finally:
             if diag["kind"] in ("install_cli", "update_cli"):
-                self._maintaining_cli = None
+                self._maintaining_clis.discard(diag["payload"]["cli"])
             self._background_diagnostics.discard(diag["diag_id"])
 
     async def run_diagnostic(self, diag: dict[str, Any]) -> dict[str, Any] | None:
@@ -989,9 +1021,11 @@ class WorkerDaemon(WorkerDiagnostics):
             "unprovision_brain": self._diag_unprovision_brain,
             "brain_session": self._diag_brain_session,
             "brain_turn": self._diag_brain_turn,
+            "fetch_code": self._diag_fetch_code,
             "probe_env": self._diag_probe_env,
             "probe_node_env": self._diag_probe_node_env,
             "exec_env": self._diag_exec_env,
+            "read_env_command": self._diag_read_env_command,
             "provision_env_mcp": self._diag_provision_env_mcp,
             "verify_merge": self._diag_verify_merge,
             "cleanup_worktree": self._diag_cleanup_worktree,
@@ -1042,7 +1076,9 @@ class WorkerDaemon(WorkerDiagnostics):
             "summary": f"{kind} {'PASSED' if passed else 'FAILED'} ({sum(1 for c in checks if c['passed'])}/{len(checks)} checks, {duration_ms}ms)",
             **extra_result,
         }
-        uploaded = await self._upload_diagnostic_result(diag_id, result_payload)
+        uploaded = await self._upload_diagnostic_result(
+            diag_id, result_payload, patient=kind in ("brain_turn", "fetch_code", "import_push", "sync_from_node"),
+        )
         if uploaded is False and kind == "upgrade_worker":
             # B126: the Broker waits on this verdict. Keep it on disk; it is sent again on the next sync or start.
             self._upgrade.keep_result(diag, result_payload)
@@ -1071,7 +1107,13 @@ class WorkerDaemon(WorkerDiagnostics):
         steps = InstallSteps()
         reporter = asyncio.create_task(self._report_progress(diag["diag_id"], steps, INSTALL_PROGRESS_INTERVAL_SEC))
         try:
-            passed, summary, tail = await asyncio.to_thread(run_cli_install, diag["kind"], cli, steps)
+            if await asyncio.to_thread(through_npm, diag["kind"], cli):
+                if self._npm_free.locked() and "install.waiting" in self._broker_accepts:
+                    steps("waiting")
+                async with self._npm_free:
+                    passed, summary, tail = await asyncio.to_thread(run_cli_install, diag["kind"], cli, steps)
+            else:
+                passed, summary, tail = await asyncio.to_thread(run_cli_install, diag["kind"], cli, steps)
         finally:
             self.slots.open(cli)
             reporter.cancel()
@@ -1100,6 +1142,32 @@ class WorkerDaemon(WorkerDiagnostics):
         })
         return True
 
+    async def _over_the_line(
+        self, diag_id: str, project_id: str, work: Callable[..., dict[str, Any]], *args: Any, told: bool = True, **more: Any,
+    ) -> dict[str, Any]:
+        """Run something of `dir_import` that sends a project's code to the Broker or fetches it from there, on a thread.
+        `told`: the Broker hears how far it is, and the operator can stop it. Raises ImportRefused."""
+        wait, done = CodeWait(), []
+        self._turn_stops[diag_id] = wait.given_up
+
+        def run(_project_id: str, remote_path: str, watch: Watch) -> None:
+            done.append(work(
+                *args, remote_url=f"{self.config.broker_url}{remote_path}", auth_env=self.workspace.auth_env(),
+                run=functools.partial(run_transfer, watch=watch, stall_sec=self.workspace.stall_sec), **more,
+            ))
+
+        reporter = asyncio.create_task(self._report_progress(diag_id, wait, CODE_PROGRESS_INTERVAL_SEC)) \
+            if told and self.workspace.git_progress else None
+        try:
+            await CodeTransfers(run).bring(project_id, f"/git/{project_id}.git", there=None, wait=wait)
+        except TransferError as exc:  # stopped
+            raise ImportRefused(exc.code, str(exc)) from exc
+        finally:
+            self._turn_stops.pop(diag_id, None)
+            if reporter is not None:
+                reporter.cancel()
+        return done[0]
+
     async def _diag_import_push(self, diag: dict[str, Any], result: DiagnosticResult) -> bool:
         """F60: push the commit the operator confirmed to the project's import staging ref; the Broker adopts it."""
         payload = diag.get("payload") or {}
@@ -1111,10 +1179,9 @@ class WorkerDaemon(WorkerDiagnostics):
             result.checks.append({"name": "import_push", "passed": False, "detail": "Malformed import request"})
             return False
         try:
-            pushed = await asyncio.to_thread(
-                push_import, str(payload.get("path") or ""), self.config.local_root, commit=commit,
-                remote_url=f"{self.config.broker_url}/git/{project_id}.git", ref=f"refs/heads/import/{branch}",
-                auth_env=self.workspace.auth_env(),
+            pushed = await self._over_the_line(
+                diag["diag_id"], project_id, push_import, str(payload.get("path") or ""), self.config.local_root,
+                commit=commit, ref=f"refs/heads/import/{branch}",
             )
         except ImportRefused as exc:
             result.extra["refusal"] = exc.as_dict()
@@ -1144,10 +1211,9 @@ class WorkerDaemon(WorkerDiagnostics):
             result.checks.append({"name": "sync_from_node", "passed": False, "detail": "Malformed sync request"})
             return False
         try:
-            synced = await asyncio.to_thread(
-                sync_from_node_directory, str(payload.get("path") or ""), self.config.local_root,
-                base_commit=base_commit, remote_url=f"{self.config.broker_url}/git/{project_id}.git", ref=ref,
-                auth_env=self.workspace.auth_env(), merge=bool(payload.get("merge")), plain=bool(payload.get("plain")),
+            synced = await self._over_the_line(
+                diag["diag_id"], project_id, sync_from_node_directory, str(payload.get("path") or ""), self.config.local_root,
+                base_commit=base_commit, ref=ref, merge=bool(payload.get("merge")), plain=bool(payload.get("plain")),
                 parent=parent, integration_ref=f"refs/heads/{integration_branch}" if integration_branch else "",
             )
         except ImportRefused as exc:
@@ -1171,10 +1237,10 @@ class WorkerDaemon(WorkerDiagnostics):
             result.checks.append({"name": "export_to_node", "passed": False, "detail": "Malformed take-back request"})
             return False
         try:
-            exported = await asyncio.to_thread(
-                export_to_node_directory, str(payload.get("path") or ""), self.config.local_root, commit=commit,
-                base_commit=base_commit, is_git=bool(payload.get("is_git")), integration_branch=integration_branch,
-                remote_url=f"{self.config.broker_url}/git/{project_id}.git", auth_env=self.workspace.auth_env(),
+            exported = await self._over_the_line(
+                diag["diag_id"], project_id, export_to_node_directory, str(payload.get("path") or ""), self.config.local_root,
+                commit=commit, base_commit=base_commit, is_git=bool(payload.get("is_git")),
+                integration_branch=integration_branch, told=False,
             )
         except ImportRefused as exc:
             result.extra["refusal"] = exc.as_dict()
@@ -1190,7 +1256,7 @@ class WorkerDaemon(WorkerDiagnostics):
         probe = self._queue_account_probe(adapter, force=True) if adapter is not None else None
         account = await asyncio.shield(probe) if probe is not None else None
         if account is not None:
-            result.extra["account"] = account
+            result.extra["account"] = self._told_account(account)
         error = account.get("error") if account is not None else "Executor unavailable on this node"
         result.checks.append({"name": "account", "passed": not error, "detail": error or "Account checked"})
         return not error
@@ -1221,11 +1287,16 @@ class WorkerDaemon(WorkerDiagnostics):
         # A probe that ran and found nothing is an answer with a reason, not a failed request.
         return True
 
-    async def _upload_diagnostic_result(self, diag_id: str, result_payload: dict[str, Any]) -> bool | None:
+    async def _upload_diagnostic_result(
+        self, diag_id: str, result_payload: dict[str, Any], *, patient: bool = False,
+    ) -> bool | None:
         """True once the Broker has the result, None when it does not know the diagnostic or refuses the result's
-        content (HTTP 400/404: sending it again gets the same answer), False for every other failure."""
+        content (HTTP 400/404: sending it again gets the same answer), False for every other failure. `patient`: go on trying
+        for a quarter of an hour. A planner's turn that ended because the line broke would otherwise look as if it ran
+        until its lease is over."""
+        pauses = (1, 2, 5, 10, *[15] * 58) if patient else (1, 2)
         async with self._broker_client() as client:
-            for retry_delay in (1, 2, None):
+            for retry_delay in (*pauses, None):
                 try:
                     response = await self._post_signed(
                         client, f"/api/v1/worker/diagnostics/{diag_id}/result", result_payload,
@@ -1241,7 +1312,7 @@ class WorkerDaemon(WorkerDiagnostics):
                     if retry_delay is None:
                         # The Broker-failure line above names the cause; this one names the lost result (T6).
                         logger.error(
-                            "Failed to upload diagnostic result %s after 3 attempts: %s", diag_id,
+                            "Failed to upload diagnostic result %s after %s attempts: %s", diag_id, len(pauses) + 1,
                             self._broker_error_reason(exc),
                         )
                         return False
@@ -1288,7 +1359,7 @@ class WorkerDaemon(WorkerDiagnostics):
         free = {
             agent_id: adp.max_concurrency - max(adp.current_load, self._inflight.get(agent_id, 0))
             for agent_id, adp in self.adapters.items()
-            if agent_id not in self._draining and adp.executor_type != self._maintaining_cli
+            if agent_id not in self._draining and adp.executor_type not in self._maintaining_clis
         }
         by_cli: dict[str, list[str]] = {}
         for agent_id, count in free.items():
@@ -1782,15 +1853,32 @@ class WorkerDaemon(WorkerDiagnostics):
         async def preparing() -> None:
             await self._send_heartbeat(task_id, lease_id, "PREPARING_WORKTREE", f"Preparing worktree for {task_id}")
 
-        # B74: a first clone over a slow link can take minutes. The git work runs in a thread (see
-        # GitWorkspace.prepare), and this loop keeps renewing the lease while it does.
+        # B74: a first clone over a slow link takes as long as it needs (see GitWorkspace.prepare); this loop keeps
+        # renewing the lease while it does.
         stop_hb = asyncio.Event()
         hb_task = asyncio.create_task(self._heartbeat_loop(task_id, lease_id, stop_hb, stage="PREPARING_WORKTREE"))
+        wait = self._code_waits[lease_id] = CodeWait()
+        telling = asyncio.create_task(self._tell_code_on_its_way(task_id, lease_id, wait))
         try:
-            return await self.workspace.prepare(claim_item, attempt_no, preparing)
+            prepared = await self.workspace.prepare(claim_item, attempt_no, preparing, wait=wait)
         finally:
+            self._code_waits.pop(lease_id, None)
+            telling.cancel()
             stop_hb.set()
-            await hb_task
+            await asyncio.wait({telling, hb_task})
+        if wait.version and self.workspace.git_progress:
+            await self._send_heartbeat(task_id, lease_id, "PREPARING_WORKTREE", transfer={"state": "done"})
+        return prepared
+
+    async def _tell_code_on_its_way(self, task_id: str, lease_id: str, wait: CodeWait) -> None:
+        """F98: how far the download is that a task waits for."""
+        told = 0
+        while self.workspace.git_progress:
+            await asyncio.sleep(CODE_PROGRESS_INTERVAL_SEC)
+            if told != wait.version:
+                told = wait.version
+                (now,) = wait.projects.values()
+                await self._send_heartbeat(task_id, lease_id, "PREPARING_WORKTREE", transfer=now)
 
     async def _deliver_topology(
         self, claim_item: dict[str, Any], adapter: ExecutorAdapter, worktree: PreparedWorktree,
@@ -1898,9 +1986,16 @@ class WorkerDaemon(WorkerDiagnostics):
             project_python=(project.env.python() or "") if project is not None else "",
             reasoning_effort=str((claim_item.get("model_choice") or {}).get("reasoning_effort") or ""),
             permission_level=level,
+            push_guard=await asyncio.to_thread(push_guard, worktree.remote[0] or self.config.broker_url, worktree.path),
         )
         if worktree.merge_commit:
             merge_feedback = []
+            merged = claim_item.get("other_branch") or {}  # F100
+            if merged.get("commit") == worktree.merge_commit:
+                merge_feedback.append(
+                    f"The Worker has begun to merge the branch '{merged['name']}' (commit {merged['commit'][:12]}) into the "
+                    "project's present code in this worktree. That merge is part of the task."
+                )
             if worktree.conflict_paths:
                 merge_feedback.extend([
                     "Git left a merge in progress with conflicts in these files:",
@@ -2316,8 +2411,12 @@ class WorkerDaemon(WorkerDiagnostics):
                     continue
         return uploaded
 
-    async def _send_heartbeat(self, task_id: str, lease_id: str, stage: str, message: str = "") -> None:
+    async def _send_heartbeat(
+        self, task_id: str, lease_id: str, stage: str, message: str = "", *, transfer: dict[str, Any] | None = None,
+    ) -> None:
         payload: dict[str, Any] = {"lease_id": lease_id, "stage": stage, "message": message}
+        if transfer is not None:
+            payload["progress"] = {"transfer": transfer}
         tracker = self._progress.get(task_id)
         if tracker is not None and (stage == "EXECUTING_AGENT" or (
             stage == "VERIFYING" and task_id in self._verification_progress
@@ -2346,6 +2445,8 @@ class WorkerDaemon(WorkerDiagnostics):
             # The Broker no longer recognises this lease (cancelled, expired or reassigned): stop the executor
             # instead of letting it keep spending tokens on work nobody will accept.
             await self._cancel_active_execution(task_id, f"Lease no longer valid: {resp.text[:200]}")
+            if (wait := self._code_waits.get(lease_id)) is not None:
+                wait.given_up.set()
 
     async def _cancel_active_execution(self, task_id: str, reason: str) -> None:
         handle = self._active_handles.get(task_id)
@@ -2404,7 +2505,8 @@ class WorkerDaemon(WorkerDiagnostics):
         results = await asyncio.gather(*(self.process_claimed_task(item) for item in claimed))
         # A one-shot Worker can claim tasks while probing, but must upload the result before exiting.
         await asyncio.gather(*(task for task in self._background_tasks if task.get_name() in (
-            "probe_node_env", "refresh_account", "refresh_models", "install_cli", "update_cli", "exec_env", "probe_env")))
+            "probe_node_env", "refresh_account", "refresh_models", "install_cli", "update_cli", "exec_env", "probe_env",
+            "read_env_command")))
         return results
 
     async def run_forever(self) -> None:

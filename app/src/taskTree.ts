@@ -159,7 +159,7 @@ export function count(tree: Tree, rows: Row[], inbox: InboxItem[]): Count {
     merges: live.some((row) => (row.task ? !mergesNothing(row.task) : !row.explore)),
     working: new Set(live.filter((row) => ["LEASED", "RUNNING"].includes(row.task?.status ?? "")).map((row) => row.agent)).size,
     again: live.reduce((n, row) => n + Math.max((row.task?.attempt_no ?? 1) - 1, row.past.filter((p) => p.kind === "failed" || p.kind === "back").length - Number(row.now?.is === "failed")), 0),
-    asks: inbox.filter((item) => (item.task_id ? ids.has(item.task_id) : item.task_ids ? item.task_ids.some((id) => ids.has(id)) : item.run_id !== null && item.run_id === tree.runId && item.kind !== "brain_message")),
+    asks: inbox.filter((item) => (item.task_id ? ids.has(item.task_id) : item.task_ids ? item.task_ids.some((id) => ids.has(id)) : item.run_id !== null && item.run_id === tree.runId && !["brain_message", "question"].includes(item.kind))),
   };
 }
 

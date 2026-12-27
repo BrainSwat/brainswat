@@ -9,8 +9,8 @@ from typing import Any
 
 # What runs on a Worker beside the tasks: the planner's turns, the checks around a merge or a delivery, installs.
 _PLANNING = "brain_turn"
-# Looking at a machine again; nothing is lost when it ends.
-_PASSING = ("probe_node_env", "refresh_account", "refresh_models")
+# Looking at a machine again, or code fetched ahead: nothing is lost when it ends.
+_PASSING = ("probe_node_env", "refresh_account", "refresh_models", "read_env_command", "fetch_code")
 
 
 class WindingDownMixin:

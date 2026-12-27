@@ -1,0 +1,26 @@
+name: Suggest a feature / 提个建议
+description: Something you would like BrainSwat to do. Chinese and English are both fine. 中文英文都可以。
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do, and what is in the way? / 你想做什么，卡在哪里？
+      description: The situation matters more than the solution. / 情况比解决办法更重要。
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work? / 你希望它怎么做？
+      description: If you have an idea. How another tool does it helps too. / 有想法就写；别的工具怎么做的也可以写。
+  - type: textarea
+    id: today
+    attributes:
+      label: What do you do today instead? / 现在你是怎么做的？
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you like to build it? / 愿意自己来做吗？
+      options:
+        - label: Yes, once we agree on how / 愿意，先商量好做法

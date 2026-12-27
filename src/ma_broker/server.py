@@ -25,6 +25,7 @@ from ma_core.operator_auth import ensure_operator_secrets, requires_operator_tok
 from ma_core.release import ReleaseUnavailable, find_release
 from ma_core.security import resolve_secret_ref, verify_hmac_headers
 from ma_git.git_http_gateway import GitHttpGateway
+from ma_git.transfer import interrupt_all
 from ma_network.tailscale_doctor import TailscaleComplianceError, check_tailscale_health
 
 
@@ -87,6 +88,7 @@ def create_broker_app(
             ("reap_deliveries", sched.reap_deliveries),
             ("reap_task_undos", sched.reap_task_undos),
             ("reap_node_imports", sched.reap_node_imports),
+            ("reap_code_fetches", sched.reap_code_fetches),
             ("reap_worker_upgrades", sched.reap_worker_upgrades),
             ("reap_overdue_runs", sched.reap_overdue_runs),
             ("detect_stalled_brains", sched.detect_stalled_brains),
@@ -169,6 +171,7 @@ def create_broker_app(
                     task.cancel()
                 await asyncio.gather(*passes, return_exceptions=True)
 
+        sched.tell_activities()
         publisher = asyncio.create_task(_publish_loop())
         deliveries = asyncio.create_task(_delivery_loop())
         timers = asyncio.create_task(_timer_loop())
@@ -182,6 +185,7 @@ def create_broker_app(
             timers.cancel()
             deliveries.cancel()
             await asyncio.gather(task, publisher, timers, deliveries, return_exceptions=True)
+            await asyncio.to_thread(interrupt_all)
 
     app = FastAPI(title="BrainSwat Broker", lifespan=lifespan)
     app.state.broker_config = cfg

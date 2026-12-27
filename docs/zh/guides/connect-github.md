@@ -4,11 +4,13 @@
 
 连接 GitHub 账号后，可以打开私有仓库，也可以开 PR。只用电脑上的文件夹时，不需要连接。
 
+**要准备：** 一个 GitHub 账号，或者别的 Git 网站的访问令牌。
+
 ## 连接 GitHub
 
 1. 点左下角「连接」，再点「连接 GitHub」。打开私有仓库的地址时，那里也有这个按钮。
-2. 点「打开 GitHub」，输入页面上显示的验证码，同意授权。
-3. 选择 BrainSwat 能访问哪些仓库。以后用「选择仓库」来改。
+2. 点「复制并打开」，在 GitHub 的页面粘贴验证码，同意授权。
+3. 选择 BrainSwat 能访问哪些仓库。以后点「选仓库」来改。
 
 登录保存在运行 BrainSwat 的电脑上的一个文件里，会自动续期。Agent 拿不到它。
 
@@ -40,6 +42,11 @@
 
 ## 断开
 
-「断开」会删除这台电脑上保存的登录。要连授权一起撤销，到 GitHub → Settings → Applications → Authorized GitHub Apps。
+在 GitHub 那张卡片右上角的 ⋯ 里点「断开」，会删除这台电脑上保存的登录。要连授权一起撤销，先点同一处的「到 GitHub 撤销授权」，或者到 GitHub → Settings → Applications → Authorized GitHub Apps。
 
 目前在测试仓库上开出过真实的 PR，日常使用还不多。
+
+## 接下来
+
+- [打开项目](projects.md)：选仓库和分支
+- [交付](../quickstart.md#6-交付)：PR 是怎么开出来的

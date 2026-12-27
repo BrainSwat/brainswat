@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import importlib.util
 import os
 import re
 import sys
@@ -176,6 +177,20 @@ def _preflight_issues(
         except VerificationCommandError as exc:
             issues.append((str(exc), None))
     return issues
+
+
+def fits_this_computer(command: dict[str, Any], *, configured: bool = True) -> dict[str, Any] | None:
+    """The form in which a check that BrainSwat suggests runs on this computer, or None when its program is not here.
+
+    `python` in a check is the Worker's own, which has pytest in a development setup only; elsewhere the user's `pytest`
+    runs. That one does not look for modules in the project's root by itself, so it is told to when the project has no
+    settings of pytest (`configured`) that could say where they are.
+    """
+    cmd = command["cmd"]
+    if cmd.startswith("python -m pytest") and importlib.util.find_spec("pytest") is None:
+        command = {**command, "cmd": cmd.replace("python -m pytest", "pytest" if configured else "pytest -o pythonpath=.", 1)}
+    # `npm` is a batch file on Windows and needs a shell there.
+    return next((form for form in (command, {**command, "shell": True}) if not _preflight_issues([form])), None)
 
 
 def _missing_verification_programs(commands: list[dict[str, Any]]) -> list[str]:

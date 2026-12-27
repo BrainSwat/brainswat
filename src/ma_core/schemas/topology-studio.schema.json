@@ -27,6 +27,11 @@
         "type": ["string", "null"]
       }
     },
+    "agent_notes": {
+      "description": "每个种类的 Agent 共用的一段简短说明（种类 → 文字），写进这一种每个 Agent 的说明里。由服务端维护，保存画布时不采用客户端传来的值。",
+      "type": "object",
+      "additionalProperties": {"type": "string", "maxLength": 300}
+    },
     "inventory": {
       "type": "object",
       "additionalProperties": false,

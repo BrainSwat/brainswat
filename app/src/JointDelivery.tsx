@@ -1,10 +1,11 @@
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, q } from "./api";
 import { PHONE } from "./frame";
 import { T, lang } from "./i18n";
 import { amount, blockedThere, changedPlaces, deliveredLine, goesTo, list, moving, newKey, outAlready, stepOf, whyThere } from "./placeText";
 import { fetchNewest, syncUrl } from "./newest";
-import { deliverySettings } from "./Sources";
+import { readNow } from "./query";
 import type { DeliverTab, Handover } from "./Review";
 import type { DeliveredPlace, JointDelivery, JointPlan, PlannedPlace, Source, SyncPlan } from "./types";
 import { Dialog, Icon, useSay } from "./ui";
@@ -55,34 +56,27 @@ export function useJointDelivery(projectId: string | null, places: Source[], com
     if (here.current === url) setNewer((sources ?? []).filter((place) => place.changed).map((place) => place.source_id));
   }, [url, projectId]);
   useEffect(() => { setPlan(null); setNow(null); setOpen(false); setError(""); setNewer([]); key.current = ""; }, [url]);
-  useEffect(() => {
-    const read = () => void load().catch(() => undefined);
-    read();
-    deliverySettings.addEventListener("change", read);
-    return () => deliverySettings.removeEventListener("change", read);
-  }, [load, commit, idle]);
 
   // Some refusals end by themselves; the others are looked at again when the user comes back.
   const passing = !now && plan !== null && ["stopping", "sync_open", "undo_open", "delivery_open"].includes(plan.reason_code ?? "");
   const blocked = !now && plan !== null && !plan.available;
+  // The answers go into the state above, for a click changes that too; the queries only say when to ask.
+  useQuery({ queryKey: ["delivery", projectId, "joint", commit, idle], enabled: several, staleTime: 0, gcTime: 0, refetchInterval: passing && 3000, queryFn: () => load().then(() => null) });
   useEffect(() => {
     if (!blocked) return;
-    const read = () => void load().catch(() => undefined);
-    const timer = passing ? setInterval(read, 3000) : undefined;
-    window.addEventListener("focus", read);
-    return () => { clearInterval(timer); window.removeEventListener("focus", read); };
-  }, [load, blocked, passing]);
+    const back = () => void readNow(["delivery", projectId]);
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, [projectId, blocked]);
 
   // Followed until it ends, with the window open or not; a check can take minutes.
   const going = moving(now);
   const id = now?.delivery_id;
-  useEffect(() => {
-    if (!going) return;
-    const timer = setInterval(() => void api<{ delivery: JointDelivery }>(`${url}/deliveries/${q(id!)}`).then(({ delivery }) => {
-      if (here.current === url) setNow((old) => (old?.delivery_id === delivery.delivery_id && moving(old) ? delivery : old));
-    }, () => undefined), 1500);
-    return () => clearInterval(timer);
-  }, [url, id, going]);
+  useQuery({ queryKey: ["delivery-going", id], enabled: going, staleTime: 0, gcTime: 0, refetchInterval: 1500, queryFn: async ({ signal }) => {
+    const { delivery } = await api<{ delivery: JointDelivery }>(`${url}/deliveries/${q(id!)}`, "GET", undefined, signal);
+    if (here.current === url) setNow((old) => (old?.delivery_id === delivery.delivery_id && moving(old) ? delivery : old));
+    return null;
+  } });
   const was = useRef(false);
   useEffect(() => {
     if (was.current && !going && now) {

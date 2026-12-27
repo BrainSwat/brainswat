@@ -19,6 +19,7 @@ from ma_broker.scheduling.recovery import worker_exception_signature
 from ma_broker.server import create_broker_app
 from ma_broker.storage import BrokerStorage
 from ma_core.config import BrokerConfig, WorkerConfig
+from ma_git.transfer import TransferError
 from ma_worker.adapters.mock_adapter import MockAdapter
 from ma_worker.daemon import WorkerDaemon, worker_exception_summary
 
@@ -234,6 +235,7 @@ class PrepareHeartbeatTests(unittest.TestCase):
             WorkerConfig(node_id="node-1", local_root=Path(self._tmp.name) / "worker", heartbeat_interval_sec=0.05),
             adapters={WORKER: MockAdapter(WORKER)},
         )
+        self.daemon.worktree_mgr.ensure_base_repo = lambda *args, **kwargs: None  # nothing goes over a network here
         self.claim = {
             "lease_id": "lease-1", "attempt_no": 1, "branch": "agent/b79/t1/a1", "git_remote_path": "/git/b79.git",
             "task_spec": {
@@ -243,7 +245,12 @@ class PrepareHeartbeatTests(unittest.TestCase):
         }
         self.beats: list[tuple[float, str, str]] = []
 
-        async def record(task_id, lease_id, stage, message=""):
+        self.told: list[dict] = []
+
+        async def record(task_id, lease_id, stage, message="", *, transfer=None):
+            if transfer is not None:
+                self.told.append(transfer)
+                return
             self.beats.append((time.monotonic(), stage, message))
 
         self.record = record
@@ -286,6 +293,46 @@ class PrepareHeartbeatTests(unittest.TestCase):
         self.assertEqual(prepared.branch, "agent/b79/t1/a1")
         self.assertIsNot(threads[0], threading.main_thread(), "git work must run off the event loop")
         self.assertGreaterEqual(count, 3, self.beats)
+
+    def test_a_task_tells_how_far_its_code_is_and_a_lost_lease_ends_the_download(self) -> None:
+        watches, go_on = [], threading.Event()
+
+        def fetch(*args, watch, **kwargs):
+            watches.append(watch)
+            watch.report(step="receive", percent=40, bytes=1000)
+            while not go_on.wait(0.01):
+                if watch.cancelled.is_set():
+                    raise TransferError("cancelled", "It was stopped")
+
+        async def scenario(lost: str | None) -> None:
+            work = asyncio.create_task(self.daemon._prepare_workspace(self.claim, 1))
+            async with asyncio.timeout(20):
+                while {"step": "receive", "percent": 40, "bytes": 1000} not in self.told:
+                    await asyncio.sleep(0.01)
+                if lost:
+                    self.daemon._code_waits[lost].given_up.set()
+                else:
+                    go_on.set()
+                await work
+
+        self.daemon.worktree_mgr.ensure_base_repo = fetch
+        self.daemon.workspace.git_progress = True
+        with (
+            patch("ma_worker.daemon.CODE_PROGRESS_INTERVAL_SEC", 0.01),
+            patch.object(self.daemon.worktree_mgr, "prepare_worktree", return_value=(Path(self._tmp.name), "b")) as checkout,
+            patch.object(self.daemon, "_send_heartbeat", side_effect=self.record),
+        ):
+            async def both() -> None:
+                with self.assertRaises(TransferError):
+                    await scenario("lease-1")
+                self.assertTrue(watches[0].cancelled.is_set())
+                checkout.assert_not_called()
+                self.told.clear()
+                await scenario(None)
+
+            asyncio.run(both())
+        self.assertEqual(self.told[-1], {"state": "done"})
+        checkout.assert_called_once()
 
     def test_concurrent_prepares_of_one_project_do_not_overlap(self) -> None:
         # They share the project's repository cache; parallel git runs collide on its lock files.

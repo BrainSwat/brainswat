@@ -4,6 +4,8 @@ English · [中文](../../zh/guides/scheduled-runs.md)
 
 Write down once what should happen and when. At each time BrainSwat opens a new conversation and hands your text to the orchestrator, as if you had typed it. That suits repeated work, such as a nightly dependency upgrade or a weekly check.
 
+**You need** a project with a team, and a computer that is on with BrainSwat running at the time.
+
 ## Add one
 
 Click the project's card, then "Settings" → "Scheduled work" → "Add one".
@@ -38,3 +40,8 @@ The result stays in BrainSwat's own branch until you click "Deliver". The one ex
 - Starting work from a webhook or a GitHub issue.
 - Only you can add and change entries; the orchestrator cannot.
 - A name of its own and another limit than 3 failures can be set in the classic view only: "Settings" at the bottom left → "Classic view" → "Build", select the project's card, "Schedule".
+
+## Next
+
+- [The orchestrator](brain-and-autonomy.md#the-three-levels): how much it may decide while you are away
+- [Checks and review](verification.md): what stands between a mistake and your code

@@ -7,11 +7,13 @@ import gzip
 import os
 import re
 import subprocess
+from collections.abc import AsyncIterator
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Iterable
 
 from ma_git.commit_text import AUTHOR
+from ma_git.transfer import kill_group, own_group
 
 
 class RefPolicyError(PermissionError):
@@ -293,6 +295,60 @@ def _parse_cgi_response(raw_stdout: bytes) -> tuple[int, dict[str, str], bytes]:
     return status_code, headers, body
 
 
+_ending: set[asyncio.Task[None]] = set()
+
+
+async def _abandon(proc: asyncio.subprocess.Process) -> None:
+    """The client left. Git's own children write to the same pipe, and would wait at it for ever."""
+    await asyncio.to_thread(kill_group, proc)
+    while await proc.stdout.read(65536):
+        pass
+    await proc.wait()
+
+
+async def _stream(proc: asyncio.subprocess.Process, body: bytes) -> tuple[int, dict[str, str], bytes | AsyncIterator[bytes]]:
+    async def feed() -> None:
+        try:
+            proc.stdin.write(body)
+            await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # it ended without reading it all; what it wrote says why
+        finally:
+            proc.stdin.close()
+
+    def abandon() -> None:
+        task = asyncio.ensure_future(_abandon(proc))
+        _ending.add(task)
+        task.add_done_callback(_ending.discard)
+
+    sides = asyncio.gather(feed(), proc.stderr.read())
+    first = b""
+    try:
+        while b"\r\n\r\n" not in first and (chunk := await proc.stdout.read(65536)):
+            first += chunk
+    except BaseException:
+        abandon()
+        raise
+    if not first:
+        _, stderr = await sides
+        await proc.wait()
+        return 500, {"Content-Type": "text/plain"}, stderr or b"git-http-backend error"
+    status, headers, rest = _parse_cgi_response(first)
+
+    async def pack() -> AsyncIterator[bytes]:
+        try:
+            yield rest
+            while chunk := await proc.stdout.read(65536):
+                yield chunk
+            await sides
+            await proc.wait()
+        finally:
+            if proc.returncode is None:
+                abandon()
+
+    return status, headers, pack()
+
+
 class GitHttpGateway:
     """Async CGI bridge around `git http-backend` enforcing Worker branch isolation.
 
@@ -316,8 +372,9 @@ class GitHttpGateway:
         protected_branches: Iterable[str] = ("main", "master"),
         integration_branch: str = "agent/integration",
         worker_ref_guard: Callable[[list[str]], None] | None = None,
-    ) -> tuple[int, dict[str, str], bytes]:
-        """Serve one Smart HTTP request.
+    ) -> tuple[int, dict[str, str], bytes | AsyncIterator[bytes]]:
+        """Serve one Smart HTTP request. What a fetch gets is passed on as git writes it: the client then hears how far
+        the packing is and never waits in silence, and a large pack is not held in memory.
 
         `worker_ref_guard`, when given, runs on a Worker push after the namespace checks and raises
         RefPolicyError for refs the caller does not currently own (the Broker checks live leases, B20).
@@ -390,6 +447,11 @@ class GitHttpGateway:
             env["HTTP_GIT_PROTOCOL"] = headers["git-protocol"]
         if is_receive_pack:
             env["GIT_HTTP_EXPORT_ALL"] = "1"
+        # A sign of life each second while git has nothing to say. Its own rule, every 5 seconds, is less than the byte a
+        # second by which `ma_git.transfer` tells a slow line from a broken one.
+        env["GIT_CONFIG_PARAMETERS"] = " ".join(filter(None, [
+            env.get("GIT_CONFIG_PARAMETERS"), "'receive.keepalive=1'", "'uploadpack.keepalive=1'",
+        ]))
         _add_git_libraries(env, self.backend_exe)
 
         proc = await asyncio.create_subprocess_exec(
@@ -398,7 +460,11 @@ class GitHttpGateway:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,
+            **own_group(),
         )
+        # Also the answer to a push: what the server says while it takes a large one in keeps the connection alive.
+        if subpath_clean in ("/git-upload-pack", "/git-receive-pack") and method.upper() == "POST":
+            return await _stream(proc, body)
         stdout, stderr = await proc.communicate(input=body)
         if proc.returncode != 0 and not stdout:
             return 500, {"Content-Type": "text/plain"}, stderr or b"git-http-backend error"

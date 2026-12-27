@@ -90,7 +90,7 @@ def test_codex_reads_latest_quota_from_newest_rollout(tmp_path, monkeypatch):
 def test_codex_uses_newest_quota_observation(tmp_path, monkeypatch, rollout_at, source, remaining, observed_at):
     read_cli = AsyncMock(return_value=("Logged in using ChatGPT", None))
     monkeypatch.setattr("ma_worker.adapters.codex_adapter.read_account_cli", read_cli)
-    monkeypatch.setattr("ma_worker.adapters.codex_adapter._app_server_quota", AsyncMock(return_value=[]))
+    monkeypatch.setattr("ma_worker.adapters.codex_adapter._app_server_account", AsyncMock(return_value=([], None)))
     rollout_windows = [{"name": "5h", "remaining_percent": 45, "resets_at": None}] if rollout_at else []
     read_rollout = Mock(return_value=(rollout_windows, rollout_at))
     monkeypatch.setattr("ma_worker.adapters.codex_adapter._latest_rollout_quota", read_rollout)
@@ -300,7 +300,7 @@ def test_codex_login_status_reads_stderr(monkeypatch):
     # `codex login status` prints "Logged in using ChatGPT" on stderr.
     read_cli = AsyncMock(return_value=("Logged in using ChatGPT", None))
     monkeypatch.setattr("ma_worker.adapters.codex_adapter.read_account_cli", read_cli)
-    monkeypatch.setattr("ma_worker.adapters.codex_adapter._app_server_quota", AsyncMock(return_value=[]))
+    monkeypatch.setattr("ma_worker.adapters.codex_adapter._app_server_account", AsyncMock(return_value=([], None)))
     monkeypatch.setattr("ma_worker.adapters.codex_adapter._latest_rollout_quota", Mock(return_value=([], None)))
 
     result = asyncio.run(CodexCliAdapter().probe_account())

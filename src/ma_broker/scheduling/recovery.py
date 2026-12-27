@@ -12,6 +12,7 @@ from typing import Any
 from ma_broker.scheduling.common import (
     TERMINAL_TASK_STATUSES, StateConflictError, _budgeted_attempt_no, _report_digest, acp_program,
 )
+from ma_broker.scheduling.questions import waited_for_answer
 from ma_core.config import utc_now_iso
 from ma_core.messages import tr
 
@@ -60,6 +61,10 @@ OBJECTIVE_LIMIT = 8000  # as in the task schema
 UNDONE_NOTE = (
     "This task was accepted once and the operator has undone it since: its earlier change is not in the code you start from. "
     "Do the task again from what is there now."
+)
+PLACES_CHANGED_NOTE = (
+    "The operator has changed the project's branch or places since the last attempt, whose code is not used: files may lie "
+    "elsewhere now. Do the task again from what is there."
 )
 UNFINISHED_REQUEST_NOTE = "Still to do, unless the words above say otherwise: the last attempt was stopped before it had finished this."
 # The project schema's default for guardrails.max_run_duration_sec, used when a project leaves it out.
@@ -719,7 +724,8 @@ class RecoveryMixin:
     def reap_overdue_runs(self, *, now_ts: float | None = None) -> list[str]:
         """Pause open runs that outlived their project's max_run_duration_sec (B58, invariant 7).
 
-        The clock starts at the run's start, or at its last resume. Pausing only stops new claims: tasks already
+        The clock starts at the run's start, or at its last resume, and stands still while the planner's question to the
+        operator is open. Pausing only stops new claims: tasks already
         leased keep running and may still report. Returns the run ids that were paused.
         """
         now = time.time() if now_ts is None else now_ts
@@ -729,7 +735,9 @@ class RecoveryMixin:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
                 """
-                SELECT r.run_id, r.project_id, r.budget_started_at, r.started_at, p.config_json
+                SELECT r.run_id, r.project_id, r.budget_started_at, r.started_at, p.config_json,
+                       (SELECT q.created_at FROM brain_messages q WHERE q.conversation_id = r.conversation_id
+                        AND q.question_state = 'open') AS asked_at
                 FROM runs r JOIN projects p ON p.project_id = r.project_id
                 WHERE r.status IN ('ACTIVE', 'PLANNING')
                 """
@@ -737,7 +745,10 @@ class RecoveryMixin:
             for row in rows:
                 config = self.storage.loads(row["config_json"], {}) or {}
                 deadline = self.run_deadline(row, config)
-                if deadline is None or now <= deadline:
+                if deadline is None:
+                    continue
+                # F91: the time an open question waits for the operator does not count, also once it is answered.
+                if now <= deadline + waited_for_answer(row["asked_at"], row["budget_started_at"] or row["started_at"], now):
                     continue
                 limit = int((config.get("guardrails") or {}).get("max_run_duration_sec") or DEFAULT_MAX_RUN_DURATION_SEC)
                 hours = limit / 3600
@@ -858,6 +869,7 @@ class RecoveryMixin:
         worktree at the task's base commit (after a merge conflict: at the integration head), the earlier branch
         left in place. The result's `start` says which. A task the operator undid (F85) always starts at the
         integration head: git knows its earlier commits, and a merge would leave them out.
+        So does one whose code the project gave up since, with another branch or other places (F99).
 
         `permission_level` changes what the task may do from here on; without it the task keeps its level. `granted`
         and `accept_gaps` are the operator's own words, as in `submit_task_dag`.
@@ -920,6 +932,21 @@ class RecoveryMixin:
                     raise StateConflictError(tr("undo.operator_only", task_id=task_id))
                 from_base = True
                 message = f"{UNDONE_NOTE}\n\n{message}".strip()[:RETRY_FEEDBACK_LIMIT]
+            named = resume_from_attempt and conn.execute(
+                "SELECT json_extract(report_json, '$.git.head_commit') AS head FROM attempts WHERE task_id = ? AND attempt_no = ?",
+                (task_id, resume_from_attempt),
+            ).fetchone()
+            branch = self.storage.loads(task["branch_json"], None)
+            if branch and not in_place:
+                self.require_task_branch(project_id, branch)
+            given_up = not in_place and self.in_given_up_code(
+                project_id, named["head"] if named else task["base_commit"], but_for=branch and branch["commit"],
+            )
+            if given_up and (named or self.storage.loads(task["spec_json"]).get("base_from_task")):
+                raise StateConflictError(tr("places.given_up"))
+            if given_up:
+                from_base = True
+                message = f"{PLACES_CHANGED_NOTE}\n\n{message}".strip()[:RETRY_FEEDBACK_LIMIT]
 
             next_attempt = task["attempt_no"] if in_place else self._next_manual_attempt_in_tx(conn, task)
             new_max_retries = int(task["max_retries"])
@@ -1063,11 +1090,11 @@ class RecoveryMixin:
                     """,
                     (
                         next_attempt, new_max_retries, spec["target_agent"], brain_id or "operator", spec["target_agent"],
-                        self.storage.dumps(spec), now, self.storage.dumps(retry_context), update_conflict_base or undone,
+                        self.storage.dumps(spec), now, self.storage.dumps(retry_context), update_conflict_base or undone or given_up,
                         restart_attempt, task_id,
                     ),
                 )
-                start = retry_start(spec, retry_context, task["base_commit"], on_integration=update_conflict_base or undone)
+                start = retry_start(spec, retry_context, task["base_commit"], on_integration=update_conflict_base or undone or given_up)
                 conn.execute(
                     "UPDATE projects SET circuit_state = 'CLOSED', consecutive_failures = 0, updated_at = ? WHERE project_id = ?",
                     (now, project_id),
@@ -1412,8 +1439,10 @@ class RecoveryMixin:
             (task_id,),
         )
         undone_attempt = self.undone_attempt(task)
-        if task["status"] != "ACCEPTED" and undone_attempt and (not latest_att or latest_att["attempt_no"] <= undone_attempt):
-            # F85: nothing to go on from. What it did was taken out, so it is done again on the present code.
+        taken_out = undone_attempt and (not latest_att or latest_att["attempt_no"] <= undone_attempt)
+        if task["status"] != "ACCEPTED" and (taken_out or self.in_given_up_code(project_id, task["base_commit"])):
+            # Nothing to go on from: what it did was taken out (F85), or stands on code the project gave up (F99). It is
+            # done again on the present code.
             again = self.retry_failed_task(
                 project_id=project_id, task_id=task_id, next_target_agent=next_target_agent, feedback=msg,
                 spec_patch=spec_patch, actor_id=actor_id, brain_id=brain_id, permission_level=permission_level,

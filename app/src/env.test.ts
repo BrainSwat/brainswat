@@ -1,14 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { changed, cutOff, envKind, envState, envUse, envWhere, formOf, found, holdText, isComplete, isHere, runners, toEnv, inUse } from "./env";
-import { envCard } from "./model";
-import type { Entity } from "./types";
+import { byOurClock, changed, commandName, cutOff, endedOtherwise, envKind, envLine, envState, envWhere, formOf, found, foundWhere, isComplete, isHere, notYet, onCard, putOn, runners, toEnv, usedBy, waitsFor, withNew } from "./env";
+import type { Entity, EnvCommand } from "./types";
 
 vi.hoisted(() => Object.assign(globalThis, { localStorage: { getItem: () => "en" }, navigator: { language: "en", userAgent: "", platform: "" } }));
 
 const nodes = [{ node_id: "home", is_embedded: true }, { node_id: "lab", is_embedded: false }, { node_id: "laptop", is_embedded: false, tailnet: true }];
 const env = (more: Partial<Entity> = {}): Entity => ({ id: "e", kind: "env", name: "x", env_type: "ssh", host: "me@box", ...more });
 const at = "2026-12-24T10:00:00Z", later = "2026-12-24T11:00:00Z";
-const name = (id: string | undefined) => ({ a: "Claude Code", b: "Codex" })[id ?? ""] ?? "";
 
 describe("can it be used", () => {
   it("a login that is refused is a problem, whatever `state` says, with its reason", () => {
@@ -18,6 +16,7 @@ describe("can it be used", () => {
     }
     expect(envState({ state: "IDLE", ssh_auth_ok: null, last_probed_at: at }).tone).toBe("ok"); // not tried: no container has a login
     expect(envState({ state: "IDLE", ssh_auth_ok: true, last_probed_at: at }).tone).toBe("ok");
+    expect([envState(undefined).tone, envState({ state: "IDLE" }).tone]).toEqual(["idle", "idle"]); // nobody checked it
     expect(envState({ state: "FAULT", last_probed_at: at, detail: "[via home] refused" })).toMatchObject({ text: "Cannot be reached", why: "refused" });
   });
   it("a check without an answer in time says nothing about the environment", () => {
@@ -33,7 +32,7 @@ describe("can it be used", () => {
 
 describe("what it is and where it runs", () => {
   it("names an older type instead of calling it SSH", () => {
-    expect(envWhere(env(), nodes)).toBe("SSH · me@box");
+    expect(envWhere(env({ port: 2222 }), nodes)).toBe("SSH · me@box:2222");
     expect(envWhere(env({ env_type: "local", host: "localhost" }), nodes)).toBe("This computer");
     expect(envWhere(env({ env_type: "local", worker_node_id: "home" }), nodes)).toBe("This computer");
     expect(envWhere(env({ env_type: "local", worker_node_id: "lab" }), nodes)).toBe("Computer lab");
@@ -57,9 +56,12 @@ describe("saving", () => {
     const stored = [env({ worker_node_id: "lab" }), env({ worker_node_id: "home" }), env({ worker_node_id: "broker-local" }), env({ worker_node_id: "old", port: 2222 }), { id: "e", kind: "env", name: "x", env_type: "local" }];
     for (const one of stored) expect(changed(formOf(one), formOf(one))).toEqual({});
     const start = formOf(stored[3]!);
-    expect(changed(start, { ...start, name: " y ", host: "me@other" })).toEqual({ name: "y", host: "me@other" });
+    expect(changed(start, { ...start, name: " y ", host: "me@other:2222" })).toEqual({ name: "y", host: "me@other" });
     expect(changed(start, { ...start, worker_node_id: "" })).toEqual({ worker_node_id: "" });
-    expect(changed(start, { ...start, port: "" })).toEqual({ port: null });
+    expect(start.host).toBe("me@box:2222");
+    expect(changed(start, { ...start, host: "me@box" })).toEqual({ port: null });
+    expect(changed(start, { ...start, host: "me@box:22" })).toEqual({ port: 22 });
+    expect(toEnv(formOf({ host: "me@fe80::1" }))).toMatchObject({ host: "me@fe80::1", port: null });
   });
   it("one of an older type can be saved, and keeps its type", () => {
     for (const env_type of ["local", "tailscale", "k8s", "cloud_sandbox"]) {
@@ -73,28 +75,89 @@ describe("saving", () => {
   });
 });
 
-describe("who uses it", () => {
-  const locks = (holders: object[], waiting: object[] = []) => ({ e: { holders, waiting } });
-  it("fits in one line", () => {
-    expect(inUse("e", undefined, name)).toBeNull();
-    expect(inUse("e", locks([{ agent_id: "a", mode: "shared" }]), name)).toEqual({ tone: "run", text: "Claude Code uses it" });
-    expect(inUse("e", locks([{ agent_id: "a", mode: "shared" }, { agent_id: "a", mode: "shared" }]), name)?.text).toBe("Claude Code uses it");
-    expect(inUse("e", locks([{ agent_id: "a" }, { agent_id: "b" }], [{ agent_id: "a", mode: "exclusive" }]), name)?.text).toBe("2 agents use it, 1 waiting");
-    expect(inUse("e", locks([{ agent_id: "b", mode: "exclusive" }], [{}, {}]), name)?.text).toBe("Codex alone, 2 waiting");
-    expect(inUse("e", locks([], [{}]), name)).toEqual({ tone: "idle", text: "1 waiting" });
-    expect(envUse("e", locks([{ mode: "shared" }], [{ mode: "exclusive" }])).alone).toBe(false);
+describe("what is found, and where it is used", () => {
+  const ssh = { env_type: "ssh", name: "lab", credential_ref: "lab", host: "me@lab", port: 2222 };
+  it("what is in the list already is not offered again, unless it is there from another computer", () => {
+    const [ubuntu, db] = [{ env_type: "wsl", name: "Ubuntu", host: "Ubuntu", default: true }, { env_type: "docker", name: "db", host: "db", image: "postgres" }];
+    const left = (...envs: Entity[]) => notYet([ssh, ubuntu, db], envs, nodes).map((f) => f.name);
+    expect(left()).toEqual(["lab", "Ubuntu", "db"]);
+    expect(left(env({ host: "", credential_ref: "lab" }), env({ env_type: "wsl", host: "" }), env({ env_type: "docker", host: "db" }))).toEqual([]);
+    expect(left(env({ host: "me@lab", port: 2222 }))).toEqual(["Ubuntu", "db"]);
+    expect(left(env({ host: "me@lab", port: 2222, worker_node_id: "lab" }), env({ env_type: "docker", host: "other" }))).toEqual(["lab", "Ubuntu", "db"]);
+    expect([ssh, ubuntu, db, { ...ssh, host: "" }].map(foundWhere)).toEqual(["me@lab:2222", "The default distribution", "postgres · running", "Its address is in the SSH configuration"]);
   });
-  it("the settings say since when, and whether it is alone", () => {
-    const since = Date.parse(at) / 1000;
-    expect(holdText({ since, mode: "exclusive" }, false)).toMatch(/^since .+, alone: all others wait for it to end$/);
-    expect(holdText({ since, mode: "shared" }, true)).toMatch(/^waiting since /);
-    expect(holdText({}, false)).toBe("");
+  it("it is used in the projects whose canvas has it, not in those that only share an old canvas", () => {
+    const canvas = (id: string, ...cards: string[]) => ({ id, name: `Canvas ${id}`, edges: [], cards: cards.map((entity_id) => ({ entity_id, kind: "x", x: 0, y: 0 })) });
+    const state = { project_canvas: { shop: "a", docs: "b" }, inventory: { projects: ["shop", "docs"].map((p) => ({ id: `dir-${p}`, kind: "project", name: p.toUpperCase(), project_id: p })) },
+      canvases: [canvas("a", "dir-shop", "e"), canvas("b", "dir-docs"), canvas("c", "dir-docs", "e")] };
+    expect(usedBy(state, "e")).toEqual([{ project: "shop", name: "SHOP" }, { project: null, name: "Canvas c" }]);
+    expect(usedBy(state, "other")).toEqual([]);
   });
-  it("on the card it takes the place of 'Reachable', never that of a problem", () => {
-    const used = locks([{ agent_id: "a", mode: "shared" }]);
-    const lines = (status: Entity["status"], l = used) => envCard(env({ status }), l, name).lines.map((x) => x.text);
-    expect(lines({ state: "IDLE", last_probed_at: at })).toEqual(["Claude Code uses it"]);
-    expect(lines({ state: "FAULT", last_probed_at: at })).toEqual(["Cannot be reached", "Claude Code uses it"]);
-    expect(lines({ state: "IDLE", ssh_auth_ok: false, last_probed_at: at }, {} as typeof used)).toEqual(["Answers, but login fails"]);
+  it("says its address below its name, or how it is where that is the same word", () => {
+    expect(envLine(env({ name: "Lab", host: "me@lab", port: 2222 }))).toBe("me@lab:2222");
+    expect(envLine(env({ name: "db", host: "db", status: { state: "IDLE", last_probed_at: "2026-12-26T08:00:00Z" } as Entity["status"] }))).toBe("Reachable");
+  });
+  it("goes on the canvas below what stands there, and only those who were chosen may run commands in it", () => {
+    const card = (entity_id: string, kind: string, y: number) => ({ entity_id, kind, x: kind === "agent" ? 0 : 400, y });
+    const state = { project_canvas: { shop: "a" }, _computed: { revision: 1 }, inventory: { projects: [{ id: "dir", kind: "project", name: "Shop", project_id: "shop" }], envs: [env({ id: "env-lab" })] },
+      canvases: [{ id: "a", name: "a", cards: [card("dir", "project", 40), card("codex", "agent", 900), card("agy", "agent", 0)], edges: [] }] };
+    const id = withNew(state, formOf({ env_type: "ssh", name: "Lab", host: "me@lab", port: 2222 }));
+    expect([id, state.inventory.envs.at(-1)]).toEqual(["env-lab-2", expect.objectContaining({ kind: "env", name: "Lab", host: "me@lab", port: 2222 })]);
+    putOn(state, "shop", id, []);
+    const [canvas] = state.canvases;
+    expect([canvas!.cards.at(-1), canvas!.edges]).toEqual([expect.objectContaining({ entity_id: id, kind: "env", x: 400, y: 280 }), []]);
+    putOn(state, "shop", id, ["codex"]);
+    expect([canvas!.cards.length, canvas!.edges]).toEqual([4, [expect.objectContaining({ source: "codex", target: id, permission: "exec" })]]);
+  });
+});
+
+describe("what runs there", () => {
+  let n = 0;
+  const now = Date.parse(at);
+  const ago = (sec: number) => new Date(now - sec * 1000).toISOString();
+  const command = (more: Partial<EnvCommand> = {}): EnvCommand => ({ id: String(n += 1), env_id: "e", project_id: "shop", task_id: "t", task_title: "Task", agent_id: "a", op: "exec", description: "", files: null,
+    state: "running", alone: false, stands: false, exit_code: null, asked_at: ago(60), began_at: ago(60), ended_at: null, ...more });
+  const ended = (sec: number, more: Partial<EnvCommand> = {}) => command({ state: "ok", ended_at: ago(sec), exit_code: 0, ...more });
+  const shown = (commands: EnvCommand[]) => onCard(commands, now).rows.map((c) => c.description);
+
+  it("is named by the agent, a transfer by what it carries", () => {
+    const named = (more: Partial<EnvCommand>) => commandName(command(more), "Codex");
+    expect([named({ description: "run the tests" }), named({}), named({ op: null })]).toEqual(["run the tests", "Running a command", "Codex"]);
+    expect([null, 0, 1, 12].map((files) => named({ op: "sync", files }))).toEqual(["Uploading files", "No file has changed", "Uploading 1 file", "Uploading 12 files"]);
+    expect(named({ op: "download", files: 3 })).toBe("Fetching 3 files");
+  });
+  it("the card shows what runs, what went wrong and what waits, the oldest of each first, and never more than fits", () => {
+    const [second, first] = [command({ description: "second" }), command({ description: "first" })];
+    const failed = ended(9999, { description: "failed", state: "failed", stands: true });
+    const seen = ended(1, { description: "seen", state: "failed" });
+    const waits = command({ description: "waits", state: "waiting" });
+    expect(shown([waits, second, first, seen, failed])).toEqual(["first", "second", "failed", "waits"]);
+    const many = onCard([waits, waits, second, first, failed], now);
+    expect([many.rows.map((c) => c.description), many.more]).toEqual([["first", "second", "failed"], 2]);
+  });
+  it("a success stays for a moment, and only while nothing else is there", () => {
+    const just = ended(3, { description: "just" });
+    expect(shown([just])).toEqual(["just"]);
+    expect(shown([command({ description: "next" }), just])).toEqual(["next"]);
+    expect(shown([ended(6)])).toEqual([]);
+    expect(shown([just, ended(1, { state: "nothing", description: "later" })])).toEqual([]); // the latest found nothing: no news for the card
+  });
+  it("says for whom it waits", () => {
+    const say = (c: EnvCommand, running: EnvCommand[]) => waitsFor(c, running, (r) => r.description);
+    expect(say(command(), [command({ alone: true, description: "speed test" })])).toBe("waits for “speed test”");
+    expect(say(command({ alone: true }), [command()])).toBe("runs alone, once all others have ended");
+    expect(say(command(), [command()])).toBe("waits for those before it");
+  });
+  it("a search that found nothing is no failure and no success", () => {
+    expect((["ok", "failed", "nothing", "not_run", "lost"] as const).map(endedOtherwise)).toEqual([undefined, undefined, "Returned 1", "Did not run", "No result came"]);
+  });
+  it("its times are those of this computer, and the same answer gives the same times", () => {
+    vi.useFakeTimers({ now });
+    const told = { ...command(), asked_at: 1000, began_at: 1002, ended_at: null };
+    const [first] = byOurClock({ now: 1010.2, commands: [told] });
+    expect([first!.asked_at, first!.began_at, first!.ended_at]).toEqual([ago(10), ago(8), null]);
+    vi.advanceTimersByTime(4000);
+    expect(byOurClock({ now: 1014.1, commands: [told] })).toEqual([first]);
+    vi.useRealTimers();
   });
 });

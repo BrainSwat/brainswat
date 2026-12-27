@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Security problem / 安全问题
-    url: https://github.com/BrainSwat/brainswat-beta/security/advisories/new
+    url: https://github.com/BrainSwat/brainswat/security/advisories/new
     about: Report it privately, not in a public issue. / 请私下报告，不要发公开 issue。
+  - name: Troubleshooting / 故障排查
+    url: https://github.com/BrainSwat/brainswat/blob/main/docs/en/guides/troubleshooting.md
+    about: What the messages mean and what to do. / 各种提示是什么意思、怎么办。中文版在同一页顶部。

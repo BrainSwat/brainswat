@@ -1,21 +1,26 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as Pointer } from "react";
-import { agentName, type Desk } from "./Actions";
+import type { Desk } from "./Actions";
 import { AgentMark, QuotaRing, productOf } from "./Agent";
 import { BIN_AFTER, BIN_TAKES, Bin, binBox, binWatch, middleOf, type Held } from "./Bin";
 import { Knobs } from "./Knobs";
 import { AgentBody, ProjectBody } from "./Cards";
+import { ADDING } from "./AddPanel";
+import { useMoves } from "./CodeComing";
+import { codeLine, forPlanner, forTask } from "./codeText";
 import { envWhere } from "./env";
-import { envLine, otherLine, plannerLine, projectLine, type LineState } from "./flow";
+import { EnvMark } from "./Envs";
+import { EnvBody, useCanvasCommands } from "./EnvCommands";
+import { agentNow, envLine, otherLine, plannerLine, projectLine, type LineState } from "./flow";
 import { PHONE } from "./frame";
 import { T } from "./i18n";
 import { Lines, type Line, type useEvents } from "./Lines";
 import { useWires } from "./Link";
-import { RUNNING, envCard, itemsFor, plansNow, shortCount, tokensUsed } from "./model";
+import { RUNNING, itemsFor, plansNow, shortCount, tokensUsed } from "./model";
 import { TaskOrder } from "./Order";
 import { edgePath, freeSpot, orderOf, spread, type Box } from "./sequence";
 import type { Canvas as Board, Entity } from "./types";
 import { Icon, useAct, useSay } from "./ui";
-import { AddToCanvas, takeOff } from "./Team";
+import { takeOff } from "./Team";
 import { entityOf, saveCards } from "./workspace";
 import { isCovered } from "./controls";
 
@@ -31,10 +36,11 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
   events: ReturnType<typeof useEvents>; lights: boolean; // whether the lights of the steps run here
 }) {
   const { ws, projectId } = desk;
+  const commands = useCanvasCommands();
+  const moves = useMoves(projectId);
   const area = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
-  const [adding, setAdding] = useState(false);
   const { act } = useAct();
   const say = useSay();
   const undo = useRef<(() => Promise<void>) | null>(null);
@@ -333,8 +339,9 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
     const line = (kind: Line["kind"], entity: Entity, state: LineState): Line[] => [{ id: edge.id, d: edgePath(a, b), kind, agent: entity.agent_id ?? entity.id, planner: from.brain_id, step: brainFor(from)?.turn?.step, state }];
     const agent = from.agent_id ?? from.id;
     if (edge.permission === "delegate") return line("give", to, plannerLine(brainFor(from), to.agent_id ?? to.id, projectId, runs, ws.inbox));
-    if (to.kind === "env") return line("other", from, envLine(agent, to.id, ws.snap.env_locks));
-    if (to.project_id === projectId) return line("project", from, projectLine(agent, runs, ws.inbox, given.has(from.id)));
+    if (to.kind === "env") return line("other", from, envLine(agent, to.id, commands));
+    if (to.project_id === projectId) return line("project", from, codeLine(projectLine(agent, runs, ws.inbox, given.has(from.id)),
+      (brainFor(from) && forPlanner(moves, agent)) ?? forTask(moves, ws.snap.workers.find((w) => w.agent_id === agent)?.node_id, agentNow(agent, runs, ws.inbox).main?.phase)));
     return line("other", from, otherLine(agent, to.project_id, ws.snap));
   });
   const wires = useWires({ board, desk, lines, box, view, area, phone: phone || PHONE, planners, undo });
@@ -363,7 +370,7 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
             const id = entity.agent_id ?? entity.id;
             const items = entity.kind === "agent" || mine ? itemsFor(entity, ws.inbox, runs.flatMap((r) => r.tasks)) : [];
             const ended = [...events.ended].reverse().find((c) => (entity.kind === "agent" ? c.agent === id && c.kind !== "handover" : mine && !c.agent));
-            const body = { desk, runs, items, ended, onOpen: () => onSelect(entity.id) };
+            const body = { desk, runs, items, ended, moves, onOpen: () => onSelect(entity.id) };
             const checks = (mine && project?.config.default_verification_commands || []).map((c) => c.cmd);
             const point = order && group && entity.kind === "agent" ? (on: boolean) => () => setLit(on ? id : null) : undefined;
             return (
@@ -375,14 +382,14 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
                 {entity.kind === "agent" ? <div className="head"><AgentMark entity={entity} worker={worker} />
                   <div><h3>{entity.name}</h3><p>{brain ? T("规划者", "Orchestrator") : usedBy(id, entity) || T("执行者", "Works on tasks")}</p></div>
                   <QuotaRing worker={worker} /></div>
-                  : <div className="head"><span className="mark place"><Icon name={entity.kind === "project" ? "folder" : "machine"} /></span>
+                  : <div className="head">{entity.kind === "env" ? <EnvMark type={entity.env_type} /> : <span className="mark place"><Icon name="folder" /></span>}
                     <div><h3>{entity.name}</h3><p className="role">{mine ? <>{!several && <span title={T("交付到这个分支", "Delivered to this branch")}><Icon name="branch" size={12} />{project?.config.git.protected_branches[0]}</span>}
-                      {checks.length ? <span title={[T("每个任务都要通过的检查", "What every task has to pass"), ...checks].join("\n")}><Icon name="flask" size={12} />{T(`${checks.length} 条检查`, `${checks.length} ${checks.length === 1 ? "check" : "checks"}`)}</span> : <span>{T("还没有验收命令", "No check command yet")}</span>}</>
+                      {checks.length ? <span title={[T("每个任务都要通过的检查", "What every task has to pass"), ...checks].join("\n")}><Icon name="flask" size={12} />{T(`${checks.length} 条检查`, `${checks.length} ${checks.length === 1 ? "check" : "checks"}`)}</span> : project?.integration_commit && <span>{T("还没有验收命令", "No check command yet")}</span>}</>
                       : entity.kind === "project" ? T("项目", "Project") : <span>{envWhere(entity, ws.nodes)}</span>}</p></div></div>}
                 {entity.kind === "agent" && !PHONE && <Knobs entity={entity} worker={worker} desk={desk} />}
                 {entity.kind === "agent" ? <AgentBody {...body} plain={plain} entity={entity} worker={worker} brain={brain} />
                   : mine ? <ProjectBody {...body} project={project} delivery={delivery} deliver={deliver} plain={plain} />
-                    : entity.kind === "env" && envCard(entity, ws.snap.env_locks, (a) => agentName(desk, a)).lines.map((line) => <div key={line.text} className={`st ${line.tone}`} title={[line.text, line.why].filter(Boolean).join("\n")}><i /><span>{line.text}</span></div>)}
+                    : entity.kind === "env" && <EnvBody env={entity} commands={commands} desk={desk} />}
                 {wires.handle(entity)}
               </div>
             );
@@ -390,8 +397,7 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
           {wires.layer}
         </div>
       </div>
-      {!PHONE && <button id="add" type="button" className="ghost" onClick={() => setAdding(true)}><Icon name="plus" size={14} />{T("添加", "Add")}</button>}
-      {adding && <AddToCanvas desk={desk} onClose={() => setAdding(false)} />}
+      {!PHONE && selected !== ADDING && <button id="add" type="button" className="ghost" onClick={desk.add}><Icon name="plus" size={14} />{T("添加", "Add")}</button>}
       {!phone && <Bin held={held} covered={covered.bottom} />}
       <div id="zoom">
         <button type="button" className="ghost only" onClick={() => zoom(0.8, 300, 300)} aria-label={T("缩小", "Zoom out")}>−</button>

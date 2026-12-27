@@ -19,6 +19,7 @@ the remote side needs POSIX `sh`, `tar`, `find`, `stat`, `sha256sum` and `xargs`
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import posixpath
@@ -460,6 +461,7 @@ class TransferContext:
     env: dict[str, Any]
     worktree: Path
     timeout_sec: int = DEFAULT_TIMEOUT_SEC
+    counted: Callable[[int], None] = lambda files: None  # told how many files go, once that is known
 
     @property
     def env_type(self) -> str:
@@ -513,6 +515,7 @@ def _source_entries(ctx: TransferContext, local_path: str, *, want_dir: bool) ->
 def upload(ctx: TransferContext, local_path: str, remote_path: str) -> dict[str, Any]:
     started = time.perf_counter()
     src, entries, skipped = _source_entries(ctx, local_path, want_dir=False)
+    ctx.counted(len(entries))
     is_dir = src.is_dir()
     if ctx.env_type == "local":
         root = ctx.local_work_dir()
@@ -555,6 +558,7 @@ def sync_dir(ctx: TransferContext, local_dir: str, remote_dir: str, *, delete_ex
             for e in (scan_tree(dest, root, limits=None, skip_escaping_links=True) if dest.is_dir() else [])
         }
         changed = [e for e in entries if existing.get(e.rel) != (e.size, e.sha256)]
+        ctx.counted(len(changed))
         write_entries(changed, dest, root, forbid_git=False)
         extra = sorted(rel for rel in existing if rel not in local_set)
         if delete_extra:
@@ -568,6 +572,7 @@ def sync_dir(ctx: TransferContext, local_dir: str, remote_dir: str, *, delete_ex
         runner = ctx.runner()
         existing = _remote_manifest(runner, ctx.work_dir, full)
         changed = [e for e in entries if existing.get(e.rel) != (e.size, e.sha256)]
+        ctx.counted(len(changed))
         if changed:
             _send_ssh(runner, ctx.work_dir, full, changed)
         extra = sorted(rel for rel in existing if rel not in local_set)
@@ -651,6 +656,7 @@ def register_transfer_tools(
 
     from ma_worker.env_lock import EnvLockError, env_lock_client, run_with_env_lock
     from ma_worker.env_mcp import _should_route_via_broker
+    from ma_worker.env_step import EnvStep
 
     def gate(env_id: str, aid: str) -> dict[str, Any]:
         envs = reader.authorized_envs_for(aid)
@@ -683,7 +689,8 @@ def register_transfer_tools(
     async def run(op: str, env_id: str, call: Callable[[TransferContext], dict[str, Any]], timeout_sec: int, **paths: str) -> dict[str, Any]:
         # No agent_id argument on these tools: the agent is the one the Worker launched this server for.
         aid = reader.resolve_agent_id(None)
-        call_id = uuid.uuid4().hex[:12]
+        hold_id = uuid.uuid4().hex
+        call_id = hold_id[:12]  # by which the server asks for its record in the log
         try:
             target = gate(env_id, aid)
         except TransferError as exc:
@@ -709,7 +716,17 @@ def register_transfer_tools(
             )
             return result
 
-        ctx = TransferContext(target, worktree, timeout_sec)  # type: ignore[arg-type]
+        loop = asyncio.get_running_loop()
+
+        async def tell(files: int) -> None:
+            with contextlib.suppress(EnvLockError):
+                await lock.heartbeat(hold_id, files)
+
+        def counted(files: int) -> None:  # called on the transfer's thread, which does not wait for it
+            if lock is not None:
+                asyncio.run_coroutine_threadsafe(tell(files), loop)
+
+        ctx = TransferContext(target, worktree, timeout_sec, counted)  # type: ignore[arg-type]
         ran = False
 
         async def work() -> dict[str, Any]:
@@ -798,7 +815,9 @@ def register_transfer_tools(
             )
             return res
 
-        result = await run_with_env_lock(lock, lock_env_id, work, exclusive=bool(target.get("exclusive_only")))
+        result = await run_with_env_lock(
+            lock, lock_env_id, work, exclusive=bool(target.get("exclusive_only")), hold_id=hold_id, step=EnvStep(op),
+        )
         if not ran:
             result = {"op": op, **paths, **result}
             if not result.get("ok") and "error" in result:

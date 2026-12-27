@@ -163,7 +163,7 @@ def test_the_host_cannot_change_this_computer(tmp_path: Path, kind: str) -> None
     asyncio.run(worker.sync_remote_config_and_diagnostics())
     (result,) = sent
     assert result["status"] == "FAILED" and result["refusal"]["code"] == "joined_computer"
-    assert worker._maintaining_cli is None and not worker._background_tasks
+    assert not worker._maintaining_clis and not worker._background_tasks
     assert not {"worker.self_upgrade", "node.baseline_sync"} & set(worker._identity()["worker_capabilities"])
 
 
@@ -612,7 +612,7 @@ def test_work_for_others_counts_before_quitting_and_is_held_with_the_rest() -> N
     idle = {"winding_down": False, "tasks": 0, "planning": 0, "other": 0, "busy": False}
     app.state.joined = SimpleNamespace(work=lambda: {"tasks": 1, "planning": 0, "other": 0}, hold=held.append)
     register_live_app_routes(app, sched=SimpleNamespace(
-        work_under_way=lambda: dict(idle), wind_down=lambda on: None, config=SimpleNamespace(data_dir=Path("."))))
+        work_under_way=lambda: dict(idle), wind_down=lambda on: None, config=SimpleNamespace(data_dir=Path("."))), updates=SimpleNamespace())
     client = TestClient(app)
     state = client.get("/api/live/app").json()
     assert state["busy"] and state["tasks"] == 1

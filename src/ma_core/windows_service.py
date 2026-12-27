@@ -43,13 +43,16 @@ RESTART_DELAY_SEC = 5.0
 RESTART_WINDOW_SEC = 300.0
 RESTART_LIMIT = 20
 STOP_TIMEOUT_SEC = 20.0
+RESTART_CODE = 75  # what a server ends with that wants to be started again
 
 
 # ---- the definition file, and the sign-in entry
 
 
 def services_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    # The application of macOS keeps its files the same way (`desktop_mac.py`), where macOS wants them.
+    usual = ("Library", "Application Support") if sys.platform == "darwin" else ("AppData", "Local")
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home().joinpath(*usual))
     return Path(base) / "BrainSwat" / "services"
 
 
@@ -78,13 +81,14 @@ def read_definition(name: str) -> dict[str, Any] | None:
 
 
 def write_definition(
-    name: str, serve_args: list[str], env: dict[str, str], log_dir: Path, *, git_dir: Path | None = None,
+    name: str, serve_args: list[str], env: dict[str, str], log_dir: Path, *, git_dir: Path | None = None, command: list[str] | None = None,
 ) -> None:
-    """`git_dir`: the Git the Windows application brings, for a computer without a usable one."""
+    """`git_dir`: the Git the Windows application brings, for a computer without a usable one. `command`: runs the server
+    instead of this Python, somewhere else (`desktop_wsl.py`); it ends when its input does."""
     path = definition_path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {"written_by": MARKER, "serve_args": serve_args, "env": env, "log_dir": str(log_dir),
-            **({"git_dir": str(git_dir)} if git_dir else {})}
+            **({"git_dir": str(git_dir)} if git_dir else {}), **({"command": command} if command else {})}
     with open_secret_file(path, flags=os.O_TRUNC) as handle:  # a proxy address can hold a password
         json.dump(data, handle, ensure_ascii=False, indent=2)
 
@@ -206,12 +210,15 @@ def _decode(line: bytes) -> str:
         return line.decode(locale.getencoding(), errors="replace").rstrip()
 
 
-class _Supervisor:
+class Supervisor:
+    """Runs the server and starts it again when it fails. `desktop_mac.py` has the same with the calls of macOS."""
+
     def __init__(self, name: str, definition: dict[str, Any], stop_event: Any, log: logging.Logger) -> None:
         self.name = name
         self.stop_event = stop_event
         self.log = log
-        self.command = [str(Path(sys.executable).with_name("python.exe")), "-P", "-m", "ma_core.serve",
+        self.elsewhere = bool(definition.get("command"))
+        self.command = [*(definition.get("command") or [str(Path(sys.executable).with_name("python.exe")), "-P", "-m", "ma_core.serve"]),
                         *definition["serve_args"]]
         self.env = {**os.environ, "PYTHONUNBUFFERED": "1", **(definition.get("env") or {})}
         if definition.get("git_dir"):
@@ -237,6 +244,9 @@ class _Supervisor:
             if code == 0:
                 self.log.info("The server ended by itself without an error; not starting it again.")
                 return
+            if code == RESTART_CODE:
+                self.log.info("The server asked to be started again.")
+                continue
             now = time.monotonic()
             failures.append(now)
             self.log.error("The server ended with exit code %s. Its last output:\n%s", code, output or "(none)")
@@ -245,15 +255,19 @@ class _Supervisor:
                                "fixing the cause.", RESTART_LIMIT, now - failures[0])
                 return
             self._write_state(server_pid=None, failures=len(failures))
-            if win32event.WaitForSingleObject(self.stop_event, int(RESTART_DELAY_SEC * 1000)) == win32event.WAIT_OBJECT_0:
+            if self._stopped_within(RESTART_DELAY_SEC):
                 self.log.info("Stopped on request.")
                 return
+
+    def _stopped_within(self, seconds: float) -> bool:
+        return win32event.WaitForSingleObject(self.stop_event, int(seconds * 1000)) == win32event.WAIT_OBJECT_0
 
     def _run_once(self) -> tuple[int | None, str]:
         """Run the server until it ends (its exit code) or a stop is asked for (None)."""
         tail: collections.deque[str] = collections.deque(maxlen=40)
         proc = subprocess.Popen(
-            self.command, env=self.env, cwd=str(Path.home()), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            self.command, env=self.env, cwd=str(Path.home()),
+            stdin=subprocess.PIPE if self.elsewhere else subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             # A hidden console the server's children share, and a group of its own for the Ctrl+Break that stops it.
             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
@@ -275,6 +289,10 @@ class _Supervisor:
 
     def _ask_to_end(self, proc: subprocess.Popen[bytes]) -> None:
         try:
+            if self.elsewhere:
+                proc.stdin.close()
+                proc.wait(timeout=STOP_TIMEOUT_SEC)
+                return
             # A process has one console at most: join the server's for the moment the signal takes.
             try:
                 win32console.FreeConsole()
@@ -311,6 +329,17 @@ class _Supervisor:
             self.log.warning("Could not write the state file: %s", exc)
 
 
+def open_log(definition: dict[str, Any]) -> logging.Logger:
+    log_dir = Path(definition["log_dir"])
+    log_dir.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(log_dir / "service.log", maxBytes=1024 * 1024, backupCount=1, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
+    log = logging.getLogger("bswat.service")
+    log.setLevel(logging.INFO)
+    log.addHandler(handler)
+    return log
+
+
 def main(argv: list[str]) -> int:
     name = argv[0]
     definition = read_definition(name)
@@ -319,15 +348,9 @@ def main(argv: list[str]) -> int:
     stop_event = win32event.CreateEvent(None, True, False, _event_name(name))
     if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
         return 0  # already running
-    log_dir = Path(definition["log_dir"])
-    log_dir.mkdir(parents=True, exist_ok=True)
-    handler = RotatingFileHandler(log_dir / "service.log", maxBytes=1024 * 1024, backupCount=1, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
-    log = logging.getLogger("bswat.service")
-    log.setLevel(logging.INFO)
-    log.addHandler(handler)
+    log = open_log(definition)
     try:
-        _Supervisor(name, definition, stop_event, log).run()
+        Supervisor(name, definition, stop_event, log).run()
     except Exception:
         log.exception("The supervisor failed.")
         return 1

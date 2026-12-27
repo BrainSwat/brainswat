@@ -24,7 +24,9 @@ from typing import Any, AsyncIterator
 
 from ma_core.config import utc_now_iso
 from ma_core.permission_levels import EDIT, EDIT_NET, FULL, LEVELS
-from ma_worker.adapters.account import ExecutorAccount, QuotaWindow, account_result, normalize_utc, read_account_cli
+from ma_worker.adapters.account import (
+    ExecutorAccount, Identity, QuotaWindow, account_result, identity_from, normalize_utc, read_account_cli,
+)
 from ma_worker.adapters.base import (
     ENV_MCP_NAME,
     _int,
@@ -53,6 +55,7 @@ from ma_worker.adapters.base import (
     writable_dirs,
 )
 from ma_worker.discovery import discover_cli_version, discover_codex_cli_models
+from ma_worker.push_guard import GitSettings, with_git_settings
 from ma_worker.skills import CODEX_OPTIONS
 from ma_worker.win_job import ManagedProcess, spawn_managed_process
 
@@ -100,6 +103,14 @@ def _windows_sandbox_choice() -> str | None:
         if any("windows_sandbox" in name and value for name, value in features.items()):
             return "unelevated"
     return ""
+
+
+def push_guard_override(settings: GitSettings) -> list[str]:
+    """Per-run options that bring the push guard to commands where the user's `shell_environment_policy` drops
+    variables of the environment."""
+    if not settings or "shell_environment_policy" not in (_user_config() or {}):
+        return []
+    return ["-c", f"shell_environment_policy.set.GIT_CONFIG_PARAMETERS={json.dumps(with_git_settings('', settings))}"]
 
 
 def windows_sandbox_override() -> list[str]:
@@ -255,9 +266,10 @@ def _latest_rollout_quota() -> tuple[list[QuotaWindow], str | None]:
 
 
 
-async def _app_server_quota(exe: str) -> list[QuotaWindow]:
-    """Read the experimental account endpoint without opening a thread or making a model request."""
-    managed = None
+async def _app_server_account(exe: str) -> tuple[list[QuotaWindow], Identity | None]:
+    """The quota and whose account it is, from the official app-server's `account/*` methods: no thread is opened and no
+    model is asked. An older Codex that knows only the first one still gives the quota."""
+    managed, windows, whose = None, [], None
     try:
         async with asyncio.timeout(APP_SERVER_QUOTA_TIMEOUT_SEC):
             managed = await spawn_managed_process(
@@ -290,15 +302,20 @@ async def _app_server_quota(exe: str) -> list[QuotaWindow]:
             await response(1)
             await send({"method": "initialized"})
             await send({"id": 2, "method": "account/rateLimits/read"})
-            return parse_codex_rate_limits((await response(2)).get("rateLimits"))
+            windows = parse_codex_rate_limits((await response(2)).get("rateLimits"))
+            await send({"id": 3, "method": "account/read", "params": {"refreshToken": False}})
+            account = (await response(3)).get("account")
+            if isinstance(account, dict) and account.get("type") == "chatgpt":
+                whose = identity_from(email=account.get("email"), plan=account.get("planType"))
     except (OSError, RuntimeError, ValueError, TimeoutError):
-        return []
+        pass
     finally:
         if managed is not None:
             try:
                 await managed.terminate_tree()
             finally:
                 managed.close_handle()
+    return windows, whose
 
 
 CODEX_USAGE_FIELDS = (
@@ -356,10 +373,12 @@ class CodexCliAdapter(ExecutorAdapter):
     async def probe_account(self) -> ExecutorAccount:
         source = "codex login status"
         exe = shutil.which(self.codex_bin) or self.codex_bin
-        windows = await _app_server_quota(exe)
+        windows, whose = await _app_server_account(exe)
         if windows:
             now = utc_now_iso()
-            return account_result("codex app-server", "subscription", windows=windows, checked_at=now, observed_at=now)
+            return account_result(
+                "codex app-server", "subscription", windows=windows, checked_at=now, observed_at=now, identity=whose,
+            )
         output, error = await read_account_cli([exe, "login", "status"], merge_stderr=True)
         if error:
             return account_result(source, error=error)
@@ -535,7 +554,10 @@ class CodexCliAdapter(ExecutorAdapter):
     ) -> ExecutionHandle:
         cmd = self.build_command(invocation, force_fresh=force_fresh)
         at = 3 if cmd[2:3] == ["resume"] else 2
-        cmd[at:at] = self.servers_off("ma-broker", *([ENV_MCP_NAME] if invocation.env_mcp is None else []))
+        cmd[at:at] = [
+            *self.servers_off("ma-broker", *([ENV_MCP_NAME] if invocation.env_mcp is None else [])),
+            *push_guard_override(invocation.push_guard),
+        ]
         prompt_text = with_summary_instructions(invocation, prompt_text)
         is_resume = not force_fresh and bool(invocation.resume_session_id and invocation.followup_prompt)
         sub_env = self._launch_env(invocation)

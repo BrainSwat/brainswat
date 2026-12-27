@@ -24,6 +24,7 @@ import ipaddress
 import json
 import os
 import secrets
+import socket
 import threading
 import time
 from dataclasses import dataclass
@@ -39,6 +40,8 @@ if TYPE_CHECKING:
 
 COOKIE_NAME = "ma_operator"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+# What this computer is called in the address of a page that is ours; an address in numbers and `*.localhost` are, too.
+OWN_NAMES = frozenset({"localhost", socket.gethostname().partition(".")[0].lower()})
 # Routes the Broker app authenticates itself; the gate must not interfere with them.
 SELF_AUTHENTICATED_PREFIXES = ("/api/v1/worker/", "/api/v1/brain/", "/api/v1/dashboard/", "/git/")
 # Set in the ASGI scope, where no client can put it, for a request that the gate for phones let through
@@ -268,8 +271,9 @@ def from_local_studio_page(cfg: "BrokerConfig", headers: dict[str, str], scheme:
 def from_another_site(method: str, path: str, headers: dict[str, str], scheme: str = "http") -> bool:
     """Whether a browser sent this for a web page that is not ours. Programs, which state none of it, are not judged.
 
-    * A name with a dot is a DNS name, and whoever owns one can point it at this computer to pass as our own page. We are
-      reached by address or by a name of this computer.
+    * Whoever owns a DNS name can point it at this computer to pass as our own page, and so can somebody in the same
+      network with a name without a dot, for which Windows asks everybody there. We are reached by address or by the
+      name of this computer.
     * A browser names the page's origin with every change, and with ``Sec-Fetch-Site`` whether a request is its own site's.
       Another port of this computer is another page too: a project's own server may run there.
     * A link from elsewhere may open Studio, as a page of its own, but nothing under ``/api/``: reading has effects as
@@ -279,7 +283,7 @@ def from_another_site(method: str, path: str, headers: dict[str, str], scheme: s
         host = urlsplit(f"//{headers.get('host', '')}").hostname or ""
     except ValueError:
         return True
-    if "." in host and not host.endswith(".localhost"):
+    if host and host not in OWN_NAMES and not host.endswith(".localhost"):
         try:
             ipaddress.ip_address(host)
         except ValueError:
@@ -306,7 +310,7 @@ def decide(
 ) -> AuthDecision:
     """Authorize one request. ``headers`` must have lower-cased names."""
     if local_only and from_another_site(method, path, headers, scheme):
-        return AuthDecision(403, "Refused: this request comes from another web page, not from BrainSwat's own")
+        return AuthDecision(403, "Refused: this request comes from another web page, not from BrainSwat's own. Open it at 127.0.0.1 or localhost")
     if path in PUBLIC_PATHS or path.startswith(SELF_AUTHENTICATED_PREFIXES):
         return ALLOW
 

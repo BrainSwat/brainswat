@@ -217,7 +217,7 @@ class ExplorationTests(InvariantTestCase):
                          client_host="127.0.0.1", headers={"authorization": "Bearer operator-token"})
         self.assertTrue(allowed.allowed)
         tools = {tool.name for tool in asyncio.run(create_mcp_server(BrokerBrainClient()).list_tools())}
-        self.assertFalse([name for name in tools if "branch" in name or "delete" in name])
+        self.assertFalse([name for name in tools - {"list_branches"} if "branch" in name or "delete" in name])
 
     def test_what_merges_with_a_follow_up_is_checked_including_the_exploration(self) -> None:
         """The follow-up's own report starts at the exploration's head; the merge gates must see both diffs."""

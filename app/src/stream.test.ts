@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { hub, type FromHub, type Listener, type ToHub } from "./stream";
+import { FROM_NOW, hub, type FromHub, type Listener, type ToHub } from "./stream";
 
 it("one stream serves every window: each hears of its own project, and is told when it may have missed something", () => {
   const opened: { after: number; on: Listener }[] = [];
@@ -29,4 +29,16 @@ it("one stream serves every window: each hears of its own project, and is told w
   expect([a.take(), late.take().length]).toEqual([[], 1]);
   opened[0]!.on.link(true, true); // it was gone for a while
   expect(b.take()).toEqual([{ up: true, missed: true }]);
+});
+
+it("a window without a project lists them all: it hears of every one, and nothing that was before", () => {
+  let opened: { after: number; on: Listener } | undefined;
+  const join = hub((_, after, on) => { opened = { after, on }; return () => undefined; });
+  const heard: FromHub[] = [];
+  const port = { postMessage: (message: FromHub) => void heard.push(message), onmessage: null as MessagePort["onmessage"] };
+  join(port);
+  port.onmessage!.call(port as unknown as MessagePort, { data: { project: null, after: FROM_NOW } satisfies ToHub } as MessageEvent);
+  expect(opened!.after).toBe(FROM_NOW);
+  for (const project_id of ["a", "b", "_global"]) opened!.on.event({ event: "run.created", data: JSON.stringify({ project_id, seq: 3 }) }, false);
+  expect(heard.filter((m) => m.sent).length).toBe(3);
 });

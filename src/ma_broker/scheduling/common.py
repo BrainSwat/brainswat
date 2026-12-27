@@ -44,6 +44,7 @@ class PolicyViolationError(PermissionError):
 ACTIONABLE_EVENT_TYPES = frozenset(
     {
         "brain.message",
+        "branch.fetched",  # only when no call of the planner waited for it any more (F100)
         "task.submitted",
         "task.needs_decision",
         "task.policy_blocked",
@@ -90,7 +91,9 @@ def event_decision_fields(evt: dict[str, Any], *, message_text_limit: int = 2000
         return {
             "message_id": payload["message_id"],
             "run_id": payload["run_id"],
-            "text": message_text(payload["text"])[:message_text_limit],
+            # F91: an answer to the planner's own questions goes whole
+            "text": message_text(payload["text"])[:None if payload.get("in_reply_to") else message_text_limit],
+            **({"in_reply_to": payload["in_reply_to"]} if payload.get("in_reply_to") else {}),
             **({"files": payload["files"]} if payload.get("files") else {}),  # how many the operator added (F84)
             **({"conversation_id": payload["conversation_id"]} if payload.get("conversation_id") else {}),
         }
@@ -101,6 +104,16 @@ def event_decision_fields(evt: dict[str, Any], *, message_text_limit: int = 2000
     if event_type == "executor.paused":
         return {key: payload[key] for key in ("node_id", "agent_id", "category", "detail") if key in payload}
     return {}
+
+
+# F100, another branch of the source (`source_branches.py`): what a TaskSpec says about it, the Worker's capability to limit
+# only what the executor wrote and not what the merged branch brought, and our branch that holds one fetched commit.
+TASK_BRANCH_FIELDS = ("from_branch", "merge_branch")
+BRANCH_CAPABILITY = "task.other_branch"
+
+
+def pin_branch(project_id: str, commit: str) -> str:
+    return f"agent/{project_id}/_branch/{commit[:12]}"
 
 
 class StateConflictError(ValueError):

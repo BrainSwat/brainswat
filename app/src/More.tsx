@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { agentName, type Desk } from "./Actions";
-import { api, q, useRead } from "./api";
+import { api, q } from "./api";
 import { T } from "./i18n";
 import { LetIn } from "./LetIn";
 import { fetchNewest, syncUrl } from "./newest";
@@ -10,6 +10,7 @@ import type { Project, Schedule, Snapshot, SyncPlan, Tailnet, TimerRule } from "
 import { stageOf } from "./tailnetText";
 import { useAct, useCopy, useSay } from "./ui";
 import { sure, Select } from "./controls";
+import { useRead } from "./query";
 
 /* ---------------- newest code ---------------- */
 
@@ -142,13 +143,13 @@ export function AddComputer({ snap, known, tailnet, onTailscale }: { snap: Snaps
     : T("用 Tailscale 最省事：两台电脑登录同一个账号，点一下就能加入。", "Tailscale is the easiest way: sign in to the same account on both computers, then join with one click.")}</p>
     <div className="acts"><button onClick={onTailscale}>{on ? T("看 Tailscale", "See Tailscale") : T("用 Tailscale 连接", "Connect with Tailscale")}</button></div></>;
   const byCommand = (rest: ReactNode) => (easy ? <details open={issued !== null || undefined}><summary>{T("不用 Tailscale", "Without Tailscale")}</summary>{rest}</details> : rest);
-  if (local) return <><h3>{T("加一台电脑", "Add a computer")}</h3>{easy}
+  if (local) return <>{easy}
     {byCommand(<LetIn says={T("要用命令加入，BrainSwat 得先接受局域网里的连接。", "To join with a command, BrainSwat has to accept connections from the local network first.")}
       application={T("Windows 应用不接受局域网里的连接，请用 Tailscale。", "The Windows application accepts no connections from the local network; use Tailscale.")} />)}</>;
   const joined = issued && known > issued.before;
   // The address this page was opened at is one the other computer can reach, unless it is this computer's own.
   const own = /^(localhost|127\.|\[::1\])/.test(location.hostname);
-  return <><h3>{T("加一台电脑", "Add a computer")}</h3>{easy}
+  return <>{easy}
     {byCommand(joined ? <div className="st ok"><i /><span>{T("新电脑已经加入。", "The new computer has joined.")}</span></div> : !issued
       ? <><p className="h">{T("那台电脑要先装好 BrainSwat 和它要用的 Agent。", "Install BrainSwat and the agents it should use on that computer first.")}</p>
         <div className="acts"><button disabled={busy} onClick={() => void act(async () => {

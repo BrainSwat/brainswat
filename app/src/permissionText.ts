@@ -152,6 +152,6 @@ export function ranText(p: TaskPermission): string {
 
 /** Where a task stands when that is about permission, instead of its plain status. */
 export function permissionStatus(task: { status: string; permission?: TaskPermission }): string | null {
-  if (task.status === "QUEUED" && task.permission?.waiting) return answerable(task.permission.waiting) ? T("等你允许", "Waits for your permission") : T("现在开始不了", "Cannot start now");
+  if (task.status === "QUEUED" && task.permission?.waiting) return answerable(task.permission.waiting) ? T("等你允许", "Needs your permission") : T("现在开始不了", "Cannot start now");
   return task.status === "NEEDS_DECISION" && task.permission?.needs ? T("权限不够，停下了", "Stopped, needs more permission") : null;
 }

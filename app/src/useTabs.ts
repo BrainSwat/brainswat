@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { EMPTY, restore, type Layout } from "./tabs";
+import { CANVAS, EMPTY, HOME, PROJECTS, restore, show, type Layout } from "./tabs";
 
 // Kept per window and project (sessionStorage), never for all windows: two windows may show the same project differently.
-const keyOf = (projectId: string) => `bswat-tabs:${projectId}`;
+const keyOf = (projectId: string) => (projectId ? `bswat-tabs:${projectId}` : "bswat-tabs");
+const kept = (projectId: string) => restore(sessionStorage.getItem(keyOf(projectId)), projectId ? EMPTY : HOME);
 
-/** The tabs of the middle: each project has its own, and a reload of the window finds them again. */
-export function useTabs(projectId: string | null): [Layout, (how: (now: Layout) => Layout) => void] {
+/** The tabs of the middle: each project has its own, as has the window without one, and a reload of the window finds them again.
+    `enter`: before the window goes to a project, or to none; the list one came from does not lie over it then. */
+export function useTabs(projectId: string | null): [layout: Layout, set: (how: (now: Layout) => Layout) => void, enter: (projectId: string | null) => void] {
   const [all, setAll] = useState<Record<string, Layout>>({});
-  const found = useMemo(() => (projectId ? restore(sessionStorage.getItem(keyOf(projectId))) : EMPTY), [projectId]);
-  const layout = (projectId && all[projectId]) || found;
-  const set = useCallback((how: (now: Layout) => Layout) => {
-    if (!projectId) return;
-    setAll((now) => { const before = now[projectId] ?? found, next = how(before); return next === before ? now : { ...now, [projectId]: next }; });
-  }, [projectId, found]);
-  useEffect(() => { if (projectId) sessionStorage.setItem(keyOf(projectId), JSON.stringify(layout)); }, [projectId, layout]);
-  return [layout, set];
+  const id = projectId ?? "";
+  const found = useMemo(() => kept(id), [id]);
+  const layout = all[id] ?? found;
+  const change = useCallback((id: string, how: (now: Layout) => Layout, found?: Layout) =>
+    setAll((now) => { const before = now[id] ?? found ?? kept(id), next = how(before); return next === before ? now : { ...now, [id]: next }; }), []);
+  const set = useCallback((how: (now: Layout) => Layout) => change(id, how, found), [id, found]);
+  const enter = useCallback((to: string | null) => change(to ?? "", (l) => (!to ? show(l, PROJECTS.id) : l.on.includes(PROJECTS.id) ? show(l, CANVAS.id) : l)), []);
+  useEffect(() => sessionStorage.setItem(keyOf(id), JSON.stringify(layout)), [id, layout]);
+  return [layout, set, enter];
 }

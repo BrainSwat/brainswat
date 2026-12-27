@@ -42,6 +42,8 @@ for (const p of {json.dumps(FILES)}) vm.runInContext(fs.readFileSync(p, "utf8"),
 Promise.resolve(vm.runInContext({runner}, ctx))
   .then((out) => process.stdout.write(JSON.stringify(out)));
 """
+    if NODE_BIN is None:
+        raise unittest.SkipTest("Node.js is not installed here")
     proc = subprocess.run([NODE_BIN, "-e", script], capture_output=True, encoding="utf-8", check=False, timeout=15)
     if proc.returncode != 0:
         raise AssertionError(f"Node script failed (rc={proc.returncode}):\n{proc.stderr}\n{proc.stdout}")

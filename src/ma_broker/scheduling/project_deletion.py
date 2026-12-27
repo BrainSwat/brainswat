@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ma_core.config import utc_now_iso
+from ma_git.worktree_manager import extended_path
 
 from ma_broker.scheduling.common import StateConflictError
 from ma_broker.scheduling.lifecycle import OPEN_RUN_STATUSES
@@ -64,7 +65,7 @@ def _remove_tree(path: Path) -> str | None:
         function(failed_path)
 
     try:
-        shutil.rmtree(path, onexc=retry_writable)
+        shutil.rmtree(extended_path(path), onexc=retry_writable)
     except OSError as exc:
         return f"{type(exc).__name__}: {exc}"
     return None
@@ -267,8 +268,9 @@ class ProjectDeletionMixin:
             "SELECT diag_id FROM merge_checks WHERE project_id = ? AND diag_id IS NOT NULL"
             " UNION SELECT diag_id FROM run_checks WHERE project_id = ? AND diag_id IS NOT NULL"
             " UNION SELECT diag_id FROM node_diagnostics WHERE json_valid(payload_json)"
-            " AND json_extract(payload_json, '$.project_id') = ?",
-            (project_id, project_id, project_id),
+            " AND (json_extract(payload_json, '$.project_id') = ?"
+            " OR kind = 'fetch_code' AND json_extract(payload_json, '$.code[0].project_id') = ?)",
+            (project_id, project_id, project_id, project_id),
         )]
         report_keys = [row[0] for row in conn.execute(
             "SELECT json_extract(report_json, '$.idempotency_key') FROM attempts"
@@ -318,6 +320,11 @@ class ProjectDeletionMixin:
         for table in tables:
             if "project_id" in columns[table]:
                 conn.execute(f"DELETE FROM {table} WHERE project_id = ?", (project_id,))
+        conn.execute(
+            "DELETE FROM broker_meta WHERE key IN (?, ?, ?)",
+            (f"upstream_job:{project_id}", f"places_change:{project_id}", f"team_waits:{project_id}"),
+        )
+        self._drop_code_holds_in_tx(conn, project_id)
         conn.execute("DELETE FROM projects WHERE project_id = ?", (project_id,))
 
     def _remove_project_files(self, project_id: str) -> list[dict[str, str]]:

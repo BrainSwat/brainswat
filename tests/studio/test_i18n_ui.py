@@ -58,6 +58,8 @@ ALL_STUDIO_JS_FILES = STEP1_JS_FILES + STEP2_JS_FILES
 
 
 def _run_node(script: str) -> dict:
+    if NODE_BIN is None:
+        raise unittest.SkipTest("Node.js is not installed here")
     proc = subprocess.run([NODE_BIN, "-e", script], capture_output=True, encoding="utf-8", check=False, timeout=15)
     if proc.returncode != 0:
         raise AssertionError(f"Node script failed (rc={proc.returncode}):\n{proc.stderr}\n{proc.stdout}")

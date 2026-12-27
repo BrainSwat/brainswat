@@ -19,6 +19,8 @@ export function parseEvent(block: string): Sent {
 }
 export const isRefusal = (res: Response): boolean => res.status === 401 && Boolean(res.headers.get("WWW-Authenticate")?.includes("ma-studio"));
 
+/** `after` for a page that knows of no event, as without a project: what happened before is no news to it. */
+export const FROM_NOW = Number.MAX_SAFE_INTEGER;
 const CATCH_UP_MS = 1000;
 const CATCH_UP_MOST = 200; // the server sends no more than this of what happened before; there may have been more
 /** Every event after `after`, of one project or of all, until the returned function is called; `late` is what is sent right after
@@ -58,15 +60,15 @@ export function stream(projectId: string | null, after: number, on: Listener): (
   return () => stop.abort();
 }
 
-/** What a window tells the worker: the project it shows and the last event it knows of, "?" to hear whether the worker lives, null
- *  when it stops listening. The worker always answers. */
-export type ToHub = { project: string; after: number } | "?" | null;
+/** What a window tells the worker: the project it shows (null: none, it lists all of them) and the last event it knows of, "?" to
+ *  hear whether the worker lives, null when it stops listening. The worker always answers. */
+export type ToHub = { project: string | null; after: number } | "?" | null;
 export interface FromHub { sent?: Sent; late?: boolean; up?: boolean; missed?: boolean; refused?: boolean }
 
 /** The worker's side. A browser opens six connections to a server over HTTP/1.1, for all its windows together, and a stream keeps
  *  one for good: with one for each window the sixth window left none for anything else, and every window stood still. */
 export function hub(open: typeof stream = stream): (port: Pick<MessagePort, "postMessage" | "onmessage">) => void {
-  const windows = new Map<object, { project: string; after: number; tell: (message: FromHub) => void }>();
+  const windows = new Map<object, { project: string | null; after: number; tell: (message: FromHub) => void }>();
   const last = new Map<string, number>(); // the newest event of each project
   let from: number | null = null; // where the stream began; null before the first window
   let up: boolean | undefined;
@@ -74,7 +76,7 @@ export function hub(open: typeof stream = stream): (port: Pick<MessagePort, "pos
     event: (sent, late) => {
       const { project_id: project, seq } = JSON.parse(sent.data ?? "{}") as { project_id?: string; seq?: number };
       if (project && seq) last.set(project, seq);
-      for (const w of windows.values()) if (!project || project === "_global" || project === "_system" || project === w.project) w.tell({ sent, late });
+      for (const w of windows.values()) if (!project || project === "_global" || project === "_system" || w.project === null || project === w.project) w.tell({ sent, late });
     },
     link: (now, missed) => { up = now; for (const w of windows.values()) w.tell({ up, missed: missed || w.after < from! }); },
     refused: () => { for (const w of windows.values()) w.tell({ refused: true }); },
@@ -86,7 +88,7 @@ export function hub(open: typeof stream = stream): (port: Pick<MessagePort, "pos
       if (data === "?") { tell({}); return; }
       windows.set(port, { ...data, tell });
       // What happened between its own reading and now went to the other windows only.
-      tell({ up, missed: up && (last.get(data.project) ?? 0) > data.after });
+      tell({ up, missed: up && (data.project === null || (last.get(data.project) ?? 0) > data.after) });
       if (from === null) { from = data.after; open(null, from, on); }
     };
   };

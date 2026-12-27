@@ -9,6 +9,8 @@
 | 两台都是你自己的电脑，都装 BrainSwat | [用 Tailscale 配对](#用-tailscale-配对)：点几下就好，不用敲命令 |
 | 那台只是干活的机器，或者不能用 Tailscale | [用命令加入](#1-让服务端能被访问) |
 
+**要准备：** 两台电脑都开着。配对：两台都装 BrainSwat 0.6.0 或更新的版本，一个免费的 Tailscale 账号。用命令加入：在另一台电脑上能打开终端，装好了 Git。
+
 ## 用 Tailscale 配对
 
 [Tailscale](https://tailscale.com) 是把你自己的电脑互相连上的免费软件，两台电脑不在同一个网络也行。配对以后，一台电脑上的任务可以交给另一台的 Agent 做。
@@ -38,7 +40,7 @@ Windows 上如果写着「Windows 防火墙没有放行」，点「允许别的�
 - **安装、登录和更新**：Agent 和 BrainSwat 都要到那台电脑上去装、去登录、去更新。
 - **分开**：来帮忙的那台点「离开」，会先做完手上的任务；派活的那台在「电脑」里点「移除这台电脑」，会立刻断开。对方不在线也能分开，它连上时就知道了。
 
-点「停用」只是暂停，配对都留着。Tailscale 本身不受影响。
+在「Tailscale」那张卡片的 ⋯ 里点「停用」只是暂停，配对都留着。Tailscale 本身不受影响。
 
 下面是用命令加入的办法。那边运行一个小程序，叫 **Worker**，它连到运行 BrainSwat 的电脑（服务端），代码也从那里拿，所以不用自己克隆。用 Windows 安装包装的 BrainSwat 不能这样当服务端，它只接受本机连接和上面的配对；服务端要[用命令行安装](../quickstart.md#1-安装)。
 
@@ -69,7 +71,7 @@ bswat service install --port 8443 --data-dir ~/ma-data --network-mode tailscale 
   tailscale up --accept-dns=false --accept-routes=false --advertise-exit-node=false
   ```
 
-「电脑」→「检查网络」会告诉你别的电脑能不能连到这台，不能时该怎么办。
+「电脑」里，运行 BrainSwat 的那台右边的「⋯」→「检查网络」会告诉你别的电脑能不能连到这台，不能时该怎么办。
 
 不要把端口直接开放到公网。两种都用不了时，见[用 HTTPS 反向代理](remote-access.md#用-https-反向代理)。
 
@@ -78,14 +80,14 @@ bswat service install --port 8443 --data-dir ~/ma-data --network-mode tailscale 
 **Linux 或 WSL：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.sh | bash
 ```
 
 **Windows：** 先装 [Git for Windows](https://git-scm.com/download/win)，再在 PowerShell 里运行，不需要管理员权限：
 
 ```powershell
 git config --global core.longpaths true
-irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.ps1 | iex
 ```
 
 然后重开 PowerShell。它把 BrainSwat 和自带的 Python 装到 `C:\bswat`，而不是你的用户目录，因为 Codex 在 Windows 上用单独的沙箱账户运行命令，读不到用户目录。
@@ -94,13 +96,13 @@ irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 
 
 ## 3. 加入
 
-1. 在服务端打开「电脑」，在「加一台电脑」下面点「生成加入命令」。命令里写的是你打开页面用的地址，所以要用第 1 步的地址打开页面。
+1. 在服务端打开「电脑」，点「添加电脑」，再点「生成加入命令」。命令里写的是你打开页面用的地址，所以要用第 1 步的地址打开页面。
 2. 点「复制」，在另一台电脑上运行。10 分钟内有效，只能用一次。页面上会遮住里面的配对码，**命令不要出现在截图里**。
 3. 「电脑」里会显示「新电脑已经加入。」另一台电脑上的终端窗口不要关，关掉后 Worker 就停了。以后启动只要运行 `bswat-worker`。
 
 服务端在 WSL 里、没有改过启动方式（上表第一行）时，「电脑」里不会给出命令。到旧版界面里生成：左下角「设置」→「旧版界面」→「搭建」→「＋ 接入一台机器」，「外部访问 Broker URL」填 `http://127.0.0.1:8443`。
 
-「电脑」里列出每台电脑上的 Agent，在这里就能「安装」和「更新」。登录不行：要在那台电脑上，用运行 Worker 的那个用户，执行这里写的命令。
+[「电脑」](computers.md)里列出每台电脑上的 Agent，在这里就能「安装」和「更新」，也能「让它加入」正在用的项目。登录不行：要在那台电脑上，用运行 Worker 的那个用户，执行「怎么登录」里的命令。
 
 那台电脑有什么妨碍干活的地方，比如某个文件夹里的文件没法替换，会写在它的名字下面。处理好以后点「重新检查」。
 
@@ -112,7 +114,7 @@ irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 
 
 ## 打开那台电脑上的项目
 
-代码在另一台电脑上时，打开项目时在「本机或 Git 地址」旁边选那台电脑，填完整路径，点「看一下这个文件夹」。它会说明哪些内容会带过来，然后再点「打开项目」。
+代码在另一台电脑上时，打开项目时，在「文件夹」下面的「在哪台电脑上」选那台电脑，写完整路径，点「加上」。它会说明哪些内容带不过来，然后再点「打开项目」。这样的文件夹只能单独打开。
 
 - Git 仓库带过来的是当前检出的提交，没提交的改动不带。普通文件夹做成一次快照，按其中的 `.gitignore` 排除。原来的文件夹不会变。
 - 「交付」会把结果送回去。Git 仓库只更新 `agent/integration` 分支。**普通文件夹会覆盖属于项目的文件**，别的文件不动。
@@ -137,3 +139,9 @@ irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 
 | 两个 Agent 重名 | 在旧版界面的「节点中心」里点「改名」。同名的 Agent 会抢同一批任务 |
 
 「电脑」里的「移除这台电脑」让它退出，它上面的文件都还在。
+
+## 接下来
+
+- [电脑和上面的 Agent](computers.md)：每台电脑能做什么，上面的 Agent 怎么样
+- [服务器和容器](environments.md)：用一台机器，但不在那里装 Agent
+- [升级](upgrade-and-backup.md#其他机器上的-worker)：让另一台电脑保持同样的版本

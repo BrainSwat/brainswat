@@ -2,7 +2,7 @@
 
 [English](../../en/guides/permissions.md) · 中文
 
-每个任务按一档权限运行：
+给每个 Agent 定好，它在你的电脑上能做到哪一步。每个任务按一档权限运行：
 
 | 档 | 能做什么 | 适合 |
 | --- | --- | --- |
@@ -50,9 +50,28 @@ Agent 会停下来，说明缺什么。上限内由规划者调高一档；超�
 
 在 Ubuntu 或 WSL 上，`sudo apt install bubblewrap socat` 之后重启 BrainSwat，Claude Code 的限制就生效了。原生 Windows 上 Claude Code 没有这种沙箱。
 
+## 推送到 GitHub 等外部地址
+
+除了「完全放开」，任务里的命令不能把代码推送到 GitHub 或别的外部地址，即使你在那台电脑上保存了 Git 登录；用这个登录拉取代码、安装私有依赖不受影响。Agent 会看到推送被拒绝和原因。交出成果是你的事：用工作台里的「交付」。
+
+这是防误操作的护栏，不是墙：
+
+- 执意要推的 Agent 能自己把它去掉。
+- 它只管 Git。环境变量里的 `GH_TOKEN`、`GITHUB_TOKEN` 会传给任务里的命令（私有依赖可能要用），`gh` 用它自己的登录：两者仍能在 GitHub 上建 PR、发版本。不想给，就别在启动 BrainSwat 的环境里放它们。
+- 三种少见的写法要 Git 2.54 或更新才拦得住：单独设了推送地址（`pushurl`）；你自己的 Git 设置里写了 `pushInsteadOf`；SSH 短地址不是以 `git@` 开头。
+- Claude Code 装了 `bubblewrap` 和 `socat` 时，那台电脑的 Git 要 2.31 或更新，否则不起作用。
+
+不想依赖它，就在 GitHub 上打开分支保护，或者换一个只能读的登录。
+
 ## 要知道的
 
 - 临时目录（例如 `/tmp`）在各档下都可以写。
 - 验收命令由 BrainSwat 自己运行，不受这里限制。
 - 连到服务器、Docker、WSL 的环境权限是另一套，见[服务器和容器](environments.md#选谁可以用)。
 - 某台电脑上的 BrainSwat 太旧时，任务按它自己的设置运行，任务详情里会写明；「完全放开」要先升级那台电脑。
+
+## 接下来
+
+- [安全说明](../../../SECURITY.md)（英文）：BrainSwat 能保护什么、不能保护什么
+- [服务器和容器](environments.md)：到别的机器上的权限
+- [隐私和数据](privacy-and-data.md)：什么会离开你的电脑

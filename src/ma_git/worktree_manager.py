@@ -13,7 +13,9 @@ import stat
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass, field
+from collections import Counter
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -21,6 +23,7 @@ from ma_core.security import NAMED_SECRET_PATTERNS
 from ma_core.task_scope import scope_matches
 from ma_git.commit_text import AUTHOR, commit_message
 from ma_git.git_http_gateway import configure_cross_platform_git_repo
+from ma_git.transfer import TransferError, Watch, connection_lost, run_transfer
 
 
 logger = logging.getLogger(__name__)
@@ -30,6 +33,8 @@ GLOBAL_FORBIDDEN_PATHS = (
     ".collab/reports/**",
 )
 MAX_HYGIENE_FINDINGS = 50
+SET_HEAD_TIMEOUT_SEC = 60
+HALF_PACK_KEPT_SEC = 3600
 _HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
@@ -102,13 +107,16 @@ def _remove_read_only(remove: Any, path: str, exc: BaseException) -> None:
     remove(path)
 
 
+def extended_path(path: Path) -> Path:
+    """The form in which Windows also takes paths of more than 260 characters. The last component stays as it is:
+    resolving a junction would lead to its target."""
+    full = os.path.abspath(path)
+    return Path("\\\\?\\" + full) if os.name == "nt" and not full.startswith("\\\\") else path
+
+
 def remove_tree(path: Path, *, retries: int = 4) -> bool:
     """Delete a directory (or a link in its place) without git; return whether its path is absent afterwards."""
-    # Keep the last component intact: resolving a junction would delete its target.
-    if os.name == "nt":
-        full = os.path.abspath(path)
-        if not full.startswith("\\\\"):
-            path = Path("\\\\?\\" + full)
+    path = extended_path(path)
     for attempt in range(retries):
         try:
             link = _link_info(path)
@@ -208,6 +216,30 @@ def ensure_cache_excludes(repo_dir: Path) -> bool:
     return True
 
 
+def _remove_half_packs(repo: Path) -> None:
+    """What a fetch leaves behind that was killed or lost its line: as large as what had come, and never used again."""
+    for left in (repo / ".git" / "objects" / "pack").glob("tmp_pack_*"):
+        try:
+            if time.time() - left.stat().st_mtime > HALF_PACK_KEPT_SEC:  # a younger one may be another git's
+                left.chmod(stat.S_IWRITE | stat.S_IREAD)
+                left.unlink()
+        except OSError:
+            pass
+
+
+def _move_into_place(new: Path, place: Path) -> None:
+    if place.is_dir():
+        place.rmdir()  # empty, or this raises: nothing of anybody's is overwritten
+    for tries in range(20):
+        try:
+            new.rename(place)
+            return
+        except PermissionError:  # Windows: a scanner holds a file that was just written
+            if tries == 19:
+                raise
+            time.sleep(0.1)
+
+
 class WorktreeManager:
     """Manages short-path isolated Worktrees (`<local_root>/wt/<short_key>`) per task attempt."""
 
@@ -217,31 +249,54 @@ class WorktreeManager:
         self.repos_dir.mkdir(parents=True, exist_ok=True)
         self.worktrees_dir.mkdir(parents=True, exist_ok=True)
 
-    def ensure_base_repo(self, project_id: str, remote_url: str, *, git_env: dict[str, str] | None = None) -> Path:
+    def ensure_base_repo(
+        self, project_id: str, remote_url: str, *, git_env: dict[str, str] | None = None, watch: Watch | None = None,
+        stall_sec: float | None = None, lock: AbstractContextManager[Any] | None = None,
+    ) -> Path:
+        """Bring everything the Broker has of a project into this computer's repository of it, however long the line needs
+        (`run_transfer`). One call per project at a time. Others may work in the repository meanwhile: `lock` is held for
+        the moments in which this writes its configuration."""
         base_dir = self.repos_dir / project_id
-        if not (base_dir / ".git").exists():
-            res = subprocess.run(
-                ["git", "clone", remote_url, str(base_dir)],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=git_env,
-                check=False,
+        lock = lock or nullcontext()
+        # A new one is made beside its place and moved there when it is complete: no half of a repository ever stands there.
+        new = None if (base_dir / ".git").exists() else self.repos_dir / f".{project_id}.new"
+        repo = new or base_dir
+        with lock:
+            if new is not None:
+                if not remove_tree(new):
+                    raise RuntimeError(f"What is left of an earlier download could not be deleted: {new}")
+                made = subprocess.run(
+                    ["git", "init", "--quiet", str(new)], capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", env=git_env, check=False,
+                )
+                if made.returncode != 0:
+                    raise RuntimeError(f"git init failed for {project_id}: {made.stderr.strip()}")
+            _git(repo, "remote", "set-url" if new is None else "add", "origin", remote_url)
+            configure_cross_platform_git_repo(repo, is_bare=False)
+            ensure_cache_excludes(repo)
+        if new is None:
+            _remove_half_packs(repo)
+        try:
+            fetch = run_transfer(
+                ["git", "-C", str(repo), "fetch", "--progress", "--prune", "origin"],
+                env=os.environ if git_env is None else git_env, watch=watch, stall_sec=stall_sec,
             )
-            if res.returncode != 0:
-                raise RuntimeError(f"git clone failed for {project_id}: {res.stderr.strip()}")
-            configure_cross_platform_git_repo(base_dir, is_bare=False)
-        else:
-            _git(base_dir, "remote", "set-url", "origin", remote_url)
-            fetch_res = _git(base_dir, "fetch", "origin", "--prune", env=git_env)
-            if fetch_res.returncode != 0:
-                raise RuntimeError(f"git fetch failed for {project_id}: {fetch_res.stderr.strip()}")
-            head_res = _git(base_dir, "remote", "set-head", "origin", "--auto", env=git_env)
-            if head_res.returncode != 0:
-                logger.warning("Could not update origin/HEAD for %s: %s", project_id, head_res.stderr.strip())
-            configure_cross_platform_git_repo(base_dir, is_bare=False)
-        ensure_cache_excludes(base_dir)
+            if fetch.returncode != 0:
+                words = f"git fetch failed for {project_id}: {fetch.stderr}"
+                raise TransferError("lost", words) if connection_lost(fetch.stderr) else RuntimeError(words)
+        except Exception:
+            if new is not None:
+                remove_tree(new)  # git cannot go on with half a download; the next one begins from zero
+            raise
+        with lock:
+            try:
+                head = _git(repo, "remote", "set-head", "origin", "--auto", env=git_env, timeout=SET_HEAD_TIMEOUT_SEC)
+                if head.returncode != 0:
+                    logger.warning("Could not update origin/HEAD for %s: %s", project_id, head.stderr.strip())
+            except subprocess.TimeoutExpired:
+                logger.warning("Could not update origin/HEAD for %s in time", project_id)
+            if new is not None:
+                _move_into_place(new, base_dir)
         return base_dir
 
     @staticmethod
@@ -258,7 +313,7 @@ class WorktreeManager:
         self,
         *,
         project_id: str,
-        remote_url: str,
+        remote_url: str | None,
         task_id: str,
         attempt_no: int,
         agent_id: str,
@@ -267,7 +322,8 @@ class WorktreeManager:
         resume_from_local_attempt: int | None = None,
         git_env: dict[str, str] | None = None,
     ) -> tuple[Path, str]:
-        base_dir = self.ensure_base_repo(project_id, remote_url, git_env=git_env)
+        """`remote_url` None: the project's repository was brought up to date just now."""
+        base_dir = self.ensure_base_repo(project_id, remote_url, git_env=git_env) if remote_url else self.repos_dir / project_id
         wt_path = self.short_worktree_path(project_id, task_id, attempt_no)
         branch = f"agent/{project_id}/{task_id}/{agent_id}-a{attempt_no}"
 
@@ -337,11 +393,12 @@ class WorktreeManager:
             )
 
     def prepare_detached_worktree(
-        self, *, project_id: str, remote_url: str, name: str, branch: str, commit: str,
+        self, *, project_id: str, remote_url: str | None, name: str, branch: str, commit: str,
         git_env: dict[str, str] | None = None,
     ) -> Path:
-        """Check out `commit` (the head of `branch` on the Broker) detached, for a read-only merge check (B22)."""
-        base_dir = self.ensure_base_repo(project_id, remote_url, git_env=git_env)
+        """Check out `commit` (the head of `branch` on the Broker) detached, for a read-only merge check (B22).
+        `remote_url` as in `prepare_worktree`."""
+        base_dir = self.ensure_base_repo(project_id, remote_url, git_env=git_env) if remote_url else self.repos_dir / project_id
         head = _git(base_dir, "rev-parse", "--verify", f"origin/{branch}^{{commit}}")
         if head.returncode != 0 or head.stdout.strip() != commit:
             raise RuntimeError(f"Branch '{branch}' is not at the expected commit {commit[:12]}")
@@ -450,6 +507,42 @@ class WorktreeManager:
             )
         return stats
 
+    def _own_changes(
+        self, wt_path: Path, base_commit: str, merged_commit: str, changed: list[ChangedFileStat],
+    ) -> tuple[list[ChangedFileStat], set[str], set[tuple[str, int]]]:
+        """F100: of a work tree that merges `merged_commit` into `base_commit`, what its executor wrote: the files that
+        neither side has like this, with the lines neither side has. A file that branch did not change counts whole, so
+        undoing a newer change of the project does not pass as brought along. Also returns the paths the branch changed,
+        and the lines (path, number) that it does not have."""
+        shared = _git(wt_path, "merge-base", base_commit, merged_commit).stdout.strip() or merged_commit
+        listed = _git(wt_path, "diff", "--name-only", "--no-renames", "-z", shared, merged_commit).stdout
+        brought = set(filter(None, listed.split("\0")))
+        differs: dict[str, int] = {}
+        for entry in _git(wt_path, "diff", "--numstat", "--no-renames", "-z", merged_commit).stdout.split("\0"):
+            if entry:
+                _, deleted, path = entry.split("\t", 2)
+                differs[path] = int(deleted) if deleted.isdigit() else 0
+        new_here = {(path, line) for path, line, _ in _added_diff_lines(self._patch(wt_path, merged_commit))}
+        added = Counter(
+            path for path, line, _ in _added_diff_lines(self._patch(wt_path, base_commit)) if (path, line) in new_here
+        )
+        own = []
+        for item in changed:
+            paths = {item.path, item.previous_path or item.path}
+            if not paths <= brought:
+                own.append(item)
+            elif not paths.isdisjoint(differs):
+                own.append(replace(
+                    item, additions=added[item.path], deletions=min(item.deletions, differs.get(item.path, 0)),
+                ))
+        return own, brought, new_here
+
+    @staticmethod
+    def _patch(wt_path: Path, commit: str) -> str:
+        return _git(
+            wt_path, "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--dst-prefix=b/", commit,
+        ).stdout
+
     def run_hygiene_checks(
         self,
         *,
@@ -462,8 +555,15 @@ class WorktreeManager:
         max_added_bytes: int = MAX_ADDED_BYTES,
         scope_paths: list[str] | None = None,
         require_clean_git_diff: bool = False,
+        merged_commit: str | None = None,
     ) -> HygieneResult:
+        """`merged_commit`: the other branch of the source this task merges in or started from (F100). What it brought is
+        not the executor's, so it is neither limited here nor among `changed_files`; the Broker shows it to whoever
+        accepts the task."""
         changed = self.collect_changed_files(wt_path, base_commit)
+        brought: set[str] = set()
+        if merged_commit:
+            changed, brought, new_here = self._own_changes(wt_path, base_commit, merged_commit, changed)
         total_add = sum(c.additions for c in changed)
         total_del = sum(c.deletions for c in changed)
 
@@ -519,12 +619,10 @@ class WorktreeManager:
             findings.extend({"path": path, "reason": "outside_allowed_paths"} for path in added_outside[:20])
 
         # Scan added lines in diff for secret patterns
-        diff_res = _git(
-            wt_path, "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv",
-            "--dst-prefix=b/", base_commit,
-        )
         secret_hits = 0
-        for path, line, added_line in _added_diff_lines(diff_res.stdout):
+        for path, line, added_line in _added_diff_lines(self._patch(wt_path, base_commit)):
+            if path in brought and (path, line) not in new_here:
+                continue
             rules = [name for name, pattern in NAMED_SECRET_PATTERNS if pattern.search(added_line)]
             if rules:
                 secret_hits += 1

@@ -44,6 +44,14 @@ describe("which line an event runs along", () => {
   });
 });
 
+describe("the mark on a line", () => {
+  const bad = (kind: Line["kind"]): Line => ({ id: "l", d: "", kind, agent: "x", state: { is: "bad", n: 1 } });
+  it("a task that failed has one, a command that failed on an environment has none", () => {
+    expect(lines.lookOf(bad("project"))?.glyph).toBeTruthy();
+    expect(lines.lookOf(bad("other"))).toBeNull();
+  });
+});
+
 describe("what a screen reader is told", () => {
   const ask = (id: string, kind = "review"): InboxItem => ({ kind, run_id: "r", task_id: id, task_title: id, actions: [] });
   it("what ended and what waits for the operator, never a step on the way", () => {

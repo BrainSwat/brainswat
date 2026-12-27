@@ -4,21 +4,21 @@
 
 <h1 align="center">BrainSwat</h1>
 
-<p align="center"><strong>你的订阅，你的机器，一支队伍。</strong></p>
+<p align="center"><strong>一张画布，组建你的 AI 研发团队。</strong></p>
 
-<p align="center">开源的智能体开发环境（ADE），让多个编程 Agent 协同完成开发任务。</p>
+<p align="center">给一个目标，Claude Code、Codex 等分头干活。做没做好，你的测试说了算。</p>
 
 <p align="center">
-  <a href="https://github.com/BrainSwat/brainswat-beta/actions/workflows/ci.yml"><img src="https://github.com/BrainSwat/brainswat-beta/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/BrainSwat/brainswat-beta/releases"><img src="https://img.shields.io/github/v/release/BrainSwat/brainswat-beta?include_prereleases&label=release&labelColor=333333&color=FF6B00" alt="Latest release" /></a>
+  <a href="https://github.com/BrainSwat/brainswat/actions/workflows/ci.yml"><img src="https://github.com/BrainSwat/brainswat/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/BrainSwat/brainswat/releases"><img src="https://img.shields.io/github/v/release/BrainSwat/brainswat?include_prereleases&label=release&labelColor=333333&color=FF6B00" alt="Latest release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-666666?labelColor=333333" alt="Apache-2.0 license" /></a>
   <img src="https://img.shields.io/badge/runs%20on-Linux%20%7C%20WSL%20%7C%20Windows-666666?labelColor=333333" alt="Runs on Linux, WSL and Windows" />
 </p>
 
 <p align="center">
   <a href="docs/zh/quickstart.md"><strong>快速上手</strong></a> ·
-  <a href="docs/zh/reference/features.md">功能</a> ·
-  <a href="#文档">文档</a> ·
+  <a href="docs/zh/faq.md">常见问题</a> ·
+  <a href="docs/zh/README.md">文档</a> ·
   <a href="CHANGELOG.md">更新记录</a> ·
   <a href="README.md">English</a>
 </p>
@@ -31,19 +31,21 @@
   <br /><sub>工作台：一个目标拆成了四个任务。图里的 Agent 是用脚本演示的。</sub>
 </p>
 
-BrainSwat 写给已经在用编程 Agent、想让几个 Agent 一起做一件事的开发者。它用你自己的账号，在你的一台或几台电脑上运行 Claude Code、Codex、Antigravity 等 Agent。你说要做什么，其中一个 Agent 当规划者，拆成任务、分派下去、审查结果。能不能通过，由你项目自己的验收命令决定；你交付之前，你的分支不会动。
+BrainSwat 写给已经在用编程 Agent、想让几个 Agent 一起做一件事的开发者。它用你自己的账号，在你自己的电脑上运行 Claude Code、Codex、Antigravity 等 Agent。其中一个当规划者，把目标拆成任务，分派下去，审查结果。能不能通过，由你项目自己的验收命令决定；你交付之前，你的分支不会动。
 
 > [!NOTE]
-> 公开内测版。支持 Linux、WSL 和 Windows。直接在 Windows 上运行是新功能：Antigravity 和 OpenCode 这样完成过任务，Codex 和 Claude Code 还没有；Windows 11 没有测过。macOS 也没有测过。
+> 公开测试版。它在 WSL 上开发，每天在用。直接在 Windows 上运行比较新，macOS 还没有真人用过，见[在哪些系统上试过什么](#系统)。
 
 ## 安装
 
-**Windows 10 或 11**：在[发布页](https://github.com/BrainSwat/brainswat-beta/releases)下载 `BrainSwat-<版本>-setup.exe`，双击安装。不需要终端、Python、Git 或管理员权限。安装包没有签名，Windows 可能会提醒你，[这时怎么做](docs/zh/guides/windows-app.md#安装)。
+**Windows 10 或 11**：在[发布页](https://github.com/BrainSwat/brainswat/releases)下载 `BrainSwat-<版本>-setup.exe`，双击安装。不需要终端、Python、Git 或管理员权限。Agent 和代码在 WSL 里的话，它[可以在那里运行](docs/zh/guides/windows-app.md#在-wsl-里运行)。安装包没有签名，Windows 可能会提醒你，[这时怎么做](docs/zh/guides/windows-app.md#安装)。
 
-**Linux 或 WSL**，需要 git 2.25 以上：
+**macOS 14 或更新**：在同一页下载，苹果芯片选 `BrainSwat-<版本>-macos-arm64.dmg`，Intel 选 `-macos-x86_64.dmg`。这是早期版本，还没有真人用过。它没有苹果的签名，macOS 第一次会拦下它，[这样打开](docs/zh/guides/macos-app.md#第一次打开)。
+
+**Linux**，或者在 WSL 里不用 Windows 程序，需要 git 2.25 以上：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.sh | bash
 ```
 
 装完终端找不到 `bswat` 时，照脚本最后几行说的做，再重开终端。然后启动：
@@ -52,29 +54,53 @@ curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/insta
 bswat service install --port 8443 --data-dir ~/ma-data
 ```
 
-在浏览器里打开 <http://127.0.0.1:8443>。macOS 上同一个脚本也许能用，但没有人测过。想在 Windows 上用命令行安装，见[快速上手](docs/zh/quickstart.md#1-安装)。
+再打开 <http://127.0.0.1:8443>。
 
-## 开始使用
+你要有一个 Agent 的账号。还没安装也没关系，BrainSwat 会帮你安装和登录。接着看[快速上手](docs/zh/quickstart.md)，一直走到第一次交付。
 
-1. **打开项目**：一个文件夹，或者一个 Git 地址。BrainSwat 找出你的 Agent；还没有的话，帮你安装和登录。
-2. **说要做什么**，比如「加一个深色模式开关」。
-3. **看等你决定的改动**，批准，或者打回重做。
-4. **交付**：合入你的分支、开 PR，或者把文件写回去。
+## 会发生什么
 
-[快速上手](docs/zh/quickstart.md)一步一步带你走一遍。没有账号时，`bswat demo` 用模拟 Agent 演示一个任务从头到尾的过程（只有命令行版有）。
+没有账号也能看：点「先看一个示例」，或者运行 `bswat demo`。两个示例 Agent 做一个小项目。它们说的话和写的代码是事先准备好的，任务、验收和合入都是真的。它会打印（有省略）：
+
+```console
+$ bswat demo
+...
+[3/5] The planner made 3 tasks: Lose no cent; Add a tip; Use it from the command line.
+      Add a tip: passed (... exit code 0), merged as 243fe3fa3d0b.
+      Lose no cent: failed the check 1 time, was sent back and then passed (... exit code 0), merged as 27e8fbcdd4cc.
+      Use it from the command line: passed (... exit code 0), merged as 036d363adbd7.
+[4/5] The batch is COMPLETED: 3 of 3 tasks merged.
+```
+
+1. **目标**是「分账一分不差，能加小费，能在命令行里算」。规划者把它拆成三个任务：两个可以马上开始，第三个要等它们做完。
+2. **每个 Agent 用自己的一份代码。** 其中一个在除不尽时算错了，项目的测试发现了，把输出交回给它，它又改了一次。
+3. **`main` 没有动过。** 通过的改动在 BrainSwat 自己的分支上，等你点「交付」。
+
+换成你自己的项目也一样：打开它，说要做什么，看等你决定的改动，交付。
+
+## 适合你吗
+
+| 适合 | 不用它更好 |
+| --- | --- |
+| 目标能拆成几块 | 只改一小处：直接用你的 Agent 更快 |
+| 你在用几家的 Agent，要在几个窗口之间搬文字 | 你想盯着每一处修改 |
+| 有测试、构建或代码规范检查，能判断做得对不对 | 信不过的代码：它不是沙箱 |
+| 你有几台电脑，或者想在手机上接着看 | 给一个团队共用：它只有一个使用者，没有账号 |
+
+规划者拆任务和审查也要用额度。更多回答见[常见问题](docs/zh/faq.md)。
 
 ## 它做什么
 
-- **规划和审查**：规划者能自己决定多少由你选：先问你、有风险才问、全程自己决定。
-- **自己验收**：BrainSwat 自己运行你的验收命令，看退出码。Agent 说「测过了」不算数。
-- **不动你的分支**：每个任务用自己的一份代码。通过的改动先合到单独的分支上，等你交付。
-- **几台电脑一起用**：Windows、WSL 和 Linux 上的 Agent 可以做同一个项目。
-- **看着额度**：每个 Agent 的卡片显示还剩多少，派活时会考虑进去。
-- **限制每个 Agent**：能做到什么程度由你定，从只读到完全放开；哪一条保证不了，会告诉你。
+- **[规划和审查](docs/zh/guides/brain-and-autonomy.md)**：规划者能自己决定多少由你选：先问你、有风险才问、全程自己决定。
+- **[自己验收](docs/zh/guides/verification.md)**：BrainSwat 自己运行你的验收命令，看退出码。Agent 说「测过了」不算数。
+- **[你说交付才交付](docs/zh/quickstart.md#6-交付)**：合入你的分支、开 PR、推到新分支，或者写回普通文件夹。
+- **[限制每个 Agent](docs/zh/guides/permissions.md)**：从只读到完全放开；哪一条保证不了，会告诉你。
+- **[几台电脑一起用](docs/zh/guides/add-a-machine.md)**：Windows、WSL 和 Linux 上的 Agent 可以做同一个项目。
+- **[看着额度](docs/zh/guides/computers.md#登录信息和额度)**：每个 Agent 的卡片显示还剩多少，派活时会考虑进去。
 
 完整列表见[功能全书](docs/zh/reference/features.md)。
 
-## 支持的 Agent
+## Agent
 
 | Agent | 能规划 | 能执行任务 |
 | --- | --- | --- |
@@ -84,39 +110,35 @@ bswat service install --port 8443 --data-dir ~/ma-data
 | DeepSeek Harness | 能 | 能（[目前试过什么](docs/zh/guides/acp-agents.md#deepseek-harness)） |
 | OpenCode、WorkBuddy 和[其他 Agent](docs/zh/guides/acp-agents.md) | 不能 | 能 |
 
-BrainSwat 用你自己的账号运行各厂商的官方命令行，不保存它们的登录信息，不收集遥测数据。
+BrainSwat 用你自己的账号运行各厂商的官方命令行，不保存它们的登录信息，不收集遥测数据。什么会发到哪里，见[隐私和数据](docs/zh/guides/privacy-and-data.md)。
 
-Agent 和验收命令在你的电脑上用你的用户权限运行，四档权限不等于完整的沙箱。什么会发到哪里，见[隐私和数据](docs/zh/guides/privacy-and-data.md)。用在重要的项目之前，请先读[安全说明](SECURITY.md)（英文）和[账号与厂商条款](docs/zh/guides/brain-and-autonomy.md#账号与厂商条款)。
+**Agent 和验收命令在你的电脑上用你的用户权限运行，** 四档权限不等于完整的沙箱。用在重要的项目之前，请先读[安全说明](SECURITY.md)（英文）和[账号与厂商条款](docs/zh/guides/brain-and-autonomy.md#账号与厂商条款)。
+
+## 系统
+
+| 系统 | 试过什么 |
+| --- | --- |
+| WSL | 全部功能都在这里开发，每天在用 |
+| Linux | 和 WSL 上是同一个程序，测试在 GitHub 的 Ubuntu 机器上也通过；还没有在不带 WSL 的电脑上亲手从头用过一遍 |
+| Windows 10 | 安装包，以及用 Antigravity 和 OpenCode 做完整批任务；还没用 Codex 和 Claude Code 做过 |
+| Windows 11 | 在一台电脑上安装和用过，还没有从说目标走到交付 |
+| macOS | 还没有真人用过。[应用](docs/zh/guides/macos-app.md)的 Intel 版在 GitHub 的一台 Mac 上自动跑过，能把示例做到交付；苹果芯片版用同一份代码编译，还没有启动过 |
+| 两台电脑 | 维护者让自己两台电脑上的 Agent 一起干过活 |
+| 手机 | 用手机大小的浏览器试过，没有在真的手机上试过 |
 
 ## 文档
 
-| 文档 | 内容 |
-| --- | --- |
-| [快速上手](docs/zh/quickstart.md) | 从安装到第一次交付 |
-| [用工作台干活](docs/zh/guides/workbench.md) | 画布、对话、标签、窗口、快捷键 |
-| [规划者和自主程度](docs/zh/guides/brain-and-autonomy.md) | 由谁规划、三档自主程度、厂商条款 |
-| [四档权限](docs/zh/guides/permissions.md) | Agent 能做什么、什么时候会问你、各个 Agent 保证得了什么 |
-| [验收和审查](docs/zh/guides/verification.md) | 验收命令、项目依赖、让另一个 Agent 审查 |
-| [Windows 应用](docs/zh/guides/windows-app.md) | 安装、右下角的图标、更新、数据、卸载 |
-| [加一台电脑](docs/zh/guides/add-a-machine.md) | Linux、WSL 和 Windows |
-| [从手机或外面访问](docs/zh/guides/remote-access.md) | 手机、局域网、Tailscale 和 HTTPS |
-| [接入其他 Agent](docs/zh/guides/acp-agents.md) | OpenCode、WorkBuddy、DeepSeek Harness 等 |
-| [一个项目，几个地方的代码](docs/zh/guides/several-places.md) | 几个仓库和文件夹合成一个项目，一起交付 |
-| [GitHub 和其他 Git 网站](docs/zh/guides/connect-github.md) | 打开仓库、交付成 PR |
-| [查看文件](docs/zh/guides/preview-files.md) | 图片、文档、网页和 Office 文件 |
-| [技能](docs/zh/guides/skills.md) | 教 Agent 怎么做某一类事，选给谁用 |
-| [定时开工](docs/zh/guides/scheduled-runs.md) | 到点自动开始一批任务 |
-| [几种做法都试试](docs/zh/guides/explorations.md) | 几个 Agent 用不同做法做同一件事，只合入你选的那个 |
-| [服务器和容器](docs/zh/guides/environments.md) | 让 Agent 在 SSH 主机、Docker 和 WSL 里运行命令 |
-| [隐私和数据](docs/zh/guides/privacy-and-data.md) | 什么会发到哪里、数据存在哪、怎么删掉 |
-| [升级与备份](docs/zh/guides/upgrade-and-backup.md) | 从 0.5 到 0.6、退回去、后台运行 |
-| [故障排查](docs/zh/guides/troubleshooting.md) | 常见问题、诊断包 |
-| [功能全书](docs/zh/reference/features.md) · [命令和参数](docs/zh/reference/cli.md) | 完整参考 |
-| [CHANGELOG](CHANGELOG.md) · [ROADMAP](docs/ROADMAP.md) | 更新记录与开发计划 |
+**[所有页面，按你想做的事找](docs/zh/README.md)**
 
-## 参与开发
+- [快速上手](docs/zh/quickstart.md)：从安装到第一次交付
+- [概念](docs/zh/concepts.md)：各部分怎么配合，五分钟看完
+- [故障排查](docs/zh/guides/troubleshooting.md)：看到了什么，该怎么办
+- [命令和参数](docs/zh/reference/cli.md)
+- [更新记录](CHANGELOG.md)（英文）和[路线图](docs/zh/roadmap.md)
 
-见 [CONTRIBUTING.md](CONTRIBUTING.md) 和[架构说明](docs/architecture.md)（都是英文）。问题请提交到 [Issues](https://github.com/BrainSwat/brainswat-beta/issues/new/choose)。
+## 求助和参与
+
+哪里不对，或者哪里看不懂，请[告诉我们](.github/SUPPORT.md)：在 BrainSwat 里点「设置」→「反馈问题」，或者[发 issue](https://github.com/BrainSwat/brainswat/issues/new/choose)。欢迎代码、更正，以及我们没有的系统上的结果：照 [CONTRIBUTING.md](CONTRIBUTING.md) 五行命令就能从克隆走到测试通过，[架构说明](docs/architecture.md)讲它怎么工作（都是英文）。
 
 ## 许可证
 

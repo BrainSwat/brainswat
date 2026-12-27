@@ -11,7 +11,7 @@
 > 下文与现在的实现不同的地方：
 >
 > - Worker 连接（§4）：Worker 每 3 秒（内置 Worker 每 2 秒）经 HTTP(S) 调用 `/claim` 拉取任务；`/api/v1/worker/stream` 是 SSE（GET），Broker 用它提醒 Worker 立刻拉取一次，信号里不带任务内容，断开时只是退回定时拉取；没有 WebSocket。
-> - MCP 工具（§2）以 `src/ma_brain/mcp_server.py` 为准，本文没有的是：`retry_task`（默认接着上一轮的代码改，`from_base` 才是从任务的起始提交重做）、`reply_to_operator`（回复操作员的对话）、`get_capacity`（各执行者的额度窗口与能否领任务）、`finish_run`、`remember_note` / `forget_note`（项目笔记）、`get_brain_instructions`（交互式会话取自己的说明）。返回默认是精简视图。
+> - MCP 工具（§2）以 `src/ma_brain/mcp_server.py` 为准，本文没有的是：`retry_task`（默认接着上一轮的代码改，`from_base` 才是从任务的起始提交重做）、`reply_to_operator`（回复操作员的对话）、`ask_operator`（在对话里列出选项让操作员选）、`get_capacity`（各执行者的额度窗口与能否领任务）、`finish_run`、`remember_note` / `forget_note`（项目笔记）、`get_brain_instructions`（交互式会话取自己的说明）。返回默认是精简视图。
 > - 任务字段名以 [09](09-concepts.md) 为准：`target_agent`（旧名 `target_worker` 已移除）。任务还可以带 `explore: true` 与 `base_from_task`（探索任务）、`permission_level`（权限档位）。
 > - 只有需要 Brain 做决定的事件才会唤醒它，其余事件在 Broker 里过滤掉；等待本身不消耗 Brain 的调用。
 > - Mode B（Event Driver）已实现但默认关闭；无人值守由 Worker 逐轮唤起的托管 Brain 承担，见 [Brain 和自主档位](zh/guides/brain-and-autonomy.md)。

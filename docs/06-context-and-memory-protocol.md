@@ -70,7 +70,7 @@ Claude 拆解并下发 `TaskSpec` 时，禁止只扔一句模糊的自然语言�
 
 ## 4. 紧凑反馈与防上下文膨胀规则（本机执行器 → Claude）
 
-为了保证远端 Claude 在 50+ 任务的长周期无人值守中依然头脑清晰、Token 消耗线性可控，所有回传信息遵循**三层渐进披露（Progressive Disclosure）**原则：
+为了保证远端 Claude 在 50+ 任务的长周期无人值守中依然头脑清晰、Token 消耗线性可控，所有回传信息遵循**三层渐进披露（Progressive Disclosure）** 原则：
 
 ```mermaid
 flowchart LR

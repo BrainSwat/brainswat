@@ -4,6 +4,8 @@ English · [中文](../../zh/guides/explorations.md)
 
 When you cannot tell which approach is better, let several agents try one each and choose afterwards. An ordinary task is merged once it is approved, and tasks that change the same files wait for one another. An **exploration** is not merged and does not wait.
 
+**You need** a project with a team. Two agents of different vendors give more different answers than one.
+
 ## Start
 
 Ask for it in the conversation, for example: "Let two agents each try a way to speed up the search. Use explorations, so that nothing is merged." The orchestrator hands them out.
@@ -25,3 +27,8 @@ BrainSwat never deletes an exploration's code by itself. For one you do not want
 ## Not tried yet
 
 This has been tried with the built-in stand-in agent, not yet from start to end with real agents.
+
+## Next
+
+- [Checks and review](verification.md): how a task is judged
+- [The orchestrator](brain-and-autonomy.md): who hands the tasks out

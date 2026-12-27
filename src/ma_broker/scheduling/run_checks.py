@@ -1,10 +1,12 @@
 """B100 ②: the closing check of a run.
 
-When every task of a run has finished and at least one of them brought a merge commit to the integration branch, a
-project with `land_verification_commands` does not complete the run yet (a run that merged nothing completes at once,
-B127: the check would verify nothing new). The run enters VERIFYING and one Worker runs those
-commands (the full verification) on the integration head, through the same `verify_merge` diagnostic as post-merge
-verification, so any Worker can run it. A pass completes the run. A failure puts the run back to ACTIVE with an
+When every task of a run has finished and at least one of them brought a merge commit to the integration branch, the run
+does not complete yet (a run that merged nothing completes at once, B127: the check would verify nothing new). It enters
+VERIFYING and one Worker runs the project's landing commands (the full verification) on the integration head, through the
+same `verify_merge` diagnostic as post-merge verification, so any Worker can run it. A project without landing commands
+gets its default ones: two tasks that each pass can break together, and no delivery may be the first to find out. Those
+are left out where they passed on the very same files already (`_already_passed_in_tx`), so that a batch of one task, or
+of tasks one after the other, runs nothing twice. A pass completes the run. A failure puts the run back to ACTIVE with an
 actionable `run.verification_failed` event: the Brain adds fix tasks to the same run, bounded by its attempt budget,
 or finishes the run with a reason when the failure is unrelated to the run's changes. Until the integration head moves,
 the run waits for one of those and is never re-checked at the same commit. A paused run waits for its resume, and the
@@ -23,7 +25,7 @@ from ma_broker.scheduling.common import TERMINAL_TASK_STATUSES, StateConflictErr
 from ma_broker.scheduling.dispatch import _WORKER_STALE_AFTER_SEC
 from ma_broker.scheduling.lifecycle import OPEN_RUN_STATUSES
 from ma_broker.scheduling.merge_checks import (
-    DEFAULT_COMMAND_TIMEOUT_SEC, DEFAULT_PREPARE_TIMEOUT_SEC, MERGE_CHECK_GRACE_SEC,
+    DEFAULT_COMMAND_TIMEOUT_SEC, DEFAULT_PREPARE_TIMEOUT_SEC, MERGE_CHECK_GRACE_SEC, failed_checks, merge_check_commands,
 )
 from ma_core.config import utc_now_iso
 from ma_core.messages import tr
@@ -31,7 +33,6 @@ from ma_core.messages import tr
 # Invariant 7: this many failed closing checks since the run's last resume pause it with its circuit open.
 MAX_FAILED_RUN_CHECKS = 3
 CHECKING_RUN_STATUSES = ("ACTIVE", "PLANNING")
-FAILED_DETAIL_CHARS = 800
 _FALLBACK_REASON_TEXT = {
     "offline": "it is offline",
     "retired": "it is retired",
@@ -40,22 +41,17 @@ _FALLBACK_REASON_TEXT = {
 }
 
 
-def closing_check_commands(project_cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    """The full verification a project runs at the end of a run: its explicit landing commands, nothing else."""
-    return list(project_cfg.get("land_verification_commands") or [])
+def closing_check_commands(project_cfg: dict[str, Any], own: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """What is run on the merged code at the end of a run: the project's landing commands, else the default ones. Default
+    commands of which none is required check nothing. `own`: the default that the operator chose for this run (F54)."""
+    if land := project_cfg.get("land_verification_commands"):
+        return list(land)
+    commands = list(own or project_cfg.get("default_verification_commands") or [])
+    return commands if any(command.get("required", True) for command in commands) else []
 
 
-def _failed_checks(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        {
-            "name": c.get("name"),
-            "exit_code": c.get("exit_code"),
-            # Test runners print their summary last.
-            "detail": str(c.get("detail") or "")[-FAILED_DETAIL_CHARS:],
-        }
-        for c in checks
-        if not c.get("passed") and c.get("exit_code", 0) is not None
-    ]
+def _place_of(command: dict[str, Any]) -> tuple[str, str]:
+    return command["cmd"], command.get("cwd_relative") or "."
 
 
 class RunChecksMixin:
@@ -71,7 +67,7 @@ class RunChecksMixin:
         if run_status not in OPEN_RUN_STATUSES:
             return False, None
         project = self.get_project(project_id)
-        commands = closing_check_commands(project["config"])
+        commands = self._closing_commands_in_tx(conn, project["config"], run_id)
         commit = project.get("integration_commit")
         if not commands or not commit or not self._run_merged_work_in_tx(conn, run_id):
             return False, None
@@ -95,6 +91,21 @@ class RunChecksMixin:
                 return False, {
                     "check_id": latest["check_id"], "commit": commit, "node_id": latest["node_id"], "status": "PASSED",
                 }
+        if not project["config"].get("land_verification_commands"):
+            passed = self._already_passed_in_tx(conn, project, run_id, commit)
+            commands = [command for command in commands if _place_of(command) not in passed]
+            if not commands:
+                if not latest or latest["status"] == "PASSED":
+                    return False, None
+                # B227: an earlier check failed, and what came after it has passed everything there is to check here.
+                check_id, now = f"rc-{uuid.uuid4().hex[:10]}", utc_now_iso()
+                summary = "Every command of the closing check had already passed on these files"
+                conn.execute(
+                    "INSERT INTO run_checks (check_id, project_id, run_id, status, commit_sha, result_json, created_at, finished_at)"
+                    " VALUES (?, ?, ?, 'PASSED', ?, ?, ?, ?)",
+                    (check_id, project_id, run_id, commit, self.storage.dumps({"summary": summary}), now, now),
+                )
+                return False, {"check_id": check_id, "status": "PASSED", "commit": commit, "summary": summary}
         if run_status not in CHECKING_RUN_STATUSES:
             return True, None  # paused: resuming the run starts the check
         checks_so_far = conn.execute("SELECT COUNT(*) FROM run_checks WHERE run_id = ?", (run_id,)).fetchone()[0]
@@ -169,6 +180,33 @@ class RunChecksMixin:
         self._pending_merge_signals.append((node_id, diag_id))
         return True, None
 
+    def _closing_commands_in_tx(self, conn, config: dict[str, Any], run_id: str) -> list[dict[str, Any]]:
+        run = conn.execute("SELECT verification_json FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+        return closing_check_commands(config, self.storage.loads(run["verification_json"], None) if run else None)
+
+    def _already_passed_in_tx(self, conn, project: dict[str, Any], run_id: str, commit: str) -> set[tuple[str, str]]:
+        """The commands (with their folder) that the harness has passed on exactly the files of `commit`: in an accepted
+        task of the run that already held everything there is now, or in the check of the merge that made it."""
+        project_id, passed = project["project_id"], set()
+        tree = self._tree(project_id, commit)
+        for row in conn.execute(
+            "SELECT t.spec_json, a.report_json FROM tasks t JOIN attempts a ON a.task_id = t.task_id AND a.attempt_no = t.attempt_no"
+            " WHERE t.run_id = ? AND t.status = 'ACCEPTED' AND t.merge_commit IS NOT NULL", (run_id,),
+        ).fetchall():
+            report = self.storage.loads(row["report_json"], {}) or {}
+            head = (report.get("git") or {}).get("head_commit")
+            if not tree or not head or self._tree(project_id, head) != tree:
+                continue
+            fine = {result["name"] for result in report.get("verification_results") or [] if result.get("passed") and not result.get("skipped")}
+            commands = (self.storage.loads(row["spec_json"], {}).get("verification") or {}).get("commands") or []
+            passed |= {_place_of(command) for command in commands if command["name"] in fine}
+        for row in conn.execute(
+            "SELECT t.spec_json FROM merge_checks m JOIN tasks t ON t.task_id = m.task_id"
+            " WHERE m.project_id = ? AND m.candidate_commit = ? AND m.status = 'PASSED'", (project_id, commit),
+        ).fetchall():
+            passed |= {_place_of(command) for command in merge_check_commands(project["config"], self.storage.loads(row["spec_json"], {}))}
+        return passed
+
     def _pick_closing_check_node_in_tx(
         self, conn, *, preferred_node_id: str | None, require_prepare: bool,
     ) -> tuple[str | None, str | None]:
@@ -212,13 +250,14 @@ class RunChecksMixin:
 
     def _run_check_skipped_in_tx(self, conn, project_id: str, run_id: str) -> bool:
         """B127: the project has a closing check, and the run's accepted tasks merged nothing for it to verify."""
-        return bool(closing_check_commands(self.get_project(project_id)["config"])) and conn.execute(
+        return bool(self._closing_commands_in_tx(conn, self.get_project(project_id)["config"], run_id)) and conn.execute(
             "SELECT 1 FROM tasks WHERE run_id = ? AND status = 'ACCEPTED' LIMIT 1", (run_id,),
         ).fetchone() is not None and not self._run_merged_work_in_tx(conn, run_id)
 
     def _resettle_resumed_run_in_tx(self, conn, *, project_id: str, run_id: str, events: list[dict[str, Any]]) -> None:
         """A resumed run whose tasks all finished starts its closing check now; nothing else would wake it."""
-        if not closing_check_commands(self.get_project(project_id)["config"]) or not self._run_merged_work_in_tx(conn, run_id):
+        config = self.get_project(project_id)["config"]
+        if not self._closing_commands_in_tx(conn, config, run_id) or not self._run_merged_work_in_tx(conn, run_id):
             return
         self._complete_run_if_settled_in_tx(
             conn, project_id=project_id, run_id=run_id, now=utc_now_iso(), events=events,
@@ -276,7 +315,7 @@ class RunChecksMixin:
                 closing_check={**closing, "status": "PASSED"},
             )
             return
-        failed = _failed_checks(checks)
+        failed = failed_checks(checks)
         self._close_run_check_in_tx(conn, check["check_id"], "FAILED", {"failed_checks": failed})
         conn.execute("UPDATE runs SET status = 'ACTIVE' WHERE run_id = ? AND status = 'VERIFYING'", (run_id,))
         failures = conn.execute(

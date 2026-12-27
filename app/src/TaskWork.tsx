@@ -10,6 +10,7 @@ import type { Command, Level, TaskDetail, TaskEvent } from "./types";
 import { useAct, useSay } from "./ui";
 import { DROP, sure, Select } from "./controls";
 import { isUndone } from "./flow";
+import { handover, startText, type Start } from "./startText";
 
 const askedFor = (p: Record<string, any>): Level | undefined => LEVELS.find((level) => level === (p.needs_permission ?? p.digest?.needs_permission)?.level);
 
@@ -20,7 +21,7 @@ export function step(ev: TaskEvent, name: (id: string) => string): { text: strin
   const why = ev.summary ? T(`：${ev.summary}`, `: ${ev.summary}`) : "";
   const say = (zh: string, en: string, tone: "" | "ok" | "wait" = "") => ({ text: T(zh, en), tone });
   switch (ev.event_type) {
-    case "task.created": return say(`交给 ${who}`, `Given to ${who}`);
+    case "task.created": { const from = startText(p.start); return say(`交给 ${who}${from && `，${from}`}`, `Given to ${who}${from && `, ${from}`}`); }
     case "task.approved": return say("你同意开始", "You gave the go-ahead");
     case "task.permission_granted": return LEVELS.includes(p.level) ? say(`你允许了「${levelName(p.level)}」`, `You allowed “${levelName(p.level)}”`) : null;
     case "task.leased": return say(`${who} 开始做第 ${ev.attempt_no} 次`, `${who} started attempt ${ev.attempt_no}`);
@@ -40,7 +41,7 @@ export function step(ev: TaskEvent, name: (id: string) => string): { text: strin
     case "task.quota_stuck": return say(`${who} 额度用完`, `${who} is out of quota`, "wait");
     case "task.quota_wait_released": return say("额度恢复，继续排队", "Quota is back, queued again");
     case "task.merge_verifying": return say("合入前再跑一遍验收", "Running the checks on the merged code");
-    case "task.merge_conflict": return say("和别的改动冲突", "Conflicts with other changes", "wait");
+    case "task.merge_conflict": return p.kind === "post_merge_verification" ? say("单独通过，和别的改动合到一起后验收没过", "Passes alone, but not together with the other changes", "wait") : say("和别的改动冲突", "Conflicts with other changes", "wait");
     case "task.undone": return say("已撤销，它的改动去掉了", "Undone: its change is out again");
     case "task.undo_stopped": return p.action === "RESTORE" ? say("没能放回来，什么都没变", "It could not be put back; nothing was changed", "wait") : say("没撤成，什么都没变", "It was not undone; nothing was changed", "wait");
     case "task.accepted": return p.restored ? say("放回来了", "Put back", "ok") : p.exploration ? say("探索已收下，没有合入", "Exploration accepted, not merged", "ok") : say("已批准并合入", "Approved and merged", "ok");
@@ -55,8 +56,8 @@ export function step(ev: TaskEvent, name: (id: string) => string): { text: strin
 
 const RESULT: Record<string, [string, string]> = {
   SUCCESS: ["做完了", "finished"], FAILED_EXECUTOR: ["没做成", "failed"], FAILED_VERIFICATION: ["验收没过", "checks failed"], BLOCKED: ["卡住了", "blocked"],
-  NEEDS_DECISION: ["要你决定", "needed a decision"], RUNNING: ["进行中", "running"], LEASED: ["刚开始", "starting"], CANCELLED: ["已取消", "cancelled"],
-  FAILED_POLICY: ["被规则拦下", "stopped by a rule"], FAILED_ENVIRONMENT: ["环境出错", "environment error"], TIMED_OUT: ["超时", "timed out"], EXPIRED: ["失去联系", "lost contact"], ABANDONED: ["中途停下", "stopped midway"],
+  NEEDS_DECISION: ["要你决定", "needed a decision"], BLOCKED_NEEDS_DECISION: ["要你决定", "needed a decision"], RUNNING: ["进行中", "running"], LEASED: ["刚开始", "starting"], CANCELLED: ["已取消", "cancelled"],
+  FAILED_POLICY: ["被规则拦下", "stopped by a rule"], FAILED_HYGIENE: ["被规则拦下", "stopped by a rule"], DROPPED: ["放弃了", "dropped"], FAILED_ENVIRONMENT: ["环境出错", "environment error"], TIMED_OUT: ["超时", "timed out"], EXPIRED: ["失去联系", "lost contact"], LEASE_EXPIRED: ["失去联系", "lost contact"], ABANDONED: ["中途停下", "stopped midway"],
 };
 const LOGS: Record<string, [string, string]> = { "prompt.md": ["给它的完整要求", "Everything it was told"], "transcript.log": ["它的操作记录", "What it ran"] };
 /** An attempt's result in a word. */
@@ -80,7 +81,7 @@ export function Process({ detail, desk }: { detail: TaskDetail; desk: Desk }) {
     {detail.attempts.map((a) => {
       const logs = detail.logs.filter((log) => log.attempt_no === a.attempt_no && log.content);
       const u = a.report?.metrics;
-      return <details key={a.attempt_no}><summary>{[T(`第 ${a.attempt_no} 次`, `Attempt ${a.attempt_no}`), name(a.agent_id), T(...(RESULT[a.status] ?? [a.status, a.status])), took(a.started_at, a.finished_at)].filter(Boolean).join(" · ")}</summary>
+      return <details key={a.attempt_no}><summary>{[T(`第 ${a.attempt_no} 次`, `Attempt ${a.attempt_no}`), name(a.agent_id), resultOf(a.status), took(a.started_at, a.finished_at)].filter(Boolean).join(" · ")}</summary>
         {(a.report?.model || a.report?.git?.branch) && <p className="h">{[a.report.model, a.report.reasoning_effort].filter(Boolean).join(" · ")}{a.report.git?.branch && <> <code>{a.report.git.branch}</code></>}{u?.output_tokens ? T(` 输出 ${u.output_tokens.toLocaleString()} token`, ` ${u.output_tokens.toLocaleString()} tokens out`) : ""}</p>}
         {a.report?.blockers?.map((b, i) => <p className="h" key={i}>{b}</p>)}
         {logs.map((log) => <details key={log.artifact_id}><summary>{LOGS[log.filename] ? T(...LOGS[log.filename]!) : <code>{log.filename}</code>}</summary>
@@ -126,12 +127,12 @@ export function Again({ detail, desk, onOpen }: { detail: TaskDetail; desk: Desk
     }
     const kept = commands.filter((c) => c.cmd.trim());
     const changed = JSON.stringify(kept) !== JSON.stringify(old);
-    await api(`${url}/retry`, "POST", {
+    const made = await api<{ start?: Start }>(`${url}/retry`, "POST", {
       project_id: desk.projectId, next_target_agent: agent, ...(text.trim() ? { feedback: text.trim() } : {}),
       ...(from === "base" ? { from_base: true } : from === "last" ? {} : { resume_from_attempt: Number(from) }),
       ...plan.body, ...(changed ? { spec_patch: { verification: { ...task.spec.verification, commands: kept } } } : {}),
     });
-    say(T("已重新排队", "Queued again"));
+    say([T("已重新排队", "Queued again"), startText(made.start)].filter(Boolean).join(T("：", ": ")));
     setOpen(false);
     await desk.refresh();
   });
@@ -148,6 +149,7 @@ export function Again({ detail, desk, onOpen }: { detail: TaskDetail; desk: Desk
       <option value="last">{T("接着上一次的代码", "The last attempt's code")}</option>
       {pushed.slice(1).map((a) => <option key={a.attempt_no} value={a.attempt_no}>{T(`接着第 ${a.attempt_no} 次的代码`, `The code of attempt ${a.attempt_no}`)}</option>)}
       <option value="base">{T("从头做，不要之前的代码", "From scratch, without the earlier code")}</option></Select></label>}
+    {redo && !isUndone(task) && agent !== task.target_agent && from !== "base" && <p className="h">{handover(agentName(desk, task.target_agent), agentName(desk, agent), pushed.length > 0)}</p>}
     {auto === "read" ? <p className="h">{T("这个任务只能看。要改代码，另派一个任务。", "This task only looks. To change code, hand over a new one.")}</p>
       : !PHONE && <label>{T("权限", "Permission")}<LevelChoice value={level} auto={auto} levels={LEVELS.slice(1)} permission={permission} onPick={setLevel} /></label>}
     {redo && !PHONE && <details><summary>{T("改验收命令", "Change the checks")}</summary>
@@ -165,6 +167,6 @@ export function Again({ detail, desk, onOpen }: { detail: TaskDetail; desk: Desk
     {!ENDED.includes(task.status) && <button className="ghost" disabled={busy} onClick={async () => {
       if (await sure(DROP())) simple("drop", {}, T("已放弃", "Dropped"));
     }}>{T("放弃这个任务", "Drop it")}</button>}
-    {ENDED.includes(task.status) && !PHONE && <button className="ghost" disabled={busy} onClick={() => simple("archive", { archived: !task.archived_at }, task.archived_at ? T("已放回来", "Back in the list") : T("已归档", "Archived"))}>{task.archived_at ? T("取消归档", "Unarchive") : T("归档", "Archive")}</button>}
+    {ENDED.includes(task.status) && !PHONE && <button className="ghost" disabled={busy} onClick={() => simple("archive", { archived: !task.archived_at }, task.archived_at ? T("已放回来", "Back in the list") : T("已归档", "Archived"))}>{task.archived_at ? T("放回来", "Put back") : T("归档", "Archive")}</button>}
   </div>;
 }

@@ -287,6 +287,14 @@ def test_git_never_prompts_and_a_call_past_its_time_limit_is_stopped_with_its_he
     assert seen.get("start_new_session") or seen.get("creationflags")
 
 
+def test_the_answer_of_an_address_names_every_branch_with_its_commit(remote):
+    git(remote.work, "checkout", "-q", "-b", "feature/a")
+    feature = remote.add("a.py", branch="feature/a")
+    answer = probe_upstream(str(remote.bare))
+    assert (answer["branch"], answer["default_branch"]) == ("trunk", "trunk")
+    assert answer["branches"] == {"trunk": remote.first, "feature/a": feature}
+
+
 def test_an_address_the_accounts_git_config_rewrites_to_another_protocol_is_named_as_that(tmp_path, monkeypatch, remote):
     # A common setting: url.<ssh address>.insteadOf = <https address>. Git then refuses the protocol BrainSwat does
     # not allow; the address here is on this machine, and git stops before it connects to anything.
@@ -297,6 +305,9 @@ def test_an_address_the_accounts_git_config_rewrites_to_another_protocol_is_name
         monkeypatch.setenv(name, str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
     monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    # Where a task runs this test, its push guard has rules of its own for this machine.
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'credential.helper='")
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
     with pytest.raises(UpstreamError) as refused:
         probe_upstream("http://127.0.0.1:1/team/shop.git")
     assert refused.value.code == "protocol_rewritten" and "transport 'ssh' not allowed" in refused.value.detail

@@ -250,6 +250,20 @@ def canvas_removal_message(blockers: dict[str, list[str]]) -> str:
     )
 
 
+def project_jobs_running(app: Any, sched: BrokerScheduler, project_id: str) -> list[dict[str, Any]]:
+    """The jobs of this process that read and write the project's repository, as `preview_project_deletion` wants them."""
+    job = app.state.land_jobs.get(project_id)
+    if job and job.get("status") == "running":
+        return [{"code": "landing_running", "message": "it is being landed on its protected branch"}]
+    if sched.delivery_in_flight(project_id):  # of a cancelled one: an open one is a blocker of its own
+        return [{"code": "delivery_running", "message": "a delivery to its sources is still stopping"}]
+    upstream_jobs = getattr(app.state, "upstream_jobs", None)  # F67: a clone, a sync or a push
+    job = upstream_jobs.get(project_id) if upstream_jobs else None
+    if job and job.get("status") == "running":
+        return [{"code": "upstream_running", "message": "an operation with its upstream repository is running"}]
+    return []
+
+
 def remove_project_from_studio(state: dict[str, Any], project_id: str) -> list[dict[str, str]]:
     """Take a deleted project out of a Studio state, in place: its inventory entry, its cards on every canvas and
     the edges to them. Returns the canvases that held a card (id and name). The store repairs `project_canvas`
@@ -370,21 +384,17 @@ def _compile_topology_brief(
         return "", teammates
 
 
-def _require_registered_project(app: FastAPI, project_id: str) -> str:
-    """The selected project must already be registered and imported in the Broker (F1, B3).
+def _require_registered_project(app: FastAPI, project_id: str, *, code: bool = True) -> str:
+    """The selected project must already be registered and, unless `code` is false, imported in the Broker (F1, B3).
 
     Runs used to auto-register an empty project with default limits, so work silently went to a repository
     without the user's code. Create or bind the project from the directory node instead.
     """
     project = app.state.scheduler.get_project(project_id)
     if not project:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Project '{project_id}' is not registered. Add a registered project card to the canvas, "
-            "or create one and import its code, before starting a run.",
-        )
-    if not project.get("integration_commit"):
-        raise HTTPException(status_code=409, detail=f"Project '{project_id}' has no code yet; finish its import first")
+        raise HTTPException(status_code=409, detail=tr("project.not_registered", project=project_id))
+    if code and not project.get("integration_commit"):
+        raise HTTPException(status_code=409, detail=tr("project.no_code", project=project["name"]))
     return project_id
 
 
@@ -433,25 +443,6 @@ def _windows_desktop_name() -> str | None:
     except Exception:
         return None
     return None
-
-
-def _is_ssh_config_alias(alias: str) -> bool:
-    alias = (alias or "").strip()
-    if not alias or any(ch.isspace() for ch in alias):
-        return False
-    cfg_path = Path.home() / ".ssh" / "config"
-    if not cfg_path.is_file():
-        return False
-    try:
-        for line in cfg_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            s = line.strip()
-            if s.lower().startswith("host "):
-                tokens = s.split()[1:]
-                if alias in tokens:
-                    return True
-    except Exception:
-        return False
-    return False
 
 
 def operator_task_language() -> str:

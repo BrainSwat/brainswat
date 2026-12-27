@@ -1,0 +1,145 @@
+# Builds the macOS application and tries it on GitHub's own Macs. Not part of CI: it runs for the branches of a trial, or by hand.
+name: macOS application
+
+on:
+  push:
+    branches: ['trial/mac-*']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  application:
+    name: Build and try (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    # GitHub often has no Mac with Apple silicon free: that one is an extra, and the run does not depend on it.
+    continue-on-error: ${{ matrix.extra }}
+    env:
+      # When macOS begins to keep something about BrainSwat and the local network, long before anybody is asked about it.
+      KNOWN: 'echo "lines about BrainSwat in what macOS keeps: $(sudo plutil -p /Library/Preferences/com.apple.networkextension.plist | grep -ci brainswat)"'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Builds the application for Apple silicon too, which it cannot open, and tries the one for Intel.
+          - { os: macos-15-intel, arch: x86_64, extra: false }
+          - { os: macos-15, arch: arm64, extra: true }
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The computer
+        run: |
+          set +e
+          sw_vers; uname -m; echo "$SHELL"; dscl . -read "/Users/$(whoami)" UserShell; xcode-select -p; which -a git; rustc --version; node --version
+          defaults read -g AppleLanguages; spctl --status; true
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Take the compiled window program of the last run
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/brainswat-macos-build
+          key: mac-app-${{ matrix.os }}-${{ hashFiles('desktop/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: mac-app-${{ matrix.os }}-${{ hashFiles('desktop/Cargo.lock') }}-
+      # Each part goes on when one before it failed: a Mac is hard to get, so one run should tell as much as it can.
+      - name: Build the page and the package
+        run: |
+          python -m pip install -q uv
+          (cd app && npm ci --no-audit --no-fund && npm run build)
+          uv build --wheel --out-dir dist
+          eval "$KNOWN"
+      - name: Try the Python part without a window
+        if: always()
+        timeout-minutes: 15
+        run: |
+          python packaging/macos/build.py --arch ${{ matrix.arch }} --out stage --wheel dist/*.whl --stage-only
+          mkdir -p trial
+          set -o pipefail
+          python -u packaging/macos/try_app.py stage/macos-*/BrainSwat.app trial 2>&1 | tee trial/tried-without-a-window.txt
+      - name: Build the application for this Mac
+        if: always()
+        run: |
+          eval "$KNOWN"
+          rustup update --no-self-update stable
+          rustup default stable
+          python packaging/macos/build.py --arch ${{ matrix.arch }} --out dist --wheel dist/*.whl
+      - name: Build the application for Apple silicon on Intel
+        if: always() && matrix.arch != 'arm64'
+        run: |
+          eval "$KNOWN"
+          rustup target add aarch64-apple-darwin
+          python packaging/macos/build.py --arch arm64 --out dist --wheel dist/*.whl
+      - name: Look at the image for Apple silicon as it will be given away
+        if: always()
+        run: |
+          eval "$KNOWN"
+          hdiutil verify dist/*-macos-arm64.dmg
+          mkdir -p "$RUNNER_TEMP/image"
+          hdiutil attach -readonly -mountpoint "$RUNNER_TEMP/image" dist/*-macos-arm64.dmg
+          app="$RUNNER_TEMP/image/BrainSwat.app"
+          ls -la "$RUNNER_TEMP/image"
+          codesign -dvv "$app"
+          codesign --verify --strict --verbose=2 "$app"
+          file "$app/Contents/MacOS/BrainSwat" "$app/Contents/Resources/python/bin/python3.12"
+          test "$(lipo -archs "$app/Contents/MacOS/BrainSwat")" = arm64
+          test "$(lipo -archs "$app/Contents/Resources/python/bin/python3.12")" = arm64
+          hdiutil detach "$RUNNER_TEMP/image" -force
+      - name: Keep the compiled window program
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/brainswat-macos-build
+          key: mac-app-${{ matrix.os }}-${{ hashFiles('desktop/Cargo.lock') }}-${{ github.sha }}-${{ github.run_attempt }}
+      - name: Keep the application
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BrainSwat-built-on-${{ matrix.os }}
+          path: dist/*.dmg
+          retention-days: 5
+      - name: Tests of what macOS does differently
+        if: always()
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          eval "$KNOWN"
+          git config --global user.name "BrainSwat CI"
+          git config --global user.email "ci@example.invalid"
+          python -m pip install -q --prefer-binary ".[dev]"
+          mkdir -p trial
+          set -o pipefail
+          python -c 'import socket, time; print(socket.gethostname()); began = time.time(); print(socket.getfqdn("127.0.0.1"), time.time() - began)'
+          screencapture -x "trial/00 before the tests.png"
+          python -m pytest -p no:cacheprovider -q -n 3 --durations 12 tests/test_desktop_mac.py tests/test_desktop_app.py tests/test_login_env.py \
+            tests/test_beta_install_support.py tests/test_app_notifications.py tests/test_private_node.py tests/test_invariants.py \
+            2>&1 | tee trial/tests.txt
+      - name: Try it as a person would
+        if: always()
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          python -u packaging/macos/try_app.py dist/BrainSwat-*-macos-${{ matrix.arch }}*.dmg trial --without-git 2>&1 | tee trial/tried.txt
+      - name: Keep the pictures and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trial-${{ matrix.os }}
+          path: trial
+          retention-days: 5

@@ -6,11 +6,13 @@ Follow the work, send messages, approve and deliver from your phone when you are
 
 To open BrainSwat in the browser of **another computer**, or if you cannot install Tailscale on the phone, see [Open it by address](#open-it-by-address).
 
+**You need** the computer switched on with BrainSwat running, and a free Tailscale account on it and on the phone.
+
 ## Open it on your phone
 
 It goes over [Tailscale](https://tailscale.com), a free program that links your own devices. The connection is encrypted, the phone reaches the computer from anywhere, and nothing is opened to the public internet.
 
-1. **On the computer:** open "Connections". If Tailscale is not installed and signed in yet, do what the "Tailscale" part says first. Then click "Switch on" under "Open on your phone".
+1. **On the computer:** open "Connections". If Tailscale is not installed and signed in yet, do what the "Tailscale" part says first. Then turn on the switch of "Open on your phone".
 2. **On the phone:** install Tailscale from the App Store or Google Play, and sign in with **the same account** as on the computer.
 3. **On the computer:** click "Add a phone", scan the code with the phone's camera and tap "Add this phone" there. A code works once, within 5 minutes.
 
@@ -23,7 +25,7 @@ If BrainSwat runs in WSL, install Tailscale inside WSL, without userspace networ
 ### What you can do on the phone
 
 - **Look and search:** progress, changes, files, what was said, and the state of your computers. The cards of the canvas stand in two columns, and the conversation lies over the lower part.
-- **Settle what waits for you:** a button appears at the top and takes you there. Approve a plan or send it back; approve, send back, retry, drop or undo a task.
+- **Settle what waits for you:** a button appears at the top and takes you there. Answer the orchestrator's questions; approve a plan or send it back; approve, send back, retry, drop or undo a task.
 - **Talk:** send messages and files to the orchestrator, start a new batch, stop what is running.
 - **Deliver:** the way it was set up on the computer.
 
@@ -118,6 +120,17 @@ Another proxy has to keep the original `Host`, send `X-Forwarded-Proto: https`, 
 
 **Never open port 8443 itself to the public internet**, and do not forward it on your router either.
 
+## When Tailscale uses userspace networking
+
+If the top of the page says "Other devices in your Tailscale network can use this BrainSwat without signing in", Tailscale on this computer runs with userspace networking, as it often does in containers and on NAS systems. It passes connections from other devices on as if they came from this computer, and the default local mode asks for no sign-in. Windows, macOS and Linux with Tailscale as a system service normally do not do this.
+
+Do one of these:
+
+- Remove `--tun=userspace-networking` from `tailscaled` and start it again.
+- Where that is not possible, have BrainSwat ask for a sign-in: add `--network-mode lan --host 127.0.0.1` to the command that starts it, start it again, and open the link that `bswat login` prints.
+
+The warning goes away by itself within a few minutes. It can only be found out when BrainSwat can run the `tailscale` command of this computer; with Tailscale in another container there is no warning.
+
 ## When it does not open
 
 | What you see | What to do |
@@ -129,3 +142,8 @@ Another proxy has to keep the original `Host`, send `X-Forwarded-Proto: https`, 
 | Behind a reverse proxy, the link signs you in but every action fails with "Cross-origin request rejected"; or pasting the token says that the server cannot be reached | The proxy does not send `X-Forwarded-Proto: https`, or it changes the `Host` |
 
 For the token, the QR code and lost connections, see [Troubleshooting](troubleshooting.md#opening-the-page-from-another-device).
+
+## Next
+
+- [Phone messages](brain-and-autonomy.md#when-it-needs-you): hear about it when something waits for you
+- [Upgrades and running in the background](upgrade-and-backup.md#running-in-the-background): keep BrainSwat reachable

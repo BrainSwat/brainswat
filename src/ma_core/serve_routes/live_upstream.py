@@ -6,8 +6,8 @@ Anything that waits on a git host runs on a job thread (or `to_thread` for the s
 server's event loop and never inside a database transaction; the job then adopts the result on the loop in one
 short scheduler call. That includes looking up the host's credential (`run_with_credential`): a login may renew
 its token over the network first. A job's step and result are read from GET
-`/api/live/projects/{id}/upstream/job`; like a landing job, the latest one of each project is kept until the
-process restarts.
+`/api/live/projects/{id}/upstream/job`; the latest one of each project is kept, and one that was running when the server
+stopped says so afterwards. An import and a sync are activities as well (`scheduling/activities.py`).
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from typing import Any, TypeVar
 from fastapi import FastAPI, HTTPException, Response
 
 from ma_broker.scheduler import BrokerScheduler, StateConflictError
+from ma_broker.scheduling.activities import Handle, Source, activity, transfer_error
 from ma_core.config import BrokerConfig
 from ma_core.git_credentials import (
     GitCredentialError, list_host_credentials, normalize_host, remove_host_credential, set_host_credential,
@@ -36,6 +37,7 @@ logger = logging.getLogger(__name__)
 CHECK_TIMEOUT_SEC = 120
 RESULT_PUSH_TIMEOUT_SEC = 600
 ADOPT_TIMEOUT_SEC = 120
+ACTIVITIES = {"import": "import", "sync": "sync", "sync_baseline": "sync"}  # job action -> kind of activity
 
 
 T = TypeVar("T")
@@ -59,14 +61,63 @@ def run_with_credential(
 
 
 def register_live_upstream_routes(app: FastAPI, *, cfg: BrokerConfig, sched: BrokerScheduler) -> None:
-    jobs = app.state.upstream_jobs = LandJobs()
-    app.state.upstream_jobs = jobs
+    jobs = app.state.upstream_jobs = LandJobs(sched.storage, "upstream_job")
 
-    def start_job(project_id: str, action: str, work: Callable[[Callable[[str], None], Callable[..., Any]], dict[str, Any]]) -> dict[str, Any]:
-        """Run `work(progress, on_loop)` on a thread. `on_loop(fn, *args)` runs a scheduler call on the server's
-        loop: scheduler events go to asyncio queues. A failure becomes the job's result, in words that hold no
+    def as_activity(project_id: str, action: str) -> dict[str, Any]:
+        project, kind = sched.get_project(project_id), ACTIVITIES[action]
+        host = normalize_upstream_url(project["config"]["upstream"]["url"])[1]
+        return {
+            "id": f"{kind}:{project_id}", "key": f"{kind}:{project_id}", "kind": kind, "project_id": project_id,
+            "subject": project["name"], "from": "github" if host == "github.com" else "git" if host else "folder",
+            "to": "server", "can_cancel": True, "can_retry": True,
+        }
+
+    def end_state(job: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+        result = job["result"]
+        if result["outcome"] not in ("failed", "refused", "error"):
+            return "done", None
+        if result.get("code") == "cancelled":
+            return "cancelled", None
+        return "failed", transfer_error(result.get("code") or "internal", result["message"])
+
+    def recorded() -> list[dict[str, Any]]:
+        """The jobs of before the last start; `Activities` knows of the others itself."""
+        found = []
+        for job in jobs.all():
+            project = sched.get_project(job["project_id"])
+            if job["status"] == "running" or job.get("action") not in ACTIVITIES or not (project and project["config"].get("upstream")):
+                continue
+            state, error = end_state(job)
+            found.append(activity(**{
+                **as_activity(job["project_id"], job["action"]), "started_at": job["started_at"], "state": state,
+                "error": error, "updated_at": job["finished_at"], "ended_at": job["finished_at"],
+            }))
+        return found
+
+    def again(id: str) -> str:
+        project_id = id.partition(":")[2]
+        try:
+            {"import": start_import, "sync": start_sync, "sync_baseline": start_baseline_sync}[jobs.get(project_id)["action"]](project_id)
+        except UpstreamError as exc:
+            raise upstream_http_error(exc) from exc
+        return id
+
+    for kind in ("import", "sync"):
+        sched.activities.add_source(kind, Source(
+            lambda kind=kind: [found for found in recorded() if found["kind"] == kind], retry=again,
+        ))
+
+    def start_job(
+        project_id: str, action: str, work: Callable[[Callable[[str], None], Callable[..., Any], Handle | None], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Run `work(progress, on_loop, watch)` on a thread. `on_loop(fn, *args)` runs a scheduler call on the server's
+        loop: scheduler events go to asyncio queues. `watch` is the activity (None for a push). A failure becomes the job's result, in words that hold no
         credential (an UpstreamError's message, or only the type of anything unexpected)."""
         loop = asyncio.get_running_loop()
+        busy = HTTPException(status_code=409, detail=tr("upstream.busy", project_id=project_id))
+        if (jobs.get(project_id) or {}).get("status") == "running":
+            raise busy
+        handle = sched.activities.begin(**as_activity(project_id, action), step="connect") if action in ACTIVITIES else None
 
         def on_loop(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
             async def call() -> Any:
@@ -75,8 +126,13 @@ def register_live_upstream_routes(app: FastAPI, *, cfg: BrokerConfig, sched: Bro
             return asyncio.run_coroutine_threadsafe(call(), loop).result(timeout=ADOPT_TIMEOUT_SEC)
 
         def runner(job_id: str, progress: Callable[[str], None]) -> dict[str, Any]:
+            def told(step: str) -> None:
+                progress(step)
+                if handle is not None and step != "fetch":  # git says how far a fetch is
+                    handle.report(step="finish")
+
             try:
-                return {"action": action, **work(progress, on_loop)}
+                return {"action": action, **work(told, on_loop, handle)}
             except UpstreamError as exc:
                 outcome = "refused" if exc.code in ("not_fast_forward", "protected_target") else "failed"
                 return {"action": action, "outcome": outcome, **exc.as_dict()}
@@ -86,24 +142,26 @@ def register_live_upstream_routes(app: FastAPI, *, cfg: BrokerConfig, sched: Bro
                 logger.warning("Upstream %s job for %s failed: %s", action, project_id, type(exc).__name__)
                 return {"action": action, "outcome": "failed", "code": "internal", "message": f"Unexpected {type(exc).__name__}"}
 
+        def on_end(job: dict[str, Any]) -> None:
+            if handle is not None:
+                handle.end(*end_state(job))
+
         try:
-            return jobs.start(project_id, runner)
+            return jobs.start(project_id, runner, on_end=on_end, action=action)
         except LandJobBusy:
-            raise HTTPException(
-                status_code=409,
-                detail=tr("upstream.busy", project_id=project_id),
-            ) from None
+            raise busy from None
 
     def start_import(project_id: str) -> dict[str, Any]:
         """Fetch the upstream branch into the staging ref a pushed import uses, then adopt it the same way."""
         upstream = sched.project_upstream(project_id)
         bare_repo = cfg.bare_repos_dir / f"{project_id}.git"
 
-        def work(progress: Callable[[str], None], on_loop: Callable[..., Any]) -> dict[str, Any]:
+        def work(progress: Callable[[str], None], on_loop: Callable[..., Any], watch: Handle | None) -> dict[str, Any]:
             progress("fetch")
             branch = upstream["branch"]
             commit = run_with_credential(sched, upstream["host"], project_id, lambda credential: fetch_upstream(
                 bare_repo, upstream["url"], branch=branch, dest_ref=f"refs/heads/import/{branch}", credential=credential,
+                watch=watch,
             ))
             progress("adopt")
             on_loop(sched.adopt_upstream_import, project_id, branch=branch, commit=commit)
@@ -122,12 +180,12 @@ def register_live_upstream_routes(app: FastAPI, *, cfg: BrokerConfig, sched: Bro
             raise StateConflictError(f"Project '{project_id}' has no code yet")
         label = f"{upstream['branch']} of {upstream['url']}"
 
-        def work(progress: Callable[[str], None], on_loop: Callable[..., Any]) -> dict[str, Any]:
+        def work(progress: Callable[[str], None], on_loop: Callable[..., Any], watch: Handle | None) -> dict[str, Any]:
             progress("fetch")
             pin = f"refs/ma-upstream/{uuid.uuid4().hex}"
             run_with_credential(sched, upstream["host"], project_id, lambda credential: fetch_upstream(
                 cfg.bare_repos_dir / f"{project_id}.git", upstream["url"], branch=upstream["branch"], dest_ref=pin,
-                credential=credential,
+                credential=credential, watch=watch,
             ))
             progress("update")
             mirrored = on_loop(sched.fast_forward_upstream, project_id, pin)
@@ -138,6 +196,22 @@ def register_live_upstream_routes(app: FastAPI, *, cfg: BrokerConfig, sched: Bro
         return start_job(project_id, "sync_baseline", work)
 
     app.state.start_baseline_sync = start_baseline_sync
+
+    def start_sync(project_id: str) -> dict[str, Any]:
+        """Fetch the upstream branch and fast-forward the Broker's copy of it."""
+        upstream = sched.project_upstream(project_id)
+
+        def work(progress: Callable[[str], None], on_loop: Callable[..., Any], watch: Handle | None) -> dict[str, Any]:
+            progress("fetch")
+            pin = f"refs/ma-upstream/{uuid.uuid4().hex}"
+            run_with_credential(sched, upstream["host"], project_id, lambda credential: fetch_upstream(
+                cfg.bare_repos_dir / f"{project_id}.git", upstream["url"], branch=upstream["branch"], dest_ref=pin,
+                credential=credential, watch=watch,
+            ))
+            progress("update")
+            return on_loop(sched.fast_forward_upstream, project_id, pin)
+
+        return start_job(project_id, "sync", work)
 
     def upstream_or_http(project_id: str) -> dict[str, Any]:
         try:
@@ -240,17 +314,7 @@ def register_live_upstream_routes(app: FastAPI, *, cfg: BrokerConfig, sched: Bro
         if not upstream["integration_commit"]:
             raise HTTPException(status_code=409, detail=f"Project '{project_id}' has no code yet")
 
-        def work(progress: Callable[[str], None], on_loop: Callable[..., Any]) -> dict[str, Any]:
-            progress("fetch")
-            pin = f"refs/ma-upstream/{uuid.uuid4().hex}"
-            run_with_credential(sched, upstream["host"], project_id, lambda credential: fetch_upstream(
-                cfg.bare_repos_dir / f"{project_id}.git", upstream["url"], branch=upstream["branch"], dest_ref=pin,
-                credential=credential,
-            ))
-            progress("update")
-            return on_loop(sched.fast_forward_upstream, project_id, pin)
-
-        return {"job": start_job(project_id, "sync", work)}
+        return {"job": start_sync(project_id)}
 
     @app.post("/api/live/projects/{project_id}/upstream/push")
     async def live_upstream_push(project_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -295,7 +359,7 @@ def register_live_upstream_routes(app: FastAPI, *, cfg: BrokerConfig, sched: Bro
                 raise UpstreamError(pushed["code"], "The push to the upstream failed.", pushed["reason"])
             return pushed
 
-        def work(progress: Callable[[str], None], on_loop: Callable[..., Any]) -> dict[str, Any]:
+        def work(progress: Callable[[str], None], on_loop: Callable[..., Any], watch: Handle | None) -> dict[str, Any]:
             pushed = run_with_credential(sched, upstream["host"], project_id, lambda credential: push(progress, credential))
             if pushed["outcome"] in ("pushed", "up_to_date"):
                 on_loop(sched.record_upstream_push, project_id, pushed)

@@ -10,6 +10,7 @@ import asyncio
 import gzip
 import io
 import os
+import socket
 import stat
 import subprocess
 import tempfile
@@ -347,7 +348,7 @@ class LocalModeOperatorAuthTests(unittest.TestCase):
             ("GET", "/api/state", {**ours, "sec-fetch-site": "none", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document"}, True),
             ("PUT", "/api/state", {**ours, "origin": "http://127.0.0.1:8443", "sec-fetch-site": "same-origin"}, True),
             ("GET", "/api/state", {"host": "localhost:8443"}, True), ("GET", "/api/state", {"host": "[::1]:8443"}, True),
-            ("GET", "/api/state", {"host": "my-pc:8443"}, True), ("GET", "/api/state", {"host": "app.localhost:8443"}, True),
+            ("GET", "/api/state", {"host": f"{socket.gethostname().partition('.')[0]}:8443"}, True), ("GET", "/api/state", {"host": "app.localhost:8443"}, True),
             # another site, another port here, a page without an origin of its own
             ("GET", "/api/live/folders", {**ours, "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors"}, False),
             ("GET", "/api/live/folders", {**ours, "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document"}, False),
@@ -359,6 +360,7 @@ class LocalModeOperatorAuthTests(unittest.TestCase):
             ("GET", "/api/state", {"host": "evil.example:8443"}, False),
             ("PUT", "/api/state", {"host": "evil.example:8443", "origin": "http://evil.example:8443"}, False),
             ("GET", "/api/v1/brain/projects", {"host": "evil.example:8443"}, False),
+            ("GET", "/api/state", {"host": "evil:8443"}, False),
             # a link from elsewhere opens Studio, and nothing puts it into a frame
             ("GET", "/index.html", {**ours, "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document"}, True),
             ("GET", "/index.html", {**ours, "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe"}, False),

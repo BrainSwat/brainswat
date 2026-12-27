@@ -843,6 +843,9 @@ def test_an_older_database_gains_the_conversation_columns(tmp_path):
     with sqlite3.connect(path) as conn:
         conn.execute("DROP INDEX idx_runs_conversation")
         conn.execute("DROP INDEX idx_brain_messages_conversation")
+        conn.execute("DROP INDEX idx_brain_messages_asking")
+        for column in ("questions_json", "question_state", "answers_json"):  # F91
+            conn.execute(f"ALTER TABLE brain_messages DROP COLUMN {column}")
         conn.execute("ALTER TABLE runs DROP COLUMN conversation_id")
         conn.execute("ALTER TABLE brain_messages DROP COLUMN conversation_id")
         conn.execute("ALTER TABLE brain_messages DROP COLUMN kind")
@@ -856,7 +859,7 @@ def test_an_older_database_gains_the_conversation_columns(tmp_path):
             return {row["name"] for row in storage.query_all(f"PRAGMA table_info({table})")}
 
         assert {"conversation_id", "allowed_agents_json", "verification_json", "canvas_id"} <= columns("runs")
-        assert {"conversation_id", "kind"} <= columns("brain_messages")
+        assert {"conversation_id", "kind", "questions_json", "question_state", "answers_json"} <= columns("brain_messages")
         assert {
             "conversation_id", "brain_id", "autonomy", "session_id", "archived_at", "allowed_agents_json",
             "verification_json", "canvas_id",

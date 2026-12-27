@@ -1,6 +1,6 @@
 # How BrainSwat works
 
-For a contributor, or a coding agent, who is about to change the code. It describes the system as it is now; where it and the code differ, the code is right. To use BrainSwat, read the [quickstart](en/quickstart.md) instead.
+For a contributor, or a coding agent, who is about to change the code; it takes about ten minutes. It describes the system as it is now; where it and the code differ, the code is right. To use BrainSwat, read the [quick start](en/quickstart.md) instead; [Concepts](en/concepts.md) explains the same from the outside.
 
 In one sentence: a planner agent splits a goal into tasks, a server hands them to coding agents that each work in a git worktree of their own, the server's own checks decide what passes, and nothing reaches your branch until you deliver it.
 
@@ -16,7 +16,7 @@ The rules that no change may break are [the seven invariants](../CONTRIBUTING.md
 | Workbench | `app/` |
 | Classic view | Studio: `src/ma_studio/static/` |
 
-The full glossary is [09-concepts.md](09-concepts.md) (Chinese).
+Every word is in the [glossary](en/reference/glossary.md).
 
 ## The parts
 
@@ -44,7 +44,7 @@ flowchart LR
 - **Server** (`bswat serve`): the Broker, the web page, the git gateway and a built-in Worker in one process. The Worker has a thread and an event loop of its own, because it blocks on git and on checks while it fetches from this same server; on the server's loop that would be a deadlock.
 - **Broker**: the only part that decides. It stores all state, schedules tasks, merges, and holds one bare git repository for each project.
 - **Worker**: one on each computer. It only calls out, so it needs no open port. It asks for work every few seconds (`/claim`); a stream from the Broker (SSE) makes it ask at once. For each task it prepares a worktree, starts the executor, runs the checks, pushes the branch and reports.
-- **Executor**: an agent CLI doing one task. One adapter each: Codex, AGY, Claude Code, DeepSeek Harness, agents that speak ACP (such as OpenCode), any command line, and a free mock for tests.
+- **Executor**: an agent CLI doing one task. One adapter each: Codex, AGY, Claude Code, DeepSeek Harness, agents that speak ACP (such as OpenCode), any command line, a free mock for tests, and the two agents of the example.
 - **Planner**: an agent CLI in the role of planning and reviewing. It has no special access: everything goes through the MCP tools of `ma-broker`. Claude Code, Codex, AGY and DeepSeek Harness can plan. Usually a Worker starts it for one turn when an event needs a decision, so an idle planner costs nothing. A session you opened yourself can also plan, by waiting in `await_events`.
 
 One agent can plan and also do tasks. Which agents may do what in which project is drawn on the **canvas**: its lines are compiled into a policy that the Broker checks when a task is submitted and when it is claimed.
@@ -59,7 +59,7 @@ One agent can plan and also do tasks. Which agents may do what in which project 
 6. **Hand in.** The Worker checks the change (paths, secrets, size), commits, pushes the branch and sends a report: summary, commit, exit codes.
 7. **Review.** The task is `IN_REVIEW`. The planner or the operator accepts it or sends it back. A project can demand a second agent's review for certain files.
 8. **Merge.** The Broker merges the branch into the integration branch; the task is `ACCEPTED` and what depends on it can start. A conflict (`MERGE_CONFLICT`) is given back to an executor to resolve. Optionally each merge is tested on a temporary branch first (`MERGE_VERIFYING`).
-9. **Closing check.** When all tasks of the batch are done, a Worker runs the project's full check on the integration branch, if one is set. If it fails, the batch goes on with fixes.
+9. **Closing check.** When all tasks of the batch are done, a Worker runs the project's full check on the integration branch, or its ordinary check commands if no full check is set. Commands that have just passed on the very same files are left out. If one fails, the batch goes on with fixes.
 10. **Delivery.** The operator delivers the integration branch; see below.
 
 Two kinds of task end differently: a read-only task (review, research) merges nothing, and an **exploration** is accepted without being merged. So "merged" means that the task has a `merge_commit`, not that it is `ACCEPTED`.
@@ -135,6 +135,8 @@ Outside `local` mode, secrets that were not set are generated in `<data-dir>/sec
 
 **Network modes** (`--network-mode`): `local` (default), `lan`, `tailscale`, and `public_https` for use behind an HTTPS proxy. The server has no TLS of its own.
 
+**A phone** comes in through a listener of its own on the Tailscale address (`phone_gate.py`). The gate has a list of what a phone may ask and refuses everything else, before the application sees it.
+
 **Other computers join in one of two ways:**
 
 - **With a code**: `bswat-worker` on the other computer exchanges a one-time pairing code for its own credentials. The server must be reachable, so not in `local` mode, except for WSL and Windows on one computer.
@@ -145,7 +147,7 @@ Outside `local` mode, secrets that were not set are generated in `<data-dir>/sec
 - **Workbench** (`app/`, React and TypeScript): the default. `/` leads to `/app/`. Its build goes to `src/ma_studio/static/app/`, which is not in git; **in a checkout where it was never built, `/` shows the classic view**.
 - **Classic view** (`src/ma_studio/static/`, plain scripts): at `/index.html`. It stays because a few functions exist only there.
 
-Both use the same `/api/live/*` routes and the same state. They show only what the Broker reports, and every button must have a real effect. The Windows application (`desktop/`, Tauri) puts the workbench in windows and adds a tray icon; its decisions are made in `ma_core/desktop.py`.
+Both use the same `/api/live/*` routes and the same state. They show only what the Broker reports, and every button must have a real effect. The Windows application (`desktop/`, Tauri) puts the workbench in windows and adds a tray icon; its decisions are made in `ma_core/desktop.py`. The same code is prepared for macOS, where nobody has run it yet.
 
 ## Files on disk
 
@@ -156,6 +158,7 @@ Both use the same `/api/live/*` routes and the same state. They show only what t
 | `artifacts/`, `logs/` | Logs and pictures of tasks; event log and server log |
 | `secrets/` | Tokens. Never in SQLite, an event, a log or an answer |
 | `local_imports/` | Snapshots of plain folders |
+| `attachments/`, `skills/` | Files from conversations; the skills of each project |
 | `local_worker/` | The built-in Worker's folder |
 | `joined/` | One folder for each computer this one works for |
 
@@ -177,7 +180,9 @@ A Worker's folder (`C:\ma` on Windows, `~/.ma` elsewhere) holds `repos/`, `wt/` 
 | Canvas to policy and instructions | `src/ma_studio/policy_compiler.py`, `compiler.py` |
 | Push rules | `src/ma_git/git_http_gateway.py`, `upstream.py` |
 | Delivery | `src/ma_git/land_main.py`, `github_pr.py`; `scheduling/deliveries.py`; `src/ma_core/serve_routes/live_runs.py` |
-| Sign-in and access | `src/ma_core/operator_auth.py`, `tailnet_gate.py` |
+| Sign-in and access | `src/ma_core/operator_auth.py`, `tailnet_gate.py`, `phone_gate.py` |
+| Servers and containers | `src/ma_worker/env_mcp.py`, `env_remote.py`; `scheduling/env_locks.py`, `env_commands.py` |
+| Scheduled work, memory | `scheduling/timer_rules.py`, `memory.py` |
 | Messages between the parts | `src/ma_core/schemas/` |
 | Database tables | `src/ma_broker/storage.py` |
 | Text from the server in two languages | `src/ma_core/messages.py` |

@@ -32,6 +32,16 @@ MERGE_CHECK_MAX_REBUILDS = 2
 DEFAULT_COMMAND_TIMEOUT_SEC = 300
 # F59: a prepare command's default timeout; the Worker's `project_prepare.DEFAULT_TIMEOUT_SEC` matches it.
 DEFAULT_PREPARE_TIMEOUT_SEC = 600
+FAILED_DETAIL_CHARS = 800
+
+
+def failed_checks(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The checks of a finished diagnostic that ran and failed, with the end of their output: test runners print the
+    reason last."""
+    return [
+        {"name": c.get("name"), "exit_code": c.get("exit_code"), "detail": str(c.get("detail") or "")[-FAILED_DETAIL_CHARS:]}
+        for c in checks if not c.get("passed") and c.get("exit_code", 0) is not None
+    ]
 
 
 def stage_branch_for(project_id: str, check_id: str) -> str:
@@ -366,10 +376,7 @@ class MergeChecksMixin:
                 result = {"_ignored": True}
             # The merge diagnostic projects skipped Harness results with a null exit code.
             skipped = [c for c in checks if "exit_code" in c and c["exit_code"] is None]
-            failed = [
-                {"name": c.get("name"), "exit_code": c.get("exit_code"), "detail": str(c.get("detail") or "")[:300]}
-                for c in checks if not c.get("passed") and c.get("exit_code", 0) is not None
-            ]
+            failed = failed_checks(checks)
             if result.get("_ignored"):
                 pass
             elif result.get("environment_error"):

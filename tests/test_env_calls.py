@@ -590,7 +590,7 @@ def ssh(tmp_path: Path, monkeypatch):
     fake.chmod(0o755)
     monkeypatch.setattr(env_mcp.shutil, "which", lambda name, *_a, **_k: str(fake) if name in ("ssh", "ssh.exe") else None)
     monkeypatch.setattr(env_mcp.Path, "home", classmethod(lambda _cls: tmp_path))
-    monkeypatch.setattr(env_mcp, "_is_wsl", lambda: False)
+    monkeypatch.setattr(env_mcp.env_finder, "is_wsl", lambda: False)
     dialled = []
 
     def dial(address, timeout=None):
@@ -625,6 +625,11 @@ def test_an_ssh_alias_is_checked_at_the_address_ssh_knows(ssh) -> None:
 @posix
 @pytest.mark.parametrize(("said", "ok", "auth", "words"), [
     ({"err": "Warning: x\nme@lab: Permission denied (publickey)."}, True, False, "accepts none of this computer's keys"),
+    # A server that takes a password: nobody is asked for one, and what helps is said.
+    ({"err": "me@lab: Permission denied (publickey,password)."}, True, False, "ssh-agent"),
+    ({"err": "me@lab: Permission denied (password,keyboard-interactive)."}, True, False, "No password is asked for"),
+    ({"err": "Received disconnect from 10.0.0.9 port 2222:2: Too many authentication failures\nDisconnected from 10.0.0.9 port 2222"},
+     True, False, "after too many keys"),
     ({"err": "@@@\nHost key verification failed."}, True, False, "host key"),
     ({"err": "Permissions 0644 for 'k' are too open.\nWARNING: UNPROTECTED PRIVATE KEY FILE!\nme@lab: Permission denied (publickey)."},
      True, False, "private key file"),
@@ -654,7 +659,7 @@ def test_behind_another_server_only_the_login_decides(ssh, said, ok) -> None:
 def test_what_windows_ssh_reaches_is_not_dialled_from_wsl(ssh, tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "ssh").rename(tmp_path / "ssh.exe")
     monkeypatch.setattr(env_mcp, "_resolve_ssh_runner_and_target", lambda _env: (str(tmp_path / "ssh.exe"), "lab", None))
-    monkeypatch.setattr(env_mcp, "_is_wsl", lambda: True)
+    monkeypatch.setattr(env_mcp.env_finder, "is_wsl", lambda: True)
     assert ssh({"config": ALIAS, "out": "MA_SSH_OK", "exit": 0})["ssh_auth_ok"] and ssh.dialled == []
     refused = ssh({"config": ALIAS, "err": "me@lab: Permission denied (publickey)."})
     assert (refused["ok"], refused["ssh_auth_ok"], ssh.dialled) == (True, False, [])

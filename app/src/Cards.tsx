@@ -3,6 +3,8 @@
 import type { ReactNode } from "react";
 import { ItemActions, agentName, type Desk } from "./Actions";
 import { AgentSignIn } from "./AgentSignIn";
+import { CodeBar, CodeOnCard } from "./CodeComing";
+import { forPlanner, forProject, forTask, type Move } from "./codeText";
 import { CHECKS_FAILED, STEPS, agentNow, asksBack, batch, isReviewed, phase, planning, worksFor, type Change, type Phase } from "./flow";
 import { T, clock, shortClock } from "./i18n";
 import { Mark, Rail, Since } from "./Marks";
@@ -59,8 +61,8 @@ function Buttons({ item, desk, more, onMore }: { item: InboxItem; desk: Desk; mo
     {more > 0 && <button className="more" onClick={onMore}>{T(`还有 ${more} 件`, `${more} more`)}</button>}</div>;
 }
 
-export function AgentBody({ entity, worker, brain, desk, runs, items, ended, onOpen, plain }: {
-  entity: Entity; worker?: Worker; brain?: Brain; desk: Desk; runs: Run[]; items: InboxItem[]; ended?: Change; onOpen: () => void; plain: boolean; // nothing was asked for yet: a card at rest says no more than who it is
+export function AgentBody({ entity, worker, brain, desk, runs, items, ended, onOpen, plain, moves }: {
+  entity: Entity; worker?: Worker; brain?: Brain; desk: Desk; runs: Run[]; items: InboxItem[]; ended?: Change; onOpen: () => void; moves: Move[]; plain: boolean; // nothing was asked for yet: a card at rest says no more than who it is
 }) {
   const { ws, projectId } = desk;
   const id = entity.agent_id ?? entity.id;
@@ -81,11 +83,11 @@ export function AgentBody({ entity, worker, brain, desk, runs, items, ended, onO
 
   const count = others.stopped + others.going + others.reviewed + others.waiting;
 
-  const about = (task: Task, now: Phase, foot: ReactNode) => <>
+  const about = (task: Task, now: Phase, foot: ReactNode, word?: string) => <>
     {flag}
     <div className="tt"><b title={task.title}>{task.title}</b>{count > 0 && <span className="plus" title={also}>+{count}</span>}<Again task={task} />{now.step >= 0 && ["run", "hold"].includes(now.mood) && <Since at={task.progress?.started_at} label={T("这一次", "This attempt")} />}</div>
     <div className={`stage m-${now.mood}`}><Rail key={task.task_id} task={task} now={now} />
-      <span className="word">{stateWords(now, { checked: task.progress?.verification, reviewed: isReviewed(task, brainOf(desk, runs, task), projectId) })}</span></div>
+      <span className="word">{word ?? stateWords(now, { checked: task.progress?.verification, reviewed: isReviewed(task, brainOf(desk, runs, task), projectId) })}</span></div>
     <div className="foot">{foot}</div>
   </>;
 
@@ -94,6 +96,8 @@ export function AgentBody({ entity, worker, brain, desk, runs, items, ended, onO
     return <>{flag}<div className="tt two" title={headline(item)}><b>{headline(item)}</b></div><div className="foot">{buttons}</div></>;
   }
   if (item && main) return about(main.task, main.phase, buttons);
+  const code = brain && forPlanner(moves, id);
+  if (code?.state === "running") return <>{flag}<CodeOnCard move={code} title={T("在取代码", "Getting the code")}>{main && <Row>{`${main.task.title} · ${stateWords(main.phase)}`}</Row>}</CodeOnCard></>;
   if (does) {
     const b = batch(plannedBy(brain, runs), ws.inbox);
     return <>{flag}<div className="tt"><b>{PLANNING_SAYS[does]()}</b><Since at={brain!.turn?.started_at} label={T("这一轮", "This turn")} /></div>
@@ -101,6 +105,8 @@ export function AgentBody({ entity, worker, brain, desk, runs, items, ended, onO
       <div className="foot">{brain!.turn?.step && <Row>{activity(brain!.turn.step)}</Row>}{main ? <Row>{`${main.task.title} · ${stateWords(main.phase)}`}</Row> : b.tasks.length > 0 && <Tally tasks={b.tasks.map((t) => t.phase)} />}</div></>;
   }
   if (main && !(trouble && main.phase.step < 0)) {
+    const own = forTask(moves, worker?.node_id, main.phase);
+    if (own) return about(main.task, main.phase, <CodeBar move={own} />, T("在取代码", "Getting the code"));
     const what = detail(main.task, main.phase, all, desk);
     const before = main.task.previous_attempt;
     const last = !also && (main.phase.is === "again" || (main.phase.step >= 0 && main.phase.step < 3)) && CHECKS_FAILED.includes(before?.status ?? "") && before!.failed_checks.length > 0 ? T(`上一次没通过：${list(before!.failed_checks)}`, `Failed last time: ${list(before!.failed_checks)}`) : "";
@@ -111,6 +117,7 @@ export function AgentBody({ entity, worker, brain, desk, runs, items, ended, onO
     const now = phase(task, ws.inbox);
     return about(task, now, <Row>{detail(task, now, [], desk)}</Row>);
   }
+  if (code && !trouble) return <>{flag}<CodeOnCard move={code} title="" /></>;
   if (plain && !trouble && !signIn && !ended && !turnTrouble(brain) && !noQuota(worker, brain)) return null;
   return <>{flag}<Resting entity={entity} worker={worker} brain={brain} desk={desk} runs={runs} trouble={trouble} waiting={main?.task} also={also} signIn={signIn} /></>;
 }
@@ -162,8 +169,8 @@ function Resting({ entity, worker, brain, desk, runs, trouble, waiting, also, si
 }
 
 /** The project: how far the open batches are, task by task, what is checked or merged now, and what was merged last. */
-export function ProjectBody({ project, desk, runs, items, ended, onOpen, delivery, deliver, plain }: {
-  project?: Project; desk: Desk; runs: Run[]; items: InboxItem[]; ended?: Change; onOpen: () => void; delivery: ReactNode; deliver: boolean; plain: boolean;
+export function ProjectBody({ project, desk, runs, items, ended, onOpen, delivery, deliver, plain, moves }: {
+  moves: Move[]; project?: Project; desk: Desk; runs: Run[]; items: InboxItem[]; ended?: Change; onOpen: () => void; delivery: ReactNode; deliver: boolean; plain: boolean;
 }) {
   const b = batch(runs, desk.ws.inbox);
   const item = items[0];
@@ -172,10 +179,11 @@ export function ProjectBody({ project, desk, runs, items, ended, onOpen, deliver
     : ended && (b.paused || ended.kind !== "batchPaused") ? <Tag key={ended.key} mood={EVENT_LOOK[ended.kind].mood} glyph={EVENT_LOOK[ended.kind].glyph} text={EVENT_LOOK[ended.kind].say()} fresh /> : null;
   const last = b.last && <Row mood="last" glyph="ok" when={b.last.updated_at}>{T(`已合入 ${b.last.title}`, `Merged ${b.last.title}`)}</Row>;
   const buttons = item && <><Row mood="you">{headline(item)}</Row><Buttons item={item} desk={desk} more={items.length - 1} onMore={onOpen} /></>;
+  const code = Boolean(project?.integration_commit), move = item ? undefined : forProject(moves, code);
+  if (move && (!code || !b.runs.length)) return <>{flag}<CodeOnCard move={move} title={move.kind === "sync" ? T("正在取新的代码", "Getting the newest code") : T("正在取代码", "Getting the code")} /></>;
   if (!b.runs.length) {
-    const code = Boolean(project?.integration_commit);
     if (plain && code && !item && !deliver) return <p className="ln first">{T("改好的先汇到这里，你点头才交付", "Finished work comes together here; you say when it is delivered")}</p>;
-    return <>{flag}<div className="tt calm"><b>{code ? T("改好的先汇到这里", "Finished work comes together here") : T("还没有代码", "No code yet")}</b></div>
+    return <>{flag}<div className={code ? "tt calm two" : "tt calm"}><b>{code ? T("改好的先汇到这里", "Finished work comes together here") : T("还没有代码", "No code yet")}</b></div>
       <div className="foot">{buttons || <>{last}{delivery}</>}</div></>;
   }
   const title = b.runs.length === 1 ? b.runs[0]!.title : T(`${b.runs.length} 批任务`, `${b.runs.length} batches`);

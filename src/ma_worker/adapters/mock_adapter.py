@@ -107,11 +107,7 @@ class MockAdapter(ExecutorAdapter):
         elif "[MOCK_FAIL]" in title:
             bad_file = wt / "broken_module.py"
             bad_file.write_text("def compute():\n    return 0  # intentional mock failure\n", encoding="utf-8")
-        elif not is_followup and (
-            "[MOCK_FIX_ROUND]" in title
-            # Opt-in (`bswat demo`): the bug stays until the Broker sends the task back with feedback.
-            or ("[MOCK_FIX_ON_RETRY]" in title and not inv.followup_prompt)
-        ):
+        elif not is_followup and "[MOCK_FIX_ROUND]" in title:
             mod_file = wt / f"{task_id.replace('-', '_')}_impl.py"
             mod_file.write_text("def add(a, b):\n    return a - b  # first round bug\n", encoding="utf-8")
         else:

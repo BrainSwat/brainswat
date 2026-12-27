@@ -1,5 +1,7 @@
 import { createPortal } from "react-dom";
+import { ApiError, report } from "./api";
 import { topDialog } from "./controls";
+import { PHONE } from "./frame";
 import { Icon } from "./icons";
 import { State } from "./State";
 import { Fragment, createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
@@ -9,13 +11,14 @@ import { blocks, follow, inline, type Block, type Inline } from "./markdown";
 export { Dialog } from "./controls";
 export { Icon } from "./icons";
 
-/** `failed`: stays until it is closed or the next action begins. `"keep"`: no failure, but it stays until it is closed. A function: takes back what was done. */
-type Say = (text: string, failed?: boolean | "keep" | (() => void)) => void;
+/** `failed`: stays until it is closed or the next action begins. `"keep"`: no failure, but it stays until it is closed. `"broken"`: a
+    failure of BrainSwat itself, which can only be reported. A function: takes back what was done. */
+type Say = (text: string, failed?: boolean | "keep" | "broken" | (() => void)) => void;
 const Toast = createContext<Say>(() => undefined);
 export const useSay = () => useContext(Toast);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [shown, setShown] = useState<{ text: string; within?: Element; keep?: boolean; undo?: () => void }>({ text: "" });
+  const [shown, setShown] = useState<{ text: string; within?: Element; keep?: boolean; broken?: boolean; undo?: () => void }>({ text: "" });
   const { text, within } = shown;
   const stays = shown.within !== undefined;
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -29,12 +32,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     if (!next && kept.current) return;
     kept.current = bad === "keep";
     // A failure stays until it is read: inside the open dialog, as nothing outside of one can be clicked.
-    setShown({ text: next, within: bad ? topDialog() ?? document.body : undefined, keep: bad === "keep", undo });
+    setShown({ text: next, within: bad ? topDialog() ?? document.body : undefined, keep: bad === "keep", broken: bad === "broken", undo });
     clearTimeout(timer.current);
     if (!bad) timer.current = setTimeout(() => setShown({ text: "" }), undo ? 8000 : 3500);
   };
   const toast = <div id="toast" ref={box} popover="manual" role={stays && !shown.keep ? "alert" : "status"} className={`${text ? "on" : ""} ${stays ? "bad" : shown.undo ? "undo" : ""}`}>{text && <State is={stays && !shown.keep ? "bad" : "ok"} />}<span>{text}</span>
     {shown.undo && <button type="button" className="ghost s" onClick={() => { clearTimeout(timer.current); close(); shown.undo!(); }}><Icon name="back" size={14} />{T("撤销", "Undo")}</button>}
+    {shown.broken && !PHONE && <button type="button" className="ghost s" onClick={() => { close(); report(); }}>{T("反馈问题", "Report it")}</button>}
     {stays && <button type="button" className="ghost only" onClick={(e) => { e.stopPropagation(); close(); }} aria-label={T("关闭", "Close")}><Icon name="close" /></button>}</div>;
   return <Toast.Provider value={say}>{children}{within ? createPortal(toast, within) : toast}</Toast.Provider>;
 }
@@ -64,6 +68,10 @@ export function Command({ text }: { text: string }) {
   return <div className="cmdline"><code>{text}</code><button type="button" className="ghost" aria-label={T("复制命令", "Copy the command")} title={T("复制", "Copy")} onClick={() => void copy(text)}><Icon name="copy" /></button></div>;
 }
 
+/** A page of its own in the middle of the window. `end`: what stands beside its name. */
+export const Page = ({ title, hint, end, children }: { title: string; hint?: ReactNode; end?: ReactNode; children: ReactNode }) => <section className="kept" aria-label={title}><div className="inner">
+  <header className="lead with"><div><h2>{title}</h2>{hint && <p>{hint}</p>}</div>{end}</header>{children}</div></section>;
+
 /** Runs one request at a time and says why it failed; `busy` disables what started it. */
 export function useAct() {
   const say = useSay();
@@ -75,7 +83,8 @@ export function useAct() {
     try {
       return await work();
     } catch (err) {
-      say((err as Error).message, true);
+      const broken = err instanceof ApiError && err.status === 500 && err.detail === undefined; // no answer of ours: the server stumbled
+      say(broken ? T("BrainSwat 出错了，这一步没有做成。", "Something broke in BrainSwat, and this was not done.") : (err as Error).message, broken ? "broken" : true);
       return undefined;
     } finally {
       setBusy(false);
@@ -100,6 +109,9 @@ function Picture({ src, alt, open }: { src: string; alt: string; open?: () => vo
   const picture = <img src={src} alt={alt} loading="lazy" onError={() => setBroken(true)} />;
   return open ? <button type="button" className="shot" title={T("放大看", "Look closer")} onClick={open}>{picture}</button> : picture;
 }
+
+/** One line an agent wrote for a button or a heading: names in backquotes look like code, everything else stays as written. */
+export const Line = ({ text }: { text: string }) => <>{text.split(/(`[^`]+`)/).map((part, i) => (i % 2 ? <code key={i}>{part.slice(1, -1)}</code> : part))}</>;
 
 /** Markdown as elements: nothing an agent writes becomes HTML, a link opens only web pages or files of the project, and a
     picture on the web is a link, so that reading it never calls another site. `doc`: a file, whose writer wrapped its lines. */

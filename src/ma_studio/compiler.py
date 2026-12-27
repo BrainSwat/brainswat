@@ -7,6 +7,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
+from ma_studio.agent_notes import note_lines
 from ma_studio.agent_prompts import agent_prompt
 from ma_studio.models import TASK_LANGUAGES
 
@@ -155,7 +156,8 @@ def compile_agent_prompt(
     """Compile the topology-aware system prompt for one Agent on the specified Canvas.
 
     `duties_in` names the canvas of an earlier section of the same text (a Brain on several canvases reads one text):
-    the role text and the Brain duties, which do not depend on the canvas, are then pointed to instead of repeated.
+    the role text and the Brain duties, which do not depend on the canvas, are then pointed to instead of repeated, and
+    the note for its kind of agent is left out.
     The canvas's own instructions, teammates, projects and rules are always written out.
     `as_brain`: the text is a Brain's although the card's role is "auto"; an explicit Brain role needs no saying.
     """
@@ -202,6 +204,7 @@ def compile_agent_prompt(
         "### 1. Your Identity and Role",
         f"- **Node**: {agent['name']} (`{agent['id']}`)",
         f"- **Provider / Connector**: `{agent['provider']['type']}` via `{agent['connector']['type']}`",
+        *([] if duties_in else note_lines(state, agent)),
         "",
         _entity_prompt_with_override(agent, canvas_card_map, base_in=duties_in),
         "",
@@ -350,6 +353,10 @@ def compile_agent_prompt(
             "- Move files between your worktree and an Env's work directory with the `ma-env` tools `upload_to_env`, "
             "`sync_dir_to_env` and `download_from_env`; sync code with them, never paste it through commands. They need the "
             "exec permission and a work directory, and work for local and SSH Envs that the computer you run on connects to."
+        )
+        lines.append(
+            "- Give each `exec_on_env` a `description` for the operator, who sees it while the command runs: what the step does, "
+            "in as few words as possible, in the language of the task."
         )
         for n_env, edge, _ in sorted(direct_envs, key=lambda x: x[0]["id"]):
             host_info = n_env.get("host") or "localhost"

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -21,10 +22,11 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from ma_broker.scheduler import BrokerScheduler
-from ma_broker.scheduling.projects import checked_out_branch, uncommitted_at
-from ma_core.folder_dialog import DialogFailed, DialogOpen, FolderDialog, available
+from ma_broker.scheduling.projects import checked_out_branch
+from ma_core.folder_dialog import DialogFailed, DialogOpen, FolderDialog, available, wslpath
 from ma_core.messages import tr
 from ma_core.operator_auth import same_computer, same_origin
+from ma_git.uncommitted import uncommitted_at
 from ma_worker.dir_import import repositories_in, too_wide
 
 LOOK_SEC = 20  # a disconnected network drive answers after minutes, if at all
@@ -55,6 +57,8 @@ def meant(paths: list[str]) -> tuple[list[str], str | None]:
     folders: dict[str, str] = {}
     file = None
     for path in paths:
+        if os.name != "nt" and re.match(r"[A-Za-z]:[\\/]|\\\\", path):  # the window is in Windows, this server in WSL
+            path = wslpath("-u", path) or path
         folder = Path(path)
         if folder.is_file():
             file = file or folder.name

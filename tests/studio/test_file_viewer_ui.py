@@ -7,10 +7,14 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 import ma_studio
 from ma_core.file_preview import KINDS, PAGE_MODES
+from ma_core.messages import MESSAGES
 from tests.studio.test_theme_tokens import NODE_BIN
 
+pytestmark = pytest.mark.skipif(NODE_BIN is None, reason="needs Node.js 16 or newer")
 JS_DIR = Path(ma_studio.__file__).resolve().parent / "static" / "js"
 FILES = [str(JS_DIR / name) for name in ("i18n.js", "core.js", "markdown.js", "file-viewer.js", "integrations.js", "github-panel.js", "office-panel.js", "notify-panel.js")]
 
@@ -105,8 +109,7 @@ def test_the_office_window_follows_the_install_and_every_failure_has_its_own_wor
     assert "&lt;x&gt;" in body("error", reason="failed")
     source = (Path(ma_studio.__file__).resolve().parents[1] / "ma_core" / "office_preview.py").read_text(encoding="utf-8")
     codes = set(re.findall(r'OfficeError\(\s*"(\w+)"', source)) - {"busy", "not_connected"}  # those two never end an install
-    for lang in ("zh", "en"):
-        assert not [code for code in sorted(codes) if not _run(f"I18N_MESSAGES.{lang}")[f"libreoffice.reason.{code}"]]
+    assert codes and not [code for code in sorted(codes) if f"office.{code}" not in MESSAGES]
 
 
 def test_phone_notify_window_asks_for_an_address_and_never_shows_a_saved_one():

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api, q } from "./api";
 import { onTheComputer } from "./phoneText";
 import { T, clock } from "./i18n";
-import { headline, notStarted, ruleOf, takeovers } from "./model";
+import { bringsText, failsTogether, headline, notStarted, ruleOf, takeovers } from "./model";
 import { topUp } from "./balance";
 import { isRefused, refusedText } from "./signIn";
 import { requestMeans } from "./tailnetText";
@@ -12,10 +12,11 @@ import { useAct, useSay } from "./ui";
 import { entityOf, type Workspace } from "./workspace";
 import { trouble } from "./workbuddy";
 import { DROP, sure } from "./controls";
+import { handover, startText, type Start } from "./startText";
 
 export interface Desk {
   ws: Workspace; projectId: string; entities: Entity[]; refresh: () => Promise<void>;
-  openTask: (taskId: string) => void; seeChanges: (taskId: string) => void; /** The tasks whose changes are on screen, and BATCH for a whole batch. */ reviewing: ReadonlySet<string>; /** The operator has decided about a task. */ settled: (taskId: string) => void; browse: () => void; openChat: (conversationId?: string) => void; openMemory: () => void; openMachines: () => void; openTailscale: () => void; /** Merged work waits to be delivered. */ unsent: boolean;
+  openTask: (taskId: string) => void; seeChanges: (taskId: string) => void; /** The tasks whose changes are on screen, and BATCH for a whole batch. */ reviewing: ReadonlySet<string>; /** The operator has decided about a task. */ settled: (taskId: string) => void; browse: () => void; /** Opens "Add to the canvas". */ add: () => void; openChat: (conversationId?: string) => void; openMemory: () => void; openMachines: () => void; openTailscale: () => void; /** Merged work waits to be delivered. */ unsent: boolean;
 }
 
 const LABELS: Record<string, [string, string]> = {
@@ -56,10 +57,13 @@ export function ItemActions({ item, desk, primary, most }: { item: InboxItem; de
       buttons.push({
         label: T(`改派给 ${other.name}`, `Give to ${other.name}`),
         run: () => void act(async () => {
+          if (!(await sure({ title: T(`改派给 ${other.name}？`, `Give it to ${other.name}?`), text: handover(agentName(desk, item.agent_id), other.name), act: T("改派", "Give it over") }))) return;
+          const starts: Start[] = [];
           for (const taskId of tasks) {
-            await api(`/api/live/tasks/${q(taskId)}/retry`, "POST", { project_id: projectId, next_target_agent: other.agent_id ?? other.id });
+            const made = await api<{ start?: Start }>(`/api/live/tasks/${q(taskId)}/retry`, "POST", { project_id: projectId, next_target_agent: other.agent_id ?? other.id });
+            if (made.start) starts.push(made.start);
           }
-          say(T(`已交给 ${other.name}`, `${other.name} takes it from here`));
+          say([T(`已交给 ${other.name}`, `${other.name} takes it from here`), starts.length === 1 && startText(starts[0])].filter(Boolean).join(T("，", ", ")));
           await desk.refresh();
         }),
       });
@@ -70,7 +74,7 @@ export function ItemActions({ item, desk, primary, most }: { item: InboxItem; de
   const actions = (item.kind === "tailnet_request" ? [] : [...item.actions]).sort((a, b) => Number(b.id === "accept") - Number(a.id === "accept"));
   for (const action of actions) {
     const label = LABELS[action.id];
-    const text = permissionLabel(action, item) ?? (action.id === "wake_brain" && isRefused(item) ? T(...LABELS.resume!) : item.balance && action.id === "refresh_account" ? T("重新读余额", "Check balance again") : label ? T(...label) : action.id);
+    const text = permissionLabel(action, item) ?? (action.id === "reply" && item.kind === "question" ? T("回答", "Answer") : action.id === "wake_brain" && isRefused(item) ? T(...LABELS.resume!) : item.balance && action.id === "refresh_account" ? T("重新读余额", "Read the balance again") : label ? T(...label) : action.id);
     if (action.id === "view_diff") {
       const id = item.task_id;
       if (id) buttons.push({ label: text, look: true, run: () => desk.seeChanges(id) });
@@ -131,9 +135,10 @@ export function itemDetail(item: InboxItem, desk: Desk): string {
         ? T(`这是 ${who} 自己做的，验收已通过，但它不能批准自己的改动。`, `${who} did this itself. The checks passed, but it may not approve its own work.`)
         : T(`${who} 做完了，验收命令已通过。`, `${who} finished it and the checks passed.`);
       if (item.no_changes) return T("注意：它没有改动任何文件。", "Careful: it changed no file. ") + base;
+      const along = item.brings ? T(`${bringsText(item.brings)}。`, ` ${bringsText(item.brings)}.`) : "";
       return outside
-        ? base + T(`改了范围以外的 ${outside.count} 个文件：${outside.files.slice(0, 3).join("、")}。`, ` ${outside.count} changed files are outside its scope: ${outside.files.slice(0, 3).join(", ")}.`)
-        : base;
+        ? base + along + T(`改了范围以外的 ${outside.count} 个文件：${outside.files.slice(0, 3).join("、")}。`, ` ${outside.count} changed files are outside its scope: ${outside.files.slice(0, 3).join(", ")}.`)
+        : base + along;
     }
     case "awaiting_approval": return (item.task_titles ?? []).join(T("、", ", "));
     case "agent_quota": if (item.balance) return T(`${item.task_count ?? 1} 个任务在等。`, `${item.task_count ?? 1} waiting. `) + topUp() + T("也可以换人接着做。", " Or someone else can continue.");
@@ -141,8 +146,8 @@ export function itemDetail(item: InboxItem, desk: Desk): string {
       `${item.task_count ?? 1} 个任务在等。${item.resets_at ? `${clock(item.resets_at)} 会自动继续，` : ""}也可以换人接着做。`,
       `${item.task_count ?? 1} waiting. ${item.resets_at ? `It goes on by itself at ${clock(item.resets_at)}, or` : "Or"} someone else can continue.`,
     );
-    case "merge_conflict": return (reason?.conflict_files ?? []).join(T("、", ", "));
-    case "brain_message": return item.text ?? "";
+    case "merge_conflict": return failsTogether(item) ? T(`没过的检查：${(reason?.failed_checks ?? []).join("、")}。没有合进去。`, `Failed checks: ${(reason?.failed_checks ?? []).join(", ")}. It was not merged.`) : (reason?.conflict_files ?? []).join(T("、", ", "));
+    case "brain_message": case "question": return item.text ?? "";
     case "tailnet_request": return T(`两台电脑上都该是 ${item.code ?? ""}。`, `Both computers should show ${item.code ?? ""}. `) + requestMeans();
     case "memory_suggestion": return T(`「${item.text ?? ""}」`, `“${item.text ?? ""}”`);
     case "timer_rule_disabled": { const n = ruleOf(item).reason?.failures; return n ? T(`它开的工作连续失败了 ${n} 次。`, `The work it started failed ${n} times in a row.`) : ""; }

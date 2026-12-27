@@ -22,6 +22,7 @@ from ma_worker.env_lock import ENV_LOCK_CONTEXT_VAR, MAX_COMMAND_SEC, MAX_WAIT_S
 from ma_worker.env_transfer import ENV_WORKTREE_VAR
 from ma_worker.harness import prepend_worker_python
 from ma_worker.project_prepare import CACHE_ENV
+from ma_worker.push_guard import GitSettings, with_git_settings
 
 
 logger = logging.getLogger(__name__)
@@ -388,6 +389,9 @@ class ExecutionInvocation:
     permission_level: str = ""
     # F90: the directory of the skills this run is given (`ma_worker/skills.py`); None when there are none.
     skills_dir: Path | None = None
+    # B217: Git settings that keep the run's commands from pushing to other hosts (`ma_worker/push_guard.py`). None at
+    # `full`, the level without limits.
+    push_guard: GitSettings = ()
 
     def __post_init__(self) -> None:
         if not self.permission_level:
@@ -397,6 +401,8 @@ class ExecutionInvocation:
             self.permission_level = READ
         elif self.permission_level == READ:
             self.sandbox_mode = "read-only"
+        if self.permission_level == FULL:
+            self.push_guard = ()
 
 
 def writable_dirs(invocation: ExecutionInvocation) -> list[str]:
@@ -642,6 +648,8 @@ class ExecutorAdapter(ABC):
             env.update(invocation.project_env)
             if invocation.project_python:
                 prepend_worker_python(env, interpreter=invocation.project_python)
+        if invocation is not None and invocation.push_guard:
+            env["GIT_CONFIG_PARAMETERS"] = with_git_settings(env.get("GIT_CONFIG_PARAMETERS", ""), invocation.push_guard)
         return env
 
     @abstractmethod

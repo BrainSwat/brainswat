@@ -36,6 +36,8 @@ process.stdout.write(JSON.stringify(vm.runInContext(`sources.map((source) => {{
   return renderTaskDiffBodyHtml("k");
 }})`, ctx)));
 """
+    if NODE_BIN is None:
+        raise unittest.SkipTest("Node.js is not installed here")
     proc = subprocess.run([NODE_BIN, "-e", script], capture_output=True, encoding="utf-8", check=False, timeout=15)
     if proc.returncode != 0:
         raise AssertionError(f"Node script failed (rc={proc.returncode}):\n{proc.stderr}\n{proc.stdout}")
@@ -59,6 +61,8 @@ vm.runInContext('fetchTaskDiff("task-1", "demo", 1)', ctx).then(
   (err) => process.stdout.write(JSON.stringify(err.message)),
 );
 """
+    if NODE_BIN is None:
+        raise unittest.SkipTest("Node.js is not installed here")
     proc = subprocess.run([NODE_BIN, "-e", script], capture_output=True, encoding="utf-8", check=False, timeout=15)
     if proc.returncode != 0:
         raise AssertionError(f"Node script failed (rc={proc.returncode}):\n{proc.stderr}\n{proc.stdout}")

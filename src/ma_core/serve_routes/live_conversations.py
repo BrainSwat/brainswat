@@ -44,6 +44,15 @@ class ConversationMessageRequest(BaseModel):
     file_ids: list[str] = []  # uploads that go along (F84, `live_message_files.py`)
 
 
+class QuestionAnswer(BaseModel):
+    choices: list[int] = []  # places in the question's `options`, as the feed lists them
+    text: str = ""  # own words
+
+
+class AnswerQuestionsRequest(BaseModel):
+    answers: list[QuestionAnswer]  # one for each question, in their order
+
+
 class StartConversationRunRequest(BaseModel):
     goal: str = ""  # may be empty when `from_message_id` names a Brain proposal: its goal is the default
     title: str | None = None
@@ -146,6 +155,12 @@ def register_live_conversation_routes(app: FastAPI, *, store: StudioStore, sched
         when either is refused, nothing changes."""
         with _http_errors():
             return sched.post_conversation_message(conversation_id, **with_brain_id(body))
+
+    @app.post("/api/live/conversations/{conversation_id}/questions/{message_id}/answer")
+    async def live_answer_questions(conversation_id: str, message_id: str, body: AnswerQuestionsRequest) -> dict[str, Any]:
+        """F91: answer the planner's question set. The first answer counts; a later one gets what became of the set."""
+        with _http_errors():
+            return sched.answer_questions(conversation_id, message_id, body.model_dump()["answers"])
 
     @app.post("/api/live/conversations/{conversation_id}/stop-turn")
     async def live_stop_conversation_turn(conversation_id: str) -> dict[str, Any]:

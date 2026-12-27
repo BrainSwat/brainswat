@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import type { Desk } from "./Actions";
-import { api, q, useRead } from "./api";
+import { api, q } from "./api";
 import { T } from "./i18n";
 import { PlaceLines, SourceList } from "./Sources";
 import type { Command, Project } from "./types";
 import { editState } from "./workspace";
-import { Dialog, Icon, useAct, useSay } from "./ui";
+import { Icon, useAct, useSay } from "./ui";
 import { Select } from "./controls";
+import { useRead } from "./query";
 
 const HOURS = [1, 2, 4, 8, 12, 24, 48];
 const MINUTES = [5, 10, 15, 30, 60, 120]; // the server takes up to 7200 seconds
@@ -72,8 +73,11 @@ export function Advanced({ project, desk, save }: { project: Project; desk: Desk
       hint={T("每个任务开始前在它自己的副本里运行，每行一条，例如装依赖。", "Run in each task's own copy before it starts, one per line; for example to install packages.")}
       onSave={(text) => put("prepare-commands", { commands: fromLines(text, config.prepare_commands ?? []) })} />
     <Lines title={T("交付前的完整检查", "Full check before delivery")} placeholder="npm run test:all" value={cmds(config.land_verification_commands)}
-      hint={T("一批任务都做完后运行一遍，合入主分支前也运行。不填就用验收命令。", "Run once when a batch is done, and before anything goes into the main branch. Empty uses the check command.")}
+      hint={T("一批任务都做完后，在合到一起的代码上运行一遍，交付到你的分支前也运行。不填就用验收命令。", "Run once when a batch is done, on the code of all its tasks together, and before it goes into your branch. Empty uses the check command.")}
       onSave={(text) => put("land-verification", { commands: fromLines(text, config.land_verification_commands ?? []) })} />
+    {(checks.length > 0 || config.post_merge_verification) && <label className="o"><input type="checkbox" checked={Boolean(config.post_merge_verification)}
+      onChange={(e) => put("post-merge-verification", e.target.checked ? { commands: checks, include_task_commands: true } : {})} />
+      <span>{T("每个任务合入时就检查一次", "Check at every merge")}<small>{T("先和别的任务合到一起试跑，通过了才合入。冲突能早点发现，但每次合入都要多等。", "Each task is tried together with the others first and merged only when the checks pass. Finds clashes earlier; every merge takes longer.")}</small></span></label>}
     {machines && <label className="lbl">{T("完整检查在哪台电脑上跑", "Computer for the full check")}
       <Select value={config.closing_check_node_id ?? ""} onChange={(e) => put("closing-check-node", { node_id: e.target.value || null })}>
         <option value="">{T("自动选", "Pick one automatically")}</option>{desk.ws.nodes.map((n) => <option key={n.node_id}>{n.node_id}</option>)}</Select></label>}
@@ -91,32 +95,14 @@ export function Advanced({ project, desk, save }: { project: Project; desk: Desk
   </details></>;
 }
 
-const BLOCKED: Record<string, [string, string]> = {
+/** Why a project cannot be put away or deleted now. */
+export const BLOCKED: Record<string, [string, string]> = {
   unfinished_runs: ["还有没做完的任务，先停掉它们", "It has unfinished work; stop that first"], active_leases: ["还有 Agent 在做它的任务", "An agent is still working on it"],
   checks_running: ["检查还在运行", "Its checks are still running"], node_operation_running: ["还有电脑在处理它的代码", "A computer is still handling its code"],
   pull_request_publishing: ["正在开 Pull Request", "A pull request is being opened"], brain_turn_running: ["规划者还在回复", "The orchestrator is still replying"],
   landing_running: ["正在合入主分支", "It is being merged into the main branch"], upstream_running: ["正在和远端仓库同步", "It is syncing with its remote repository"],
   delivery_open: ["有一次交付还没结束，先做完或取消它", "A delivery is not over yet; finish or cancel it first"], delivery_running: ["交付正在停下", "A delivery is still stopping"],
 };
-
-function Delete({ project, onClose, onDone }: { project: Project; onClose: () => void; onDone: () => Promise<void> }) {
-  const url = `/api/live/projects/${q(project.project_id)}`;
-  const { data, error } = useRead<{ blockers: { code: string; message: string }[]; can_delete: boolean; counts: Record<string, number>; canvases: unknown[] }>(`${url}/deletion`);
-  const [typed, setTyped] = useState("");
-  const { busy, act } = useAct();
-  const say = useSay();
-  return <Dialog title={T(`删除 ${project.name}`, `Delete ${project.name}`)} onClose={onClose}>
-    {error && <p className="err">{error}</p>}
-    {data && <><p>{T(`会永久删除 BrainSwat 里的 ${data.counts.tasks} 个任务、${data.counts.conversations} 个对话，和还没交付的改动。`, `This permanently deletes its ${data.counts.tasks} tasks and ${data.counts.conversations} conversations in BrainSwat, and any changes not delivered yet.`)}</p>
-      <p className="h">{T("你自己的项目文件夹和远端仓库不会动。", "Your own project folder and the remote repository are not touched.")}</p>
-      {data.blockers.map((b) => <div key={b.code} className="st wait"><i /><span>{BLOCKED[b.code] ? T(...BLOCKED[b.code]!) : b.message}</span></div>)}
-      {data.can_delete && <form onSubmit={(e) => { e.preventDefault(); void act(async () => {
-        await api(`${url}/delete`, "POST", { project_id: project.project_id });
-        await onDone(); onClose(); say(T("已删除", "Deleted"));
-      }); }}><label>{T(`输入 ${project.project_id} 确认`, `Type ${project.project_id} to confirm`)}<input autoFocus value={typed} onChange={(e) => setTyped(e.target.value)} /></label>
-        <div className="acts"><button disabled={busy || typed.trim() !== project.project_id}>{T("永久删除", "Delete for good")}</button><button type="button" className="ghost" onClick={onClose}>{T("取消", "Cancel")}</button></div></form>}</>}
-  </Dialog>;
-}
 
 export function PutAway({ project, desk }: { project: Project; desk: Desk }) {
   const { busy, act } = useAct();
@@ -125,19 +111,6 @@ export function PutAway({ project, desk }: { project: Project; desk: Desk }) {
     <p className="h">{T("归档后从列表里消失，内容都留着，随时可以放回来。归档之后才能删除。", "Archiving takes it off the list and keeps everything; you can bring it back. It can be deleted once it is archived.")}</p>
     <div className="acts"><button disabled={busy} onClick={() => void act(async () => {
       await api(`/api/live/projects/${q(project.project_id)}/archive`, "POST", { archived: true });
-      await desk.refresh(); say(T("已归档，在项目菜单底部能找到", "Archived; find it at the bottom of the project menu"));
+      await desk.refresh(); say(T("已归档，在「项目」这一页的最下面", "Archived; find it at the bottom of the page Projects"));
     })}>{T("归档项目", "Archive project")}</button></div></>;
-}
-
-export function Archived({ projects, refresh, onClose, onBack }: { projects: Project[]; refresh: () => Promise<void>; onClose: () => void; onBack: (id: string) => void }) {
-  const [doomed, setDoomed] = useState<Project | null>(null);
-  const { busy, act } = useAct();
-  if (doomed) return <Delete project={doomed} onClose={() => setDoomed(null)} onDone={refresh} />;
-  return <Dialog title={T("已归档的项目", "Archived projects")} onClose={onClose}>
-    {!projects.length && <p className="h">{T("没有归档的项目。", "No archived projects.")}</p>}
-    {projects.map((p) => <div className="t tool" key={p.project_id}><div>{p.name}{p.name !== p.project_id && <small>{p.project_id}</small>}</div>
-      <button disabled={busy} onClick={() => void act(async () => {
-        await api(`/api/live/projects/${q(p.project_id)}/archive`, "POST", { archived: false }); await refresh(); onBack(p.project_id);
-      })}>{T("放回来", "Bring back")}</button><button onClick={() => setDoomed(p)}>{T("删除…", "Delete…")}</button></div>)}
-  </Dialog>;
 }

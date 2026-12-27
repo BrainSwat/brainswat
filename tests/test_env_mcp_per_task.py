@@ -30,6 +30,7 @@ from ma_worker.workspace_git import PreparedWorktree
 from tests.helpers import sample_task
 
 AGENT = "agent-a"
+BROKER = "http://100.64.0.9:8443"  # on another computer
 ENV = {"id": "env-1", "name": "Lab", "env_type": "ssh", "host": "10.0.0.5", "permission": "inspect-only"}
 
 
@@ -205,7 +206,8 @@ def _run_executor(daemon: WorkerDaemon, adapter, tmp_path: Path) -> ExecutionInv
         mock.patch.object(daemon, "_deliver_topology", mock.AsyncMock(return_value=None)),
         mock.patch.object(daemon, "_heartbeat_loop", no_heartbeats),
     ):
-        asyncio.run(daemon._run_executor(claim, 1, adapter, PreparedWorktree(worktree, "agent/x", {}), art))
+        prepared = PreparedWorktree(worktree, "agent/x", {}, remote=(BROKER, "/git/p.git"))
+        asyncio.run(daemon._run_executor(claim, 1, adapter, prepared, art))
     (invocation,) = adapter.invocations
     return invocation
 
@@ -229,8 +231,11 @@ def test_daemon_passes_env_mcp_only_to_agents_with_an_env(tmp_path: Path, home: 
     assert _run_executor(daemon, without, tmp_path).env_mcp is None
     # Syncing the policy on a Worker with only per-task CLIs touches no global config.
     daemon._sync_env_policy_and_mcp({"envs": {"env-1": ENV}, "agent_envs": {AGENT: [ENV]}})
-    assert cli_calls == []
+    assert [call for call in cli_calls if call[0] != "git"] == []
     assert not (home / ".codex").exists()
+    # B217: a task's commands push to the Broker, and to no other host.
+    assert (f"url.{BROKER}/.pushInsteadOf", f"{BROKER}/") in got.push_guard
+    assert "GIT_CONFIG_PARAMETERS" in with_env._launch_env(got)
 
 
 @pytest.mark.parametrize(("change", "named"), [

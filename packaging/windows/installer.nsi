@@ -89,6 +89,9 @@ Var Trial
 !insertmacro Text NEEDS64 "BrainSwat needs a 64-bit Windows 10 or 11." "BrainSwat 需要 64 位的 Windows 10 或 11。"
 !insertmacro Text NEEDSWEB "BrainSwat shows its window with Microsoft Edge WebView2, which this computer does not have. Open Microsoft's download page now? Choose the $\"Evergreen Bootstrapper$\", install it, then start this installer again." "BrainSwat 的窗口要用微软的 Edge WebView2，这台电脑上没有。现在打开微软的下载页吗？选「常青版引导程序（Evergreen Bootstrapper）」，装好后再运行这个安装包。"
 !insertmacro Text DATA "Also delete your BrainSwat data on this computer?$\n$\nThat is every project's tasks and conversations, and work that was not delivered to your own folders yet. It cannot be brought back. Your own project folders are not touched.$\n$\nChoose No to keep it for a later installation." "把这台电脑上的 BrainSwat 数据也删掉吗？$\n$\n包括所有项目的任务和对话，以及还没交付到你自己文件夹里的成果，删了找不回来。你自己的项目文件夹不受影响。$\n$\n选「否」会留着，以后重装还能接着用。"
+!insertmacro Text DATA_WSL "Also delete your BrainSwat data inside WSL?$\n$\nThat is every project's tasks and conversations, and work that was not delivered to your own folders yet. It cannot be brought back. Your own project folders are not touched.$\n$\nChoose No to keep it for a later installation." "把 WSL 里的 BrainSwat 数据也删掉吗？$\n$\n包括所有项目的任务和对话，以及还没交付到你自己文件夹里的成果，删了找不回来。你自己的项目文件夹不受影响。$\n$\n选「否」会留着，以后重装还能接着用。"
+
+!insertmacro Text LEFT_IN_WSL "The data inside WSL could not be deleted. It is still there, in the folder ~/.local/share/brainswat-app." "WSL 里的数据没能删掉，还在那边的文件夹 ~/.local/share/brainswat-app 里。"
 
 !macro ExplorerMenu key
   WriteRegStr HKCU "${key}" "" "$(OPEN_WITH)"
@@ -256,6 +259,19 @@ Section Uninstall
   Call un.MakeWay
   nsExec::Exec '${HELPER} uninstall'
   Pop $0
+  StrCpy $3 ""
+  ${If} $0 == 11 ; there is data in WSL
+    StrCpy $3 "kept"
+    MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(DATA_WSL)" /SD IDNO IDNO keep
+    nsExec::Exec '${HELPER} uninstall-wsl-data'
+    Pop $0
+    ${If} $0 == 0
+      StrCpy $3 "gone"
+    ${Else}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(LEFT_IN_WSL)" /SD IDOK
+    ${EndIf}
+    keep:
+  ${EndIf}
   Call un.RemoveFiles
   Delete "$INSTDIR\trial.txt"
   Delete "$INSTDIR\Uninstall.exe"
@@ -266,7 +282,13 @@ Section Uninstall
     DeleteRegKey HKCU "${KEY}"
     DeleteRegKey HKCU "${MENU_ON}"
     DeleteRegKey HKCU "${MENU_IN}"
-    ${If} ${FileExists} "$LOCALAPPDATA\BrainSwat\app\*.*"
+    ${If} $3 != ""
+    ${AndIfNot} ${FileExists} "$LOCALAPPDATA\BrainSwat\app\data\broker.db"
+      ; nothing was ever done in Windows: only settings and logs, which go with the data in WSL
+      ${If} $3 == "gone"
+        RMDir /r "$LOCALAPPDATA\BrainSwat\app"
+      ${EndIf}
+    ${ElseIf} ${FileExists} "$LOCALAPPDATA\BrainSwat\app\*.*"
       MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(DATA)" /SD IDNO IDNO +2
       RMDir /r "$LOCALAPPDATA\BrainSwat\app"
     ${EndIf}

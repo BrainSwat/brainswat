@@ -34,6 +34,8 @@ const ABOUT: Record<string, { page?: Words; window?: Words; byHand?: Words; ask?
       "No sign-in is needed here. Put CODEBUDDY_API_KEY into env in ~/.codebuddy/settings.json; for the site in China also CODEBUDDY_INTERNET_ENVIRONMENT with the value internal. It is recognised within half a minute."] },
 };
 
+/** What each is called, by the name it signs in under. */
+export const PRODUCT: Record<string, string> = { claude_code: "Claude Code", codex: "Codex", agy: "AGY", dsh: "DeepSeek Harness", codebuddy: "WorkBuddy" };
 /** The name a CLI signs in under. An agent that talks ACP goes by its program. */
 export const cliOf = (type: string, program = ""): string => (type === "acp" ? program : type);
 /** The same for an agent as it is set up on its computer, where the program may be a path. */
@@ -108,13 +110,13 @@ export function signInView(cli: string, all: SignIns, where: string | null, refu
     }
     case "checking": return { ...view, key: null, tone: "run", text: T("登录好了，正在更新…", "Signed in; updating…"), short: T("登录好了，正在更新…", "Signed in; updating…") };
     case "done": return { ...view, key: null, tone: "ok", text: refused ? T("登录好了。点「继续」，它就接着干活。", "Signed in. Press Resume and it goes on.") : T("登录好了，登录页可以关掉。", "Signed in. The sign-in page can be closed."), short: refused ? T("登录好了，点「继续」", "Signed in: press Resume") : T("登录好了", "Signed in") };
-    case "opened": return { ...view, key: null, tone: "ok", text: T("终端窗口已打开，在里面选提供方并登录。", "A terminal window is open: choose a provider there and sign in."), short: T("终端窗口已打开", "A terminal window is open"), presses: [{ does: "close", label: T("知道了", "OK") }] };
+    case "opened": return { ...view, key: null, tone: "ok", text: T("终端窗口已打开，在里面选提供方并登录。", "A terminal window is open: choose a provider there and sign in."), short: T("终端窗口已打开", "A terminal window is open"), presses: [{ does: "close", label: T("知道了", "Got it") }] };
     case "failed": {
       const terminal = now.reason === "terminal";
       const quoted = now.said && !["expired", "not_found", "start", "terminal"].includes(now.reason) ? T(`它说：「${now.said}」`, `It says: “${now.said}”`) : "";
       return { ...view, tone: "bad", text: terminal && now.said ? `${now.said}${T("。", ". ")}${say(WRONG.terminal)}` : say(WRONG[now.reason] ?? WRONG.ended), short: T("登录没有完成", "Not signed in yet"), more: quoted || (terminal ? say(about.byHand) : ""),
         commands: terminal ? [spec.command] : [],
-        presses: [{ does: "start", label: T("再试一次", "Try again"), main: true }, ...(terminal || spec.terminal_only || now.reason === "not_found" ? [] : [{ does: "terminal" as const, label: T("在终端里登录", "Sign in in a terminal") }]), { does: "close", label: T("知道了", "OK") }] };
+        presses: [{ does: "start", label: T("再试一次", "Try again"), main: true }, ...(terminal || spec.terminal_only || now.reason === "not_found" ? [] : [{ does: "terminal" as const, label: T("在终端里登录", "Sign in in a terminal") }]), { does: "close", label: T("知道了", "Got it") }] };
     }
   }
 }

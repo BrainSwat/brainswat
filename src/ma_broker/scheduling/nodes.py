@@ -17,8 +17,9 @@ from typing import Any
 from ma_broker.scheduling.brain_stall import _brain_quota
 from ma_broker.scheduling.brain_turns import BRAIN_QUOTA_REFRESH_TIMEOUT_SEC
 from ma_broker.scheduling.common import StateConflictError, acp_program
-from ma_broker.scheduling.balance import out_of_balance, without_amounts
+from ma_broker.scheduling.balance import for_planner, out_of_balance
 from ma_broker.scheduling.dispatch import _node_allows_executor, _utc_timestamp, account_exhausted_reset_at
+from ma_broker.scheduling.env_calls import ANSWERED_IN_MEMORY
 from ma_broker.scheduling.node_imports import NODE_DIRECTORY_KINDS
 from ma_core.config import utc_now_iso
 from ma_core.instruction_files import valid_instruction_filename
@@ -35,7 +36,8 @@ CANCELLED_LEASES_SHOWN_SEC = 600
 CLI_KINDS = ("install_cli", "update_cli")
 # Allow 600s for Node.js and the 900s installer, plus discovery and reporting. Never replay a potentially completed install.
 CLI_RESULT_TIMEOUT_SEC = 1800
-CLI_STEPS = ("node", "unpack", "install")  # what an installation says it is doing (`ma_worker/cli_install.py`)
+CLI_STEPS = ("waiting", "node", "unpack", "install")  # what an installation says it is doing (`ma_worker/cli_install.py`)
+PARALLEL_INSTALL_CAPABILITY = "worker.parallel_install"
 ACCOUNT_REFRESH_COOLDOWN_SEC = 30
 BRAIN_QUOTA_REFRESH_INTERVAL_SEC = 600
 # F58: Workers that handle `upgrade_worker` say so; older ones are upgraded by hand once.
@@ -679,6 +681,11 @@ class NodesMixin:
                     # A new Worker process: the turn its previous process was running died with it. Release the
                     # lease now instead of leaving the Brain blocked until the lease expires.
                     events.extend(self._release_turns_of_restarted_worker(conn, node_id, now_ts))
+                    # So did the installations it was running. They are given up below, not begun again by themselves.
+                    conn.execute(
+                        "UPDATE node_diagnostics SET dispatched_at = NULL WHERE node_id = ? AND status = 'RUNNING'"
+                        " AND kind IN ('install_cli', 'update_cli')", (node_id,),
+                    )
             if still_running:
                 self._mark_node_imports_alive(conn, node_id, still_running, now_ts)
             self._schedule_legacy_brain_migrations(conn, node_id)
@@ -692,7 +699,7 @@ class NodesMixin:
                 """
                 SELECT d.* FROM node_diagnostics d WHERE d.node_id = ? AND d.status IN ('PENDING', 'RUNNING')
                 AND (d.status = 'PENDING' OR (
-                    d.status = 'RUNNING' AND d.kind NOT IN ('brain_turn', 'exec_env') AND COALESCE(d.dispatched_at, 0) <
+                    d.status = 'RUNNING' AND d.kind NOT IN ('brain_turn', 'exec_env', 'fetch_code') AND COALESCE(d.dispatched_at, 0) <
                     CASE WHEN d.kind IN ('install_cli', 'update_cli') THEN ? ELSE ? END))
                 AND (d.kind != 'brain_session' OR (
                     EXISTS (SELECT 1 FROM brains b WHERE b.driver_diag_id = d.diag_id
@@ -731,7 +738,11 @@ class NodesMixin:
                 if d["status"] == "RUNNING" and (
                     d["kind"] in CLI_KINDS or d["dispatch_count"] >= DIAGNOSTIC_MAX_DISPATCHES
                 ):
-                    summary = f"Diagnostic {d['kind']} on {node_id}: no result after {d['dispatch_count']} dispatches"
+                    summary = (
+                        "interrupted: BrainSwat on that computer was restarted meanwhile"
+                        if d["kind"] in CLI_KINDS and d["dispatched_at"] is None else
+                        f"Diagnostic {d['kind']} on {node_id}: no result after {d['dispatch_count']} dispatches"
+                    )
                     gave_up = {"status": "FAILED", "summary": summary, "checks": []}
                     if d["kind"] == "upgrade_worker":
                         gave_up["timed_out"] = True  # the Worker's own verdict may still replace this one
@@ -808,6 +819,8 @@ class NodesMixin:
             },
             "pending_diagnostics": pending_diags,
             "stopped_turns": self.stopped_turns(node_id),
+            # The git gateway passes on what git writes as it comes: a silent line is a broken one (`stall_sec`).
+            "git_progress": True,
             # So that a stopped agent ends with the next poll; its next heartbeat would tell the Worker much later.
             "cancelled_leases": [row["lease_id"] for row in self.storage.query_all(
                 "SELECT lease_id FROM leases WHERE node_id = ? AND status = 'CANCELLED' AND last_heartbeat_at > ?",
@@ -911,7 +924,7 @@ class NodesMixin:
             )
             if brain is None:
                 return {"note": "Brain is no longer active."}
-        agents = {key: without_amounts(agent) for key, agent in self._agent_availability(self._quota_targets(brain)).items()}
+        agents = {key: for_planner(agent) for key, agent in self._agent_availability(self._quota_targets(brain)).items()}
         return {"agents": list(agents.values()), **({"note": note} if note else {})}
 
     def _agent_availability(self, targets: set[str] | None) -> dict[str, dict[str, Any]]:
@@ -1236,17 +1249,23 @@ class NodesMixin:
                 row = conn.execute("SELECT registration_json FROM worker_nodes WHERE node_id = ?", (node_id,)).fetchone()
                 if not row:
                     raise ValueError("Unknown worker node")
-                if conn.execute(
-                    "SELECT 1 FROM node_diagnostics WHERE node_id = ? AND kind IN ('install_cli', 'update_cli')"
-                    " AND finished_at IS NULL", (node_id,),
-                ).fetchone():
+                registration = self.storage.loads(row["registration_json"], {})
+                under_way = {
+                    self.storage.loads(running["payload_json"], {}).get("cli") for running in conn.execute(
+                        "SELECT payload_json FROM node_diagnostics WHERE node_id = ? AND kind IN ('install_cli', 'update_cli')"
+                        " AND finished_at IS NULL", (node_id,),
+                    )
+                }
+                if cli in under_way:
+                    raise StateConflictError(f"{cli} is already being installed or updated on this node")
+                if under_way and PARALLEL_INSTALL_CAPABILITY not in (registration.get("worker_capabilities") or []):
                     raise StateConflictError("CLI install or update already in progress on this node")
                 through_acp = {
                     held["agent_id"] for held in conn.execute(
                         "SELECT agent_id, config_json FROM node_executor_configs WHERE node_id = ?", (node_id,),
                     ) if acp_program(self.storage.loads(held["config_json"], {})) == cli
                 }
-                for executor in self.storage.loads(row["registration_json"], {}).get("executors", []):
+                for executor in registration.get("executors", []):
                     runs_it = executor["executor_type"] == cli or executor["agent_id"] in through_acp
                     if runs_it and (executor["current_load"] or conn.execute(
                         "SELECT 1 FROM leases WHERE node_id = ? AND agent_id = ? AND status = 'ACTIVE'",
@@ -1294,9 +1313,20 @@ class NodesMixin:
     def record_diagnostic_progress(
         self, *, diag_id: str, progress: dict[str, Any], reporting_node_id: str | None = None,
     ) -> dict[str, Any]:
-        """How far a running Brain turn, or the installation of a CLI, is. An installation's step is kept as the
-        diagnostic's result until the real one replaces it."""
-        row = self.storage.query_one("SELECT node_id, kind FROM node_diagnostics WHERE diag_id = ?", (diag_id,))
+        """How far a running Brain turn, a transfer of code, or the installation of a CLI is. An installation's
+        step is kept as the diagnostic's result until the real one replaces it."""
+        row = self.storage.query_one(
+            "SELECT node_id, kind, status, payload_json FROM node_diagnostics WHERE diag_id = ?", (diag_id,),
+        )
+        if row is not None and row["kind"] in ("brain_turn", "fetch_code") and isinstance(progress, dict) \
+                and "transfer" in progress:
+            if reporting_node_id not in (None, row["node_id"]):
+                raise PermissionError("The progress of a transfer must come from its assigned Worker node")
+            return self._record_transfer(diag_id, row, progress["transfer"])
+        if row is not None and row["kind"] in ("import_push", "sync_from_node"):
+            if reporting_node_id not in (None, row["node_id"]):
+                raise PermissionError("The progress of a transfer must come from its assigned Worker node")
+            return self._record_code_sent(diag_id, row, progress.get("transfer") if isinstance(progress, dict) else None)
         if row is None or row["kind"] not in CLI_KINDS:
             return self.record_brain_turn_progress(
                 diag_id=diag_id, progress=progress, reporting_node_id=reporting_node_id,
@@ -1311,11 +1341,13 @@ class NodesMixin:
         }}
         with self.storage.transaction() as conn:
             updated = conn.execute(
-                "UPDATE node_diagnostics SET result_json = ? WHERE diag_id = ? AND status = 'RUNNING'",
-                (self.storage.dumps(now), diag_id),
+                # Another step: it is alive, so the time after which it counts as lost begins again.
+                "UPDATE node_diagnostics SET result_json = ?, dispatched_at = ? WHERE diag_id = ? AND status = 'RUNNING'",
+                (self.storage.dumps(now), time.time(), diag_id),
             ).rowcount
         if not updated:
             raise StateConflictError(f"Diagnostic '{diag_id}' is over")
+        self._tell_diagnostic(diag_id, row["kind"])
         return {"diag_id": diag_id, **now}
 
     def record_diagnostic_result(
@@ -1341,7 +1373,7 @@ class NodesMixin:
                 raise ValueError(f"Diagnostic '{diag_id}' not found")
             if reporting_node_id not in (None, row["node_id"]):
                 raise PermissionError("Diagnostic result must come from its assigned Worker node")
-            if row["kind"] == "exec_env":
+            if row["kind"] in ANSWERED_IN_MEMORY:
                 if row["status"] in ("PASSED", "FAILED"):  # too late: whoever asked was told that it may have run
                     return {
                         "diag_id": diag_id, "status": row["status"], "finished_at": row["finished_at"],
@@ -1405,6 +1437,8 @@ class NodesMixin:
                         "result": self.storage.loads(row["result_json"]),
                     }
                 events.extend(self._record_brain_turn_result(conn, dict(row), result, status == "PASSED"))
+            if row["kind"] == "fetch_code" and row["finished_at"] is None:
+                self._code_fetched_in_tx(conn, dict(row), status == "PASSED")
             if row["kind"] == "refresh_account":
                 if row["status"] in ("PASSED", "FAILED"):
                     return {

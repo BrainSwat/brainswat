@@ -9,6 +9,8 @@ Agents on another computer can join your team. There are two ways:
 | Both are your own computers, with BrainSwat on each | [Pair them over Tailscale](#pair-them-over-tailscale): a few clicks, no commands |
 | The other one only does the work, or Tailscale is not possible | [Join with a command](#1-make-the-server-reachable) |
 
+**You need** both computers switched on. For pairing: BrainSwat 0.6.0 or later on each and a free Tailscale account. For the command: a terminal on the other computer, with Git.
+
 ## Pair them over Tailscale
 
 [Tailscale](https://tailscale.com) is a free program that links your own computers, also when they are on different networks. Once two are paired, a task on one can be done by the agents of the other.
@@ -38,7 +40,7 @@ After that:
 - **Install, sign in, update:** agents and BrainSwat are installed, signed in and updated on that computer itself.
 - **Part them:** "Leave" on the helping computer finishes the work in hand first. "Remove this computer" under "Computers" on the other one ends it at once. Either works while the other is offline; it learns of it when it is back.
 
-"Switch off" only pauses: every pairing is kept, and Tailscale itself is not touched.
+"Switch off", in the ⋯ of the "Tailscale" card, only pauses: every pairing is kept, and Tailscale itself is not touched.
 
 The rest of this page is about joining with a command. A small program there, the **Worker**, connects to the computer BrainSwat runs on (the server) and gets the code from it, so there is nothing to clone. BrainSwat from the Windows installer cannot be such a server: it answers only its own computer and the pairing above. Use a server [installed from the command line](../quickstart.md#1-install).
 
@@ -69,7 +71,7 @@ The page now has a new address and asks you to sign in: run `bswat login` on the
   tailscale up --accept-dns=false --accept-routes=false --advertise-exit-node=false
   ```
 
-"Computers" → "Check the network" says whether other computers can reach this one, and what to do if not.
+Under "Computers", "Check the network" in the "⋯" of the computer that runs BrainSwat says whether other computers can reach this one, and what to do if not.
 
 Never open the port to the public internet. If neither way is possible, see [Behind an HTTPS reverse proxy](remote-access.md#behind-an-https-reverse-proxy).
 
@@ -78,14 +80,14 @@ Never open the port to the public internet. If neither way is possible, see [Beh
 **Linux or WSL:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.sh | bash
 ```
 
 **Windows:** install [Git for Windows](https://git-scm.com/download/win) first, then run this in PowerShell. It needs no administrator rights:
 
 ```powershell
 git config --global core.longpaths true
-irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.ps1 | iex
 ```
 
 Then open a new PowerShell window. BrainSwat and its own Python go into `C:\bswat` instead of your user folder, because Codex on Windows runs commands as a separate sandbox account that cannot read your user folder.
@@ -94,13 +96,13 @@ Also install the agents it should use, or do that later from the workbench.
 
 ## 3. Join
 
-1. On the server, open "Computers" and click "Create the join command" under "Add a computer". The address you opened the page at goes into the command, so open it at the address from step 1.
+1. On the server, open "Computers", click "Add a computer" and then "Create the join command". The address you opened the page at goes into the command, so open it at the address from step 1.
 2. "Copy" it and run it on the other computer. It works once, within 10 minutes. The page hides the code in it; **keep the command out of screenshots.**
 3. "Computers" then says "The new computer has joined." Leave the terminal window on the other computer open: the Worker stops when you close it. From then on, `bswat-worker` starts it.
 
 With the server in WSL and unchanged (the first row above), "Computers" does not offer the command. Create it in the classic view: "Settings" at the bottom left → "Classic view" → "Build" → "+ Connect a Machine", with `http://127.0.0.1:8443` as the "External Broker URL".
 
-"Computers" shows the agents of each computer. "Install" and "Update" work from here. Signing in does not: run the command shown there on that computer, as the user who runs the Worker.
+"[Computers](computers.md)" shows the agents of each computer. "Install" and "Update" work from here, and "Add it to the team" brings one into the project you have open. Signing in does not: on that computer, run the command under "How to sign in", as the user who runs the Worker.
 
 If something about the computer stands in the way, for example a folder where files cannot be replaced, it is written under its name. Click "Check again" after you have changed something.
 
@@ -112,7 +114,7 @@ The checks of a task run on the agent's computer. On Windows, the project's test
 
 ## Open a project from that computer
 
-If the code is on the other computer, choose that computer beside "Here or a Git address" when you open a project, enter the full path and click "Look at the folder". It shows what will come along before you click "Open project".
+If the code is on the other computer, open a project, choose that computer under "Folder" → "On which computer", type the full path and click "Add". It shows what will not come along before you click "Open the project". Such a folder can only be opened on its own.
 
 - A git repository comes with the commit it has checked out, without uncommitted changes. A plain folder becomes one snapshot, minus what its `.gitignore` excludes. The folder itself is not changed.
 - "Deliver" takes the work back there. In a git repository it only updates the branch `agent/integration`. **In a plain folder it overwrites the files that belong to the project**; other files are left alone.
@@ -137,3 +139,9 @@ If the code is on the other computer, choose that computer beside "Here or a Git
 | Two agents have the same name | Click "Rename" in the classic view, under "Node Hub". Agents with the same name compete for the same tasks |
 
 "Remove this computer" under "Computers" ends its membership. Its files stay.
+
+## Next
+
+- [Computers and their agents](computers.md): what each computer can do and how its agents are
+- [Servers and containers](environments.md): use a machine without installing agents there
+- [Upgrades](upgrade-and-backup.md#workers-on-other-machines): keep the other computer at the same version

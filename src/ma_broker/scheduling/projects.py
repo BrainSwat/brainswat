@@ -16,6 +16,7 @@ from ma_core.messages import tr
 from ma_core.schemas import SchemaValidationError, validate_payload
 from ma_git.git_http_gateway import init_bare_repo
 from ma_git.integration_export import EXPORT_BRANCH, IntegrationExportError, export_integration as push_integration
+from ma_git.uncommitted import LOOK_ENV, taken_commits
 from ma_worker import dir_import
 
 from ma_broker.scheduling.baseline_sync import sync_pin_branch
@@ -29,13 +30,14 @@ SOURCE_KINDS = ("upstream", "local_dir", "node_dir", "push")
 # Where the Broker keeps the snapshot repositories of plain directories on its own machine (as a Worker does in its
 # own data directory), and the import.json whose "max_files" / "max_bytes" bound them; its "roots" do not apply here.
 LOCAL_IMPORTS_DIR = "local_imports"
+NAME_LIMIT = 120  # project.schema.json
 LOCAL_FETCH_TIMEOUT_SEC = 600  # a repository on a slow or disconnected drive must not hold an import forever
 
 
 def _git_at(path: str, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "--no-replace-objects", "-C", path, *args], capture_output=True, text=True, encoding="utf-8",
-        errors="replace", check=False, env=dir_import._git_env(), stdin=subprocess.DEVNULL, timeout=60,
+        errors="replace", check=False, env={**dir_import._git_env(), **LOOK_ENV}, stdin=subprocess.DEVNULL, timeout=60,
     )
 
 
@@ -50,15 +52,6 @@ def checked_out_branch(path: str) -> str | None:
     if not branch:
         raise ValueError(tr("import.detached"))
     return branch
-
-
-def uncommitted_at(path: str) -> int:
-    """How many changed or new files of a repository no commit holds: a project never sees those. 0 when git cannot tell."""
-    try:  # reading the status must not refresh (write) the repository's index
-        status = _git_at(path, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal")
-    except (OSError, subprocess.TimeoutExpired):
-        return 0
-    return sum(1 for item in status.stdout.split("\0") if item) if status.returncode == 0 else 0
 
 
 def is_repository_at(path: str) -> bool:
@@ -295,6 +288,25 @@ class ProjectsMixin:
                 (self.storage.dumps(target), utc_now_iso(), project_id),
             )
 
+    def rename_project(self, project_id: str, name: str) -> dict[str, Any]:
+        """Its ID, and with it its repository and folders, stays."""
+        name = " ".join(str(name or "").split())
+        if not 0 < len(name) <= NAME_LIMIT:
+            raise ValueError(tr("project.no_name", max=NAME_LIMIT))
+        with self.storage.transaction() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT config_json FROM projects WHERE project_id = ?", (project_id,)).fetchone()
+            if not row:
+                raise LookupError(f"Project '{project_id}' not found")
+            conn.execute("UPDATE projects SET name = ?, config_json = ?, updated_at = ? WHERE project_id = ?", (
+                name, self.storage.dumps({**self.storage.loads(row["config_json"], {}), "name": name}), utc_now_iso(), project_id))
+            event = self._emit_event(
+                conn=conn, event_type="project.changed", severity="INFO", project_id=project_id, actor_kind="human",
+                actor_id="operator", summary=f"Project '{project_id}' has another name", payload={"changed": "name"},
+            )
+        self._broadcast_events([event], project_id)
+        return {"project_id": project_id, "name": name}
+
     def set_protected_paths(self, project_id: str, paths: list[str]) -> dict[str, Any]:
         """F57: path rules Brain-dispatched writable tasks may not touch; [] protects no files."""
         if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
@@ -491,8 +503,9 @@ class ProjectsMixin:
             counted = git("rev-list", "--count", f"{commit}..{integration}")  # B136: what landing would bring there
             ahead = int(counted.stdout.strip() or 0) if counted.returncode == 0 else 0
             trees = git("rev-parse", f"{commit}^{{tree}}", f"{integration}^{{tree}}").stdout.split()
-            if len(trees) == 2 and trees[0] == trees[1]:
-                ahead = 0  # the same files: a result that was squashed into the branch has arrived
+            # The same files: a result that was squashed into the branch has arrived. Or nothing but the user's own changes.
+            if (len(trees) == 2 and trees[0] == trees[1]) or ahead == len(taken_commits(bare_repo, commit, integration)):
+                ahead = 0
             # The same test `fast_forward_integration` applies, so a sync offered here is a sync that succeeds.
             ancestor = git("merge-base", "--is-ancestor", integration, commit).returncode == 0
         finally:

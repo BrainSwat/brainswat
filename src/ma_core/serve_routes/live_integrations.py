@@ -9,15 +9,32 @@ from typing import Any, Literal
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
+from ma_broker.scheduler import BrokerScheduler
+from ma_broker.scheduling.activities import Source
 from ma_core import integrations, office_preview, phone_notify
 from ma_core.config import BrokerConfig
 from ma_core.messages import current_lang, render
 from ma_core.serve_routes.live_github import register_live_github_routes
 
 
-def register_live_integration_routes(app: FastAPI, *, cfg: BrokerConfig) -> None:
+def register_live_integration_routes(app: FastAPI, *, cfg: BrokerConfig, sched: BrokerScheduler) -> None:
+    def install_office() -> None:
+        office_preview.start_install(cfg, lambda: sched.activities.begin(
+            "office", "office", "download", subject="libreoffice", step="check", can_cancel=True, can_retry=True,
+        ))
+
+    def install_office_again(id: str) -> str:
+        install_office()
+        return id
+
+    sched.activities.add_source("office", Source(
+        list, cancel=lambda id: office_preview.cancel_install(cfg), retry=install_office_again,
+    ))
+
     @app.get("/api/live/integrations")
     async def live_integrations() -> dict[str, Any]:
+        if await asyncio.to_thread(integrations.is_enabled, cfg, "libreoffice"):
+            await asyncio.to_thread(office_preview.use_found, cfg)
         return {"integrations": await asyncio.to_thread(integrations.list_integrations, cfg)}
 
     @app.post("/api/live/integrations/{integration_id}/enabled", response_model=None)
@@ -34,9 +51,12 @@ def register_live_integration_routes(app: FastAPI, *, cfg: BrokerConfig) -> None
         """`install` starts in the background; the list says how far it is."""
         if action == "install" and not await asyncio.to_thread(integrations.is_enabled, cfg, "libreoffice"):
             return JSONResponse({"error": "The integration is switched off"}, status_code=409)
-        run = {"install": office_preview.start_install, "cancel": office_preview.cancel_install, "remove": office_preview.remove}[action]
+        run = {
+            "install": install_office, "cancel": lambda: office_preview.cancel_install(cfg),
+            "remove": lambda: office_preview.remove(cfg),
+        }[action]
         try:
-            await asyncio.to_thread(run, cfg)
+            await asyncio.to_thread(run)
         except office_preview.OfficeError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
         return {"integrations": await asyncio.to_thread(integrations.list_integrations, cfg)}

@@ -1,7 +1,6 @@
 // Reading an agent's quota or balance and its models again. Each asks its command-line tool on its own computer: that starts a process
 // and takes up to a minute, but no model is called and no quota is used.
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import type { Desk } from "./Actions";
 import { ApiError, api, q } from "./api";
 import { paysByUse } from "./balance";
 import { PHONE } from "./frame";
@@ -36,7 +35,7 @@ export function due(what: Reading, worker: Worker, last: number | undefined, now
 export function failure(what: Reading, err: unknown): string {
   const status = err instanceof ApiError ? err.status : 0;
   if (status === 429) return T("刚刚读过，半分钟后再试", "Read a moment ago; try again in half a minute");
-  if (status === 409) return T("它所在的电脑不在线", "Its computer is offline");
+  if (status === 409) return T("它所在的电脑离线了", "Its computer is offline");
   if (status === 504) return T("它所在的电脑没有及时回答", "Its computer did not answer in time");
   return (what === "account" ? T("没有读到：", "Could not read it: ") : T("没能读到模型列表：", "Could not read the models: ")) + (err as Error).message;
 }
@@ -58,12 +57,14 @@ async function read(what: Reading, worker: Worker): Promise<string> {
   return n ? T(`读到 ${n} 个模型`, `Found ${n} ${n === 1 ? "model" : "models"}`) : T("它没有给出模型列表", "It gave no list of models");
 }
 
+/** What a reading needs of the page around it. */
+interface Around { refresh: () => Promise<void>; ws: { nodes: MachineNode[] } }
 export interface Readings { can: Reading[]; busy: (what: Reading) => boolean; again: (what: Reading) => void }
 
-export function useReadings(worker: Worker | undefined, open: boolean, desk: Desk): Readings {
+export function useReadings(worker: Worker | undefined, open: boolean, desk: Around): Readings {
   const say = useSay();
-  const now = useSyncExternalStore(watch, () => running);
-  const refresh = useRef<Desk["refresh"] | null>(null);
+  const now = useSyncExternalStore(watch, () => running, () => running);
+  const refresh = useRef<Around["refresh"] | null>(null);
   // The answer may come after another project was opened: then this one is not drawn again.
   useEffect(() => { refresh.current = desk.refresh; return () => { refresh.current = null; }; }, [desk.refresh]);
   const can = readable(worker, desk.ws.nodes);

@@ -36,12 +36,15 @@ from ma_core.config import utc_now_iso
 from ma_core.messages import tr
 from ma_core.schemas import validate_payload
 from ma_git import compose
+from ma_git.transfer import Watch
 from ma_git.github_pr import parse_github_remote, repository_of_address
 from ma_git.upstream import RESULT_BRANCH_PREFIX, UpstreamError, normalize_upstream_url, valid_branch_name
 
 from ma_broker.scheduling.common import StateConflictError
 from ma_broker.scheduling.projects import is_repository_at
-from ma_broker.scheduling.source_places import PlaceError, Run, compose_refusal, fetch_commits, open_repository, take_folder
+from ma_broker.scheduling.source_places import (
+    PlaceError, Run, compose_refusal, fetch_commits, open_repository, place_key, take_folder,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -51,7 +54,6 @@ OPEN_DELIVERY_STATUSES = ("PREPARING", "CHECKING", "PUBLISHING", "PARTIAL")
 GITHUB_HOST = "github.com"
 SYNC_REF = f"{compose.REF_ROOT}sources/sync"
 PENDING_REFS = f"{compose.REF_ROOT}sources/pending"
-SYNC_FETCH_TIMEOUT_SEC = 600  # per source, while the operator waits for the answer
 MADE_BY = ("BrainSwat", "brain@multi-agent.local")  # the address of the merges on the integration branch
 LATEST_STAMP = 4102444800  # 2100: a source's commit may carry any date
 _COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -131,6 +133,11 @@ def tip_ref(source_id: str) -> str:
     return f"{compose.REF_ROOT}sources/{source_id}/tip"
 
 
+def carried_refs(source_id: str) -> str:
+    """Under it, named by its commit: work for a source that was not delivered when the project was put together anew."""
+    return f"{compose.REF_ROOT}sources/{source_id}/carried"
+
+
 def made_by(when: int) -> compose.Stamp:
     """For a commit BrainSwat makes of several sources. `when` comes from what is recorded, never from the clock, so
     that a repeated step makes the same commit."""
@@ -168,6 +175,32 @@ class SourceItemsMixin:
         if item is None:
             raise LookupError(tr("sources.not_found"))
         return item
+
+    def projects_with_place(self, *, path: str | None = None, url: str | None = None) -> list[dict[str, Any]]:
+        """The projects that have code from this place on this computer or at this address, archived ones too, the one
+        used last first: `project_id`, `name`, `archived`, `branch`, `folder` (of a several-source project)."""
+        wanted = place_key(path=path, url=url)
+        rows = self.storage.query_all(
+            """SELECT p.project_id, p.name, p.archived_at, p.config_json, s.kind, s.path, NULL AS url, NULL AS branch, NULL AS folder
+               FROM projects p JOIN project_sources s ON s.project_id = p.project_id
+               WHERE s.kind IN ('local_dir', 'upstream') ORDER BY p.updated_at DESC""",
+        ) + self.storage.query_all(
+            """SELECT p.project_id, p.name, p.archived_at, p.config_json, i.kind, i.path, i.url, i.branch, i.folder
+               FROM projects p JOIN project_source_items i ON i.project_id = p.project_id
+               WHERE i.removed_at IS NULL ORDER BY p.updated_at DESC""",
+        )
+        found = []
+        for row in rows:
+            address, branch = row["url"], row["branch"]
+            if row["folder"] is None:
+                config = self.storage.loads(row["config_json"], {}) or {}
+                address = (config.get("upstream") or {}).get("url")
+                branch = (config.get("upstream") or {}).get("branch") or str(
+                    (config.get("git", {}).get("protected_branches") or ["main"])[0]).removeprefix("refs/heads/")
+            if (bool(row["path"]) == bool(path)) and place_key(path=row["path"], url=address) == wanted:
+                found.append({"project_id": row["project_id"], "name": row["name"], "archived": bool(row["archived_at"]),
+                              "branch": branch, "folder": row["folder"]})
+        return found
 
     def open_delivery(self, project_id: str) -> dict[str, Any] | None:
         """The project's delivery that is still going, or that delivered only a part."""
@@ -282,16 +315,16 @@ class SourceItemsMixin:
 
     # ------------------------------------------------------------------ fetching
 
-    async def fetch_sources(self, project_id: str) -> list[dict[str, Any]]:
+    async def fetch_sources(self, project_id: str, watch: Watch | None = None) -> list[dict[str, Any]]:
         """Fetch every source now, off the event loop: `source_id`, `folder`, `tip` (its newest commit), `taken_commit`,
         `moved` (it has something the project has not taken), `error` (why it could not be read, in the requester's
         language), `new_commits` and `note`. Records nothing but the `tip` refs, and in memory what each Git address had."""
-        return await asyncio.to_thread(self._fetch_sources, project_id)
+        return await asyncio.to_thread(self._fetch_sources, project_id, watch)
 
-    def _fetch_sources(self, project_id: str) -> list[dict[str, Any]]:
+    def _fetch_sources(self, project_id: str, watch: Watch | None = None) -> list[dict[str, Any]]:
         lock = self.__dict__.setdefault("_source_fetches", {}).setdefault(project_id, threading.Lock())
         with lock:
-            fetched = [self._fetch_source(project_id, item) for item in self.source_items(project_id)]
+            fetched = [self._fetch_source(project_id, item, watch) for item in self.source_items(project_id)]
         self._last_looks().update({found["source_id"]: found for found in fetched if not found["error"]})
         return fetched
 
@@ -299,7 +332,7 @@ class SourceItemsMixin:
         """What each source had when it was last fetched. A restart forgets it; the next sync or delivery looks again."""
         return self.__dict__.setdefault("_source_looks", {})
 
-    def _fetch_source(self, project_id: str, item: dict[str, Any]) -> dict[str, Any]:
+    def _fetch_source(self, project_id: str, item: dict[str, Any], watch: Watch | None = None) -> dict[str, Any]:
         bare = self.config.bare_repos_dir / f"{project_id}.git"
         taken = item["taken_commit"]
         found = {"source_id": item["source_id"], "folder": item["folder"], "tip": None, "taken_commit": taken,
@@ -307,9 +340,9 @@ class SourceItemsMixin:
         try:
             if item["kind"] == "folder":
                 tip = take_folder(self, item["path"], bare, tip_ref(item["source_id"]), parent=taken,
-                                  parent_ref=self._ref_holding(project_id, taken), timeout=SYNC_FETCH_TIMEOUT_SEC)
+                                  parent_ref=self._ref_holding(project_id, taken), watch=watch)
                 return {**found, "tip": tip, "moved": tip != taken, "new_commits": int(tip != taken)}
-            tip = fetch_commits(self, item, bare, tip_ref(item["source_id"]), timeout=SYNC_FETCH_TIMEOUT_SEC)
+            tip = fetch_commits(self, item, bare, tip_ref(item["source_id"]), watch=watch)
             return {**found, "tip": tip, **self._compare_with_taken(
                 item, tip, lambda *args: self._bare_git(project_id, *args),
             )}
@@ -381,13 +414,27 @@ class SourceItemsMixin:
             self.settle_baseline_syncs(project_id)
             if (self.latest_open_sync(project_id) or {}).get("status") == "VERIFYING":
                 raise StateConflictError(tr("sync.verifying"))
-            return await self._sync_sources(project_id, actor_id)
+            watch = self.activities.begin(
+                f"sync:{project_id}", f"sync:{project_id}", "sync", project_id=project_id, to="server", step="connect",
+                subject=(self.get_project(project_id) or {}).get("name") or project_id, can_cancel=True,
+            )
+            message = ""
+            try:
+                answer = await self._sync_sources(project_id, actor_id, watch)
+                message = answer.get("message", "") if answer["outcome"] == "failed" else ""
+            except BaseException as exc:
+                message = str(exc) or type(exc).__name__
+                raise
+            finally:
+                state = "done" if not message else "cancelled" if watch.cancelled.is_set() else "failed"
+                watch.end(state, {"code": "failed", "message": message} if state == "failed" else None)
+            return answer
         finally:
             syncing.discard(project_id)
 
-    async def _sync_sources(self, project_id: str, actor_id: str) -> dict[str, Any]:
+    async def _sync_sources(self, project_id: str, actor_id: str, watch: Watch) -> dict[str, Any]:
         looked_at = utc_now_iso()
-        fetched = await self.fetch_sources(project_id)
+        fetched = await self.fetch_sources(project_id, watch)
         answer: dict[str, Any] = {"kind": "several", "sources": [self._sync_entry(found) for found in fetched]}
 
         def integration_commit() -> str:
@@ -628,13 +675,22 @@ class SourceItemsMixin:
             return None, None, from_address
         return host, None, from_address
 
+    def result_branch(self, item: dict[str, Any]) -> str:
+        """The branch that a delivery pushes to this place. A place that had another branch before, or left and came back,
+        gets one more name: what waits on the first one there does not lead to the new work."""
+        before = self.storage.query_one(
+            "SELECT COUNT(*) AS n FROM project_source_items WHERE project_id = ? AND removed_at IS NOT NULL AND recorded_at < ?"
+            " AND path IS ? AND url IS ?", (item["project_id"], item["recorded_at"], item["path"], item["url"]),
+        )["n"]
+        return f"{RESULT_BRANCH_PREFIX}{item['project_id']}" + (f"-{before + 1}" if before else "")
+
     def _git_delivery(
         self, item: dict[str, Any], host: str | None, repository: str | None, *, enabled: bool, connected: bool,
     ) -> dict[str, Any]:
         """The operator's rule: a pull request on GitHub, a new branch elsewhere. A local repository whose origin is on
         GitHub gets one only when GitHub is connected and already has the local branch's commits."""
         local = item["kind"] == "git_dir"
-        head = f"{RESULT_BRANCH_PREFIX}{item['project_id']}"
+        head = self.result_branch(item)
 
         def says(kind: str, code: str, *, available: bool = True, **params: Any) -> dict[str, Any]:
             return {"kind": kind, "available": available, "reason_code": code, "reason": tr(f"sources.why.{code}", **params),

@@ -1,13 +1,12 @@
 // What the canvas says about each card, worked out from the Broker's records. No React and no requests here.
 import { outOfMoney } from "./balance";
-import { envState, inUse } from "./env";
 import { RUNNING, openRuns, planning } from "./flow";
 import { T, clock } from "./i18n";
 import { permissionHeadline } from "./permissionText";
 import { isRefused, signInNeed, signedOutText } from "./signIn";
 import { PLANNING_SAYS } from "./stages";
 import { requestText } from "./tailnetText";
-import type { Account, Brain, Entity, InboxItem, Project, QuotaWindow, Run, Snapshot, Task, Worker, MachineNode } from "./types";
+import type { Brings, Account, Brain, Entity, InboxItem, Project, QuotaWindow, Run, Task, Worker, MachineNode } from "./types";
 import { trouble, troubleNow } from "./workbuddy";
 
 export { OPEN_RUN, RUNNING, openRuns } from "./flow";
@@ -75,6 +74,9 @@ export function notStarted(outcome: string | undefined): string | null {
   }
 }
 
+/** The texts fit together, but the checks fail on the merged code. */
+export const failsTogether = (item: InboxItem): boolean => typeof item.reason === "object" && item.reason?.kind === "post_merge_verification";
+
 export function headline(item: InboxItem): string {
   const title = item.task_title ?? item.task_titles?.[0] ?? item.run_title ?? "";
   switch (item.kind) {
@@ -84,7 +86,8 @@ export function headline(item: InboxItem): string {
     case "agent_quota": return item.balance ? T("余额用完，等充值", "No balance left; waits for a top-up") : item.resets_at ? T(`额度用完，${clock(item.resets_at)} 重置`, `Out of quota until ${clock(item.resets_at)}`) : T("额度用完", "Out of quota");
     case "node_offline": return T("所在的电脑离线了", "Its computer is offline");
     case "failed_exhausted": return T(`「${title}」没做成`, `“${title}” failed`);
-    case "merge_conflict": return T(`「${title}」合入时冲突`, `“${title}” conflicts with other work`);
+    case "merge_conflict": if (failsTogether(item)) return T(`「${title}」单独通过，合到一起后没过`, `“${title}” passes alone but not together with the other work`);
+      return T(`「${title}」合入时冲突`, `“${title}” conflicts with other work`);
     case "permission": return permissionHeadline(item, title);
     case "needs_decision": if (item.permission?.needs) return permissionHeadline(item, title);
       return T(`「${title}」需要你决定`, `“${title}” needs your decision`);
@@ -93,6 +96,7 @@ export function headline(item: InboxItem): string {
       : isRefused(item) ? T("登录失效，已暂停", "Paused: its sign-in no longer works") : T("连续出错，已暂停", "Paused after repeated errors");
     case "task_stalled": return T(`「${title}」很久没有动静`, `“${title}” has gone quiet`);
     case "brain_message": return T("有话问你", "Has a question for you");
+    case "question": return T("规划者有问题要你选", "The orchestrator asks you to choose");
     case "tailnet_request": return requestText({ name: item.name ?? T("另一台电脑", "Another computer") });
     case "brain_stalled": if (item.reason === "sign_in") return T("规划者停下来了：登录没有被接受", "The orchestrator stopped: its sign-in was not accepted");
       return item.reason === "quota" || item.reason === "limit" ? T("规划者额度用完", "The orchestrator is out of quota") : T("规划者停下来了", "The orchestrator stopped");
@@ -215,12 +219,6 @@ export function modelName(id: string): string {
   } catch { return id; }
 }
 
-/** Whoever uses it now stands in the place of "Reachable", never in that of a problem. */
-export function envCard(env: Entity, locks?: Snapshot["env_locks"], name: (agent: string | undefined) => string = (id) => id ?? ""): CardView {
-  const [state, use] = [envState(env.status), inUse(env.id, locks, name)];
-  return { lines: [...(use && state.tone !== "wait" ? [] : [state]), ...(use ? [use] : [])], items: [], progress: null };
-}
-
 /** Every token an agent used for its tasks, over all their attempts, and as the planner of a batch, as its command-line
  * tool reports them. */
 export function tokensUsed(runs: Run[], agentId: string, brainId?: string): number {
@@ -232,7 +230,7 @@ export const shortCount = (n: number): string => (n < 1000 ? String(n) : n < 999
 const BROKER_TOOLS: [RegExp, () => string][] = [
   [/^(submit_task_dag|dispatch_single_task)$/, () => T("派出任务", "Handing out tasks")], [/^create_or_update_run$/, () => T("开始新的一批任务", "Setting up a batch")],
   [/^accept_and_merge_task$/, () => T("批准一个结果", "Accepting a result")], [/^(reject_and_requeue_task|retry_task)$/, () => T("让一个任务再做一次", "Sending a task back")],
-  [/^get_task_report$/, () => T("看交回来的结果", "Reading a result")], [/^reply_to_operator$/, () => T("给你写回复", "Writing to you")],
+  [/^get_task_report$/, () => T("看交回来的结果", "Reading a result")], [/^reply_to_operator$/, () => T("给你写回复", "Writing to you")], [/^ask_operator$/, () => T("向你提问", "Asking you")],
   [/^(finish_run|write_milestone_report)$/, () => T("给这一批收尾", "Closing the batch")], [/^(remember_note|forget_note)$/, () => T("整理记忆", "Updating its notes")],
   [/^(cancel_task|trip_circuit_breaker)$/, () => T("停下任务", "Stopping work")], [/./, () => T("看项目的进展", "Looking at the project")],
 ];
@@ -253,4 +251,11 @@ export function activity(said: string): string {
           : /^G/.test(name) ? (what ? T(`搜索 ${what}`, `Searching for ${what}`) : T("搜索代码", "Searching the code"))
             : what ? T(`修改 ${what}`, `Editing ${what}`) : T("修改文件", "Editing files");
   return failed ? T(`没成功：${text}`, `Did not work: ${text}`) : text;
+}
+
+/** What a task brings along of another branch, beside the agent's own changes. */
+export function bringsText({ branch, commits, files }: Brings, merged = false): string {
+  const what = `${commits} ${commits === 1 ? "commit" : "commits"} and ${files} ${files === 1 ? "file" : "files"} of the branch ${branch}`;
+  return merged ? T(`一起带来了分支 ${branch} 的 ${commits} 个提交、${files} 个文件`, `It brought ${what} along`)
+    : T(`会一起带来分支 ${branch} 的 ${commits} 个提交、${files} 个文件`, `It brings ${what} along`);
 }

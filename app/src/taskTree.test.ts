@@ -115,7 +115,7 @@ describe("many tasks", () => {
 it("counts what is done, who works, what was done again and what waits for the operator", () => {
   const places = arrange([card("tasks_dispatched", ["a", "b", "c", "d", "e"]), card("attempt_failed", ["b"], { attempt_no: 1 })]);
   const tasks = [task("a", "ACCEPTED"), task("b", "RUNNING", { attempt_no: 2 }), task("c", "RUNNING"), task("d", "QUEUED"), task("e", "CANCELLED")];
-  const inbox = [ask("permission", "d"), ask("agent_quota", null, { task_ids: ["d"] }), ask("run_paused", null), ask("review", "other", { run_id: "s" }), ask("brain_message", null)];
+  const inbox = [ask("permission", "d"), ask("agent_quota", null, { task_ids: ["d"] }), ask("run_paused", null), ask("review", "other", { run_id: "s" }), ask("brain_message", null), ask("question", null)];
   const n = count(places[0]!.tree!, rows(places, tasks, inbox), inbox);
   expect(n).toMatchObject({ total: 4, done: 1, merges: true, working: 1, again: 1 });
   expect(n.asks.map((i) => i.kind)).toEqual(["permission", "agent_quota", "run_paused"]);

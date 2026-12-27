@@ -1,13 +1,15 @@
-"""`/api/live/env/*`: Env nodes an agent may reach, and probe/exec on them through the owning worker."""
+"""`/api/live/env/*`: Env nodes an agent may reach, and probe/exec on them through the owning worker.
+`/api/live/env-commands`: what runs on them and ran lately (F101)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 
 from ma_broker.scheduler import BrokerScheduler
-from ma_core.serve_routes._support import _unhosted_env_error
+from ma_broker.scheduling.common import StateConflictError
+from ma_core.serve_routes._support import _unhosted_env_error, for_phone
 
 from ma_studio.models import StudioStore
 from ma_studio.policy_compiler import compile_topology_policy
@@ -74,3 +76,22 @@ def register_live_env_routes(app: FastAPI, *, store: StudioStore, sched: BrokerS
             permission=str(target.get("permission") or "inspect-only"), timeout_sec=body.get("timeout_sec"),
             gone=request.is_disconnected,
         )
+
+    @app.get("/api/live/env-commands")
+    async def live_env_commands(request: Request) -> dict[str, Any]:
+        return for_phone(request, "env_commands", sched.env_commands())
+
+    @app.get("/api/live/env-commands/{command_id}/text")
+    async def live_env_command_text(command_id: str, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return await sched.env_command_text(command_id)
+        except StateConflictError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/live/env-commands/{command_id}/dismiss")
+    async def live_dismiss_env_command(command_id: str) -> dict[str, Any]:
+        try:
+            return sched.dismiss_env_command(command_id)
+        except StateConflictError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc

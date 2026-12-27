@@ -197,6 +197,17 @@
                   "state": {"enum": ["ok", "low", "empty"], "description": "empty: the provider answers no more requests until it is topped up."},
                   "read_at": {"type": "string", "format": "date-time", "pattern": "Z$|\\+00:00$", "description": "When this was read. A reading that fails keeps the last one."}
                 }
+              },
+              "identity": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Whose account it is, as the CLI's own official command says it. The address is cut by the Worker: the whole one is refused here. Sent only to a Broker whose answer to a registration names account.identity.",
+                "properties": {
+                  "email": {"type": "string", "maxLength": 120, "pattern": "^[^@\\s]\\*{3}@[^@\\s]+$"},
+                  "plan": {"type": "string", "minLength": 1, "maxLength": 40},
+                  "organization": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^@]*$"},
+                  "expires_at": {"type": "string", "format": "date-time", "pattern": "Z$|\\+00:00$"}
+                }
               }
             }
           },

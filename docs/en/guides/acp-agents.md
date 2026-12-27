@@ -4,7 +4,9 @@ English · [中文](../../zh/guides/acp-agents.md)
 
 Besides Claude Code, Codex and AGY, BrainSwat finds the agents below by itself. They carry out tasks. Of the ones on this page, only [DeepSeek Harness](#deepseek-harness) can also be the orchestrator.
 
-Click "Add" at the top left of the canvas. An agent that is installed is one click away, and some that are not have an "Install" button.
+Open "[Computers](computers.md)" at the bottom left, or "Add" at the top left of the canvas. An agent that is installed is one click away, and some that are not have a download button.
+
+**You need** an account or a free model for the agent. Its program can be installed from BrainSwat where a download button is shown; otherwise install it yourself first.
 
 ## Known ACP agents
 
@@ -34,7 +36,7 @@ An ACP agent that is not listed is added in the classic view.
 
 ## Add an agent without ACP
 
-A command-line agent that takes a task, finishes on its own and exits can be used too: "Add" → "Another command-line agent". Write the command that runs one task; `{prompt_file}` becomes the file with the task.
+A command-line agent that takes a task, finishes on its own and exits can be used too: "Add" → "Another command line". Write the command that runs one task; `{prompt_file}` becomes the file with the task.
 
 If the agent supports ACP, use ACP. **When you let an agent set up BrainSwat for you, tell it this too.** The difference:
 
@@ -51,7 +53,7 @@ To change an agent from a command to ACP, add it as a new one with a new ID, the
 
 WorkBuddy by Tencent has a command line called CodeBuddy Code (`codebuddy`), and BrainSwat uses it to carry out tasks. It cannot be the orchestrator yet. So far this was tried with version 2.191.6 on Linux against a stand-in for the model service, not with a real account, and not on Windows or macOS, so start with a small task.
 
-- **Install.** Click "Add" on the canvas, then "Install" beside WorkBuddy. This runs `npm install -g @tencent-ai/codebuddy-code`, about 420 MB. It needs Node.js 18.20.8 or later; if the computer has none, [BrainSwat brings its own](#nodejs). A copy installed with the vendor's own script works too and needs no Node.js; update that one the way you installed it.
+- **Install.** Under "Computers", click the download button of WorkBuddy. This runs `npm install -g @tencent-ai/codebuddy-code`, about 420 MB. It needs Node.js 18.20.8 or later; if the computer has none, [BrainSwat brings its own](#nodejs). A copy installed with the vendor's own script works too and needs no Node.js; update that one the way you installed it.
 - **The desktop app alone is not enough.** The command line inside it cannot take tasks. When BrainSwat finds the desktop app it says so and offers to install the command line as well.
 - **Sign in.** Click "Sign in" on its card; a terminal window opens. The first time it asks whether to trust its folder, an empty one made by BrainSwat. Then choose a site (China, international or an enterprise domain) and sign in on the page that opens; the card updates by itself. If it works on another computer, run `codebuddy` there in an empty folder. An API key needs no sign-in: put `CODEBUDDY_API_KEY` into `env` in `~/.codebuddy/settings.json`, and for the China edition also `CODEBUDDY_INTERNET_ENVIRONMENT` with the value `internal`.
 - **Cost.** Tasks use the credits of your WorkBuddy account, and models differ in how many they take. It does not report how many are left, so the card shows only the tokens its tasks used. When the credits are used up, tasks stop and wait for you.
@@ -75,9 +77,9 @@ If it has none, or one that is too old, "Install" gets them one that only BrainS
 
 ## DeepSeek Harness
 
-DeepSeek Harness (`dsh`) does not need ACP: BrainSwat runs it directly, like Codex. It can carry out tasks and be the orchestrator. So far it was tried with version 0.3.0-rc.4 on Linux, with a few small tasks on a real account, so start with a small task.
+DeepSeek Harness (`dsh`) does not need ACP: BrainSwat runs it directly, like Codex. It can carry out tasks and be the orchestrator. So far it has done a few small tasks on Linux with a real account (tried with version 0.3.0-rc.4), one of them planned by Claude Code. It has not led a whole batch as the orchestrator yet. Start with a small task.
 
-- **Install.** Click "Install" in BrainSwat, or run `npm install -g @deepseek-ai/dsh` yourself. It needs Node.js 24.22.3 or a later 24, or 26.13.1 or later; if the computer has none, [BrainSwat brings its own](#nodejs).
+- **Install.** Under "Computers", click its download button, or run `npm install -g @deepseek-ai/dsh` yourself. It needs Node.js 24.22.3 or a later 24, or 26.13.1 or later; if the computer has none, [BrainSwat brings its own](#nodejs).
 - **Sign in.** Click "Sign in" on its card, then sign in to DeepSeek or add an API key on the page that opens. If it works on another computer, run `dsh web` there. `DEEPSEEK_API_KEY` in the environment of BrainSwat works too. Every use is paid for on your DeepSeek account.
 - **Balance.** Where other agents show a quota ring, its card shows the balance of the account. Open the card for the amount in each currency and the time it was read, or to read it again. Below 10 CNY (or 1.50 USD) it changes colour: roughly enough for a few more tasks, which is an estimate. When nothing is left it gets no new tasks. After a top-up the new balance is read within a few minutes and it goes on by itself; if not, press "Resume". The harness asks DeepSeek itself, without calling a model and at no cost, so its sign-in and key stay with it. If you gave it another service address (`DEEPSEEK_BASE_URL`), BrainSwat asks for no balance and shows none. The amount is shown on screen only: the orchestrator learns whether the balance is ok, low or empty, and a problem report leaves it out. Claude Code pointed straight at DeepSeek's own address shows its balance too: BrainSwat asks `api.deepseek.com`, and no other host, with the key from its settings.
 - **Model and effort.** The card offers `deepseek-flash` and `deepseek-v4-pro`; you can type another name. The effort levels are off, low, high and max.
@@ -94,4 +96,9 @@ An agent you added earlier as `dsh --profile acp` keeps working. To change over,
 - When quota runs out, a read-only task such as a review is never passed on to an ACP agent by itself. You can still give it one.
 - **Effort depends on the model.** The card lists only the levels the chosen model offers and reads them again when you change the model; a model without levels shows no choice. "Default" leaves it to the agent's own configuration, for example `reasoningEffort` under a model's `options` in OpenCode. If a level turns out to be unavailable, the task runs with the default and its progress says so.
 - There is no quota data. Usage is what the protocol reports, and empty when the agent reports none.
-- To troubleshoot, set `MA_ACP_RECORD=1` on the Worker: each session's raw protocol traffic is written to the Worker's local folder. The fields of an entry in the settings file are in [Commands and options](../reference/cli.md#other-acp-agents).
+- To troubleshoot, set `MA_ACP_RECORD=1` on the Worker: each session's raw protocol traffic is written to the Worker's local folder. The fields of an entry in the settings file are in [Commands and options](../reference/cli.md#an-acp-agent-in-the-workers-settings).
+
+## Next
+
+- [Permission levels](permissions.md): what each of these agents can be held to
+- [Computers and their agents](computers.md): sign-in, quota and updates

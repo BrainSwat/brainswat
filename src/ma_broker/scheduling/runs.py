@@ -15,15 +15,16 @@ from ma_core.messages import tr
 from ma_broker.scheduling.brain_stall import epoch_iso
 from ma_broker.scheduling.brains import BrainOwnershipError
 from ma_broker.scheduling.common import (
-    TERMINAL_TASK_STATUSES, PolicyViolationError, StateConflictError, decode_task_escalation,
+    TASK_BRANCH_FIELDS, TERMINAL_TASK_STATUSES, PolicyViolationError, StateConflictError, decode_task_escalation,
     fill_default_verification, validate_autonomy,
 )
 from ma_core.usage import add_usage
 from ma_broker.scheduling.cross_review import check_review_spec_in_tx
-from ma_broker.scheduling.explore import check_explore_spec_in_tx
+from ma_broker.scheduling.explore import InvalidExplorationReferenceError, check_explore_spec_in_tx
 from ma_broker.scheduling.plan_growth import (
     absorb_additions_in_tx, place_submission_in_tx, submission_awaiting_approval,
 )
+from ma_broker.scheduling.questions import ASKED_FOR_RUN
 from ma_broker.scheduling.run_checks import closing_check_commands
 from ma_broker.scheduling.task_scope import (
     check_brain_guardrails_in_tx, cross_run_conflicts, dispatch_scope_overlaps, dispatch_scope_waits,
@@ -83,7 +84,9 @@ class RunsMixin:
         if not proj:
             raise ValueError(f"Project '{project_id}' not found")
         git_cfg = proj["config"]["git"]
-        branch = base_branch or git_cfg.get("integration_branch", "agent/integration")
+        branch = git_cfg.get("integration_branch", "agent/integration").removeprefix("refs/heads/")
+        if base_branch and base_branch.removeprefix("refs/heads/") != branch:
+            raise PolicyViolationError(tr("branches.run_base", branch=base_branch[:100], integration=branch))  # B216
 
         base_commit = proj["integration_commit"] or "HEAD"
         rid = run_id or f"run-{uuid.uuid4().hex[:10]}"
@@ -340,6 +343,8 @@ class RunsMixin:
         if not settled:
             return
         if closing_check is None:
+            if conn.execute(f"SELECT 1 FROM runs r WHERE r.run_id = ? AND EXISTS ({ASKED_FOR_RUN})", (run_id,)).fetchone():
+                return  # F91: what comes next is the operator's answer; the turn after it settles the run
             if settled["status"] == "VERIFYING":
                 return  # already waiting for its closing check
             hold, closing_check = self._start_run_check_in_tx(
@@ -459,15 +464,17 @@ class RunsMixin:
 
     def _check_task_specs_in_tx(
         self, conn, proj: dict[str, Any], run_id: str, tasks: list[dict[str, Any]], brain_id: str | None,
-    ) -> dict[str, str]:
+    ) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
         """Project state, schema, run match, topology policy, start commits and acyclicity; returns the start commits
-        of REVIEW tasks (F31) and of tasks continuing an exploration (F69)."""
+        of REVIEW tasks (F31), of tasks continuing an exploration (F69) and of tasks on another branch, and what those
+        branches are (F100, `task_branch_in_tx`)."""
         project_id = proj["project_id"]
         if not proj["integration_commit"]:
             raise StateConflictError(f"Project '{project_id}' has no code yet; finish its import first")
         if proj.get("archived_at"):
             raise StateConflictError(f"Project '{project_id}' is archived; unarchive it before starting new work")
         review_bases: dict[str, str] = {}  # F31: a REVIEW starts from the commit it reviews
+        branches: dict[str, dict[str, Any]] = {}
         run = conn.execute("SELECT verification_json FROM runs WHERE run_id = ?", (run_id,)).fetchone()
         # F54: a conversation's run may carry its own default verification, chosen by the operator
         defaults = (
@@ -492,11 +499,18 @@ class RunsMixin:
             stored = conn.execute("SELECT 1 FROM tasks WHERE task_id = ?", (raw_spec["task_id"],)).fetchone()
             explore_base = check_explore_spec_in_tx(conn, project_id, raw_spec, new=stored is None)
             if explore_base:
+                if stored is None and self.in_given_up_code(project_id, explore_base):
+                    raise InvalidExplorationReferenceError(tr("explore.base_given_up", base=raw_spec["base_from_task"]))
                 review_bases[raw_spec["task_id"]] = explore_base
+            # Not for a replay: the branch may have moved or gone since, and the task keeps what it meant then.
+            if stored is None and (branch := self.new_task_branch(project_id, raw_spec)):
+                branches[raw_spec["task_id"]] = branch
+                if not branch["merge"]:
+                    review_bases[raw_spec["task_id"]] = branch["start"]
         self._validate_dag_acyclic(tasks)
         if brain_id is not None:  # F57: a Brain's decisions pass framework checks; operators are not limited
             check_brain_guardrails_in_tx(conn, proj["config"], run_id, tasks)
-        return review_bases
+        return review_bases, branches
 
     def _preflight_new_tasks_in_tx(
         self, conn, project_id: str, run_id: str, tasks: list[dict[str, Any]],
@@ -559,7 +573,7 @@ class RunsMixin:
             run = self.get_run(run_id)
             if not run or run["project_id"] != project_id:
                 raise ValueError(f"Run '{run_id}' not found for project '{project_id}'")
-            review_bases = self._check_task_specs_in_tx(conn, proj, run_id, tasks, brain_id)
+            review_bases, branches = self._check_task_specs_in_tx(conn, proj, run_id, tasks, brain_id)
 
             new_specs = self._preflight_new_tasks_in_tx(conn, project_id, run_id, tasks)
             warnings = [
@@ -625,8 +639,8 @@ class RunsMixin:
                     """
                     INSERT INTO tasks (task_id, project_id, run_id, title, task_type, priority, target_agent, dispatcher,
                         routing_rationale, spec_json, status, dag_approval_required, plan_role, attempt_no, max_retries,
-                        base_commit, permission_granted, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+                        base_commit, permission_granted, branch_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         tid,
@@ -645,6 +659,7 @@ class RunsMixin:
                         max_retries,
                         review_bases.get(tid) or spec.get("base_commit"),
                         spec.get("permission_level") if granted else None,
+                        self.storage.dumps(branches[tid]) if tid in branches else None,
                         now,
                         now,
                     ),
@@ -725,7 +740,8 @@ class RunsMixin:
                 "SELECT task_id, title, task_type, target_agent, status, attempt_no, max_retries, updated_at,"
                 " not_before, needs_operator, escalation_reasons_json,"
                 " json_extract(spec_json, '$.explore') AS explore, json_extract(spec_json, '$.base_from_task') AS base_from_task,"
-                " json_extract(spec_json, '$.reasoning_effort') AS reasoning_effort"
+                " json_extract(spec_json, '$.reasoning_effort') AS reasoning_effort,"
+                " json_extract(spec_json, '$.from_branch') AS from_branch, json_extract(spec_json, '$.merge_branch') AS merge_branch"
                 " FROM tasks WHERE run_id = ?" + ("" if include_archived else " AND archived_at IS NULL")
                 + " ORDER BY created_at ASC, rowid",
                 (run["run_id"],),
@@ -736,7 +752,7 @@ class RunsMixin:
             for task in tasks:
                 task.pop("not_before", None)
                 decode_task_escalation(task)
-                for key in ("explore", "base_from_task", "reasoning_effort"):  # only present when set
+                for key in ("explore", "base_from_task", "reasoning_effort", *TASK_BRANCH_FIELDS):  # only present when set
                     if not task[key]:
                         task.pop(key)
                 if "explore" in task:
@@ -812,7 +828,7 @@ class RunsMixin:
 
             snapshot["checks"] = {
                 "task_default": [shown(command) for command in defaults],
-                "closing_check": [shown(command) for command in closing_check_commands(proj["config"])],
+                "closing_check": [shown(command) for command in closing_check_commands(proj["config"], defaults)],
             }
             memory = self.memory_for_brain(project_id)  # F76
             if memory:
@@ -875,7 +891,7 @@ class RunsMixin:
                    status, attempt_no, max_retries, base_commit, current_lease_id,
                    not_before, created_at, updated_at, archived_at, needs_operator, escalation_reasons_json,
                    json_extract(spec_json, '$.sandbox_mode', '$.objective.summary', '$.explore', '$.reasoning_effort',
-                                '$.base_from_task') AS from_spec
+                                '$.base_from_task', '$.from_branch', '$.merge_branch') AS from_spec
             FROM tasks
             WHERE project_id = ?""" + hide + """
             ORDER BY created_at ASC, rowid
@@ -948,7 +964,7 @@ class RunsMixin:
                 task["undo"] = undos[task["task_id"]]
             task.pop("not_before", None)
             decode_task_escalation(task)
-            sandbox_mode, objective, explore, effort, base_from_task = self.storage.loads(task.pop("from_spec"))
+            sandbox_mode, objective, explore, effort, base_from_task, *branches = self.storage.loads(task.pop("from_spec"))
             latest_att = latest_attempt_by_task.get(task["task_id"])
             report = latest_att["report"] if latest_att else None
             git_info = (report["git"] if report else None) or {}
@@ -966,9 +982,12 @@ class RunsMixin:
                 task["reasoning_effort"] = effort
             if base_from_task:
                 task["base_from_task"] = base_from_task
+            task.update({field: name for field, name in zip(TASK_BRANCH_FIELDS, branches) if name})  # F100
             task["stage"] = lease.get("stage") if lease else None
             if task["task_id"] in progress_by_task:
                 task["progress"] = progress_by_task[task["task_id"]]
+            if task["status"] == "MERGE_CONFLICT" and (failed := self.checks_failed_together(task["task_id"])) is not None:
+                task["fails_together"] = failed
             task["usage"] = usage_by_task.get(task["task_id"]) or {}
             if task["task_id"] in ended_before:
                 task["previous_attempt"] = ended_before[task["task_id"]]
@@ -989,11 +1008,14 @@ class RunsMixin:
 
         runs_out = []
         closing_by_run = self.latest_run_checks([run["run_id"] for run in runs])
+        asking = {row["conversation_id"] for row in self.storage.query_all(  # F91: their clock stands still
+            "SELECT conversation_id FROM brain_messages WHERE project_id = ? AND question_state = 'open'", (project_id,),
+        )}
         for run in runs:
             run_dict = _run_view(run)
             if run["run_id"] in closing_by_run:
                 run_dict["closing_check"] = closing_by_run[run["run_id"]]
-            if run["status"] in ("ACTIVE", "PLANNING"):  # the only states the duration limit applies to
+            if run["status"] in ("ACTIVE", "PLANNING") and run["conversation_id"] not in asking:  # the duration limit applies
                 run_dict["deadline_at"] = epoch_iso(self.run_deadline(run, proj["config"]))
             run_dict["tasks"] = tasks_by_run.get(run["run_id"], [])
             run_usage: dict[str, Any] = {}

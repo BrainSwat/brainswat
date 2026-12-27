@@ -17,7 +17,7 @@ from ma_broker.scheduling.common import ACTIONABLE_EVENT_TYPES
 _NEXT_EVENT_SEQ = "(SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name IN ('events', 'attempt_progress'))"
 _PROGRESS_LIMIT = 1000
 # Somebody waits for what the planner does with these: the operator, or a finished task's run.
-_WAKES_PLANNER = frozenset({"brain.message", "run.planning_requested", "task.submitted"})
+_WAKES_PLANNER = frozenset({"brain.message", "run.planning_requested", "task.submitted", "branch.fetched"})
 
 
 def matches_awaited_event(
@@ -52,12 +52,12 @@ class EventsMixin:
         self._subscribers.discard(q)
         self._pages.discard(q)
 
-    def _tell_pages(self, signal: str, project_id: str | None) -> None:
+    def _tell_pages(self, signal: str, project_id: str | None, **more: Any) -> None:
         """Have the open Studio pages read again now. It is no event: it is not stored, has no `seq` and never reaches
-        a Brain or a webhook. A page that misses it finds the same with its next reading."""
+        a Brain or a webhook. A page that misses it finds the same with its next reading. On the server's loop only."""
         for q in list(self._pages):
             try:
-                q.put_nowait({"event_type": signal, "project_id": project_id or "_global"})
+                q.put_nowait({"event_type": signal, "project_id": project_id or "_global", **more})
             except asyncio.QueueFull:
                 pass
 
@@ -154,6 +154,10 @@ class EventsMixin:
         self._flush_merge_signals()
         self._wake_planner_nodes(events)
         for evt in events:
+            if evt["event_type"] == "node.diagnostic_completed":
+                self._tell_diagnostic(evt["payload"]["diag_id"], evt["payload"].get("kind"))
+            elif evt["event_type"] in ("project.imported", "integration.synced"):
+                self._code_came_in(evt["project_id"])
             for q in list(self._subscribers):
                 try:
                     q.put_nowait(evt)
@@ -182,7 +186,7 @@ class EventsMixin:
         is due, and with which events, is still decided there. The end of a turn counts too: messages may wait for it."""
         if self._worker_queues and any(
             evt["event_type"] in _WAKES_PLANNER
-            or (evt["event_type"] == "node.diagnostic_completed" and evt["payload"].get("kind") == "brain_turn")
+            or (evt["event_type"] == "node.diagnostic_completed" and evt["payload"].get("kind") in ("brain_turn", "fetch_code"))
             for evt in events
         ):
             for row in self.storage.query_all(
@@ -191,6 +195,8 @@ class EventsMixin:
                 self._push_worker_signal(row["managed_node_id"], {"type": "brain.wake"})
 
     def _push_worker_signal(self, node_id: str, signal: dict[str, Any]) -> None:
+        if signal["type"] == "diagnostic.run":
+            self._tell_diagnostic(signal["diag_id"], signal.get("kind"))
         q = self._worker_queues.get(node_id)
         if q:
             try:

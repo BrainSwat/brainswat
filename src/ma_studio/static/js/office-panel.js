@@ -32,7 +32,7 @@ function officePanelHtml(s) {
     ${st.reason ? githubNoticeHtml(integrationReasonText(s.item)) : ""}
     <p class="github-lead">${esc(t("office.lead"))}</p>
     <ul class="github-facts">
-      <li>${esc(size ? t("office.factDownload", { size }) : t("office.factFind"))}</li>
+      <li>${esc(size ? t("office.factDownload", { size, takes: install.takes_mb }) : t("office.factFind"))}</li>
       ${size ? `<li>${esc(t("office.factFolder", { folder: install.folder }))}</li>` : ""}
       <li>${esc(t("office.factLocal"))}</li>
     </ul>

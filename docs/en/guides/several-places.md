@@ -6,7 +6,7 @@ When the frontend, the backend and the docs live apart, you can open them as one
 
 ## Open it
 
-Under "Where is the project?", click "Add another place" and add them one by one. A place can be:
+Click "Open a project", choose the places one by one, then click "Open N places as one project". A place can be:
 
 - a Git repository anywhere on this computer
 - a Git address that starts with `https://`, or a repository from your GitHub list
@@ -14,9 +14,9 @@ Under "Where is the project?", click "Add another place" and add them one by one
 
 Each place is one folder in the project; you can change its name. Opening only reads: your files stay as they are.
 
-Add all of them now. A place cannot be added or removed once the project is open; open a new project instead. A folder on another computer can only be opened on its own.
+You can also [add or remove a place later](projects.md#change-an-open-project). A folder on another computer can only be opened on its own.
 
-If the folder you pick already holds several Git repositories, you are asked whether each should keep its history.
+If the folder you pick already holds several Git repositories, click "Keep their history"; see [Open a project](projects.md#repositories-inside).
 
 ## Work on it
 
@@ -50,8 +50,13 @@ To get a branch instead of a pull request, switch pull requests off for that rep
 
 ## What does not come along
 
-You are told for each place when you open it: changes that are not committed, files inside submodules, and the contents of Git LFS files. SSH addresses and repositories with only part of their history (shallow clones) are not supported yet.
+Changes you have not committed can come along, [place by place](projects.md#changes-you-have-not-committed). You are told for each place what stays out: files inside submodules, and the contents of Git LFS files. SSH addresses and repositories with only part of their history (shallow clones) are not supported yet.
 
 ## Not verified yet
 
 Two local repositories and a folder were taken from a goal to delivery with real agents (Claude Code planned, OpenCode did the work). Two real private GitHub repositories and a folder were delivered too: one pull request each, nothing sent while one of them could not be written to, and the same pull requests updated by the next delivery; a script did the tasks there. Windows, and a real agent resolving a conflict, have not been tried in full.
+
+## Next
+
+- [Checks and review](verification.md): set check commands for each place
+- [GitHub and other Git hosts](connect-github.md): one pull request for each repository

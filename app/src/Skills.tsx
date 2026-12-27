@@ -3,17 +3,18 @@
 import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
 import { markOf, type Desk } from "./Actions";
 import { AgentMark } from "./Agent";
-import { api, q, useRead } from "./api";
-import { Dialog, Menu, Tip } from "./controls";
+import { api, q } from "./api";
+import { Dialog, Menu, Tip, sure } from "./controls";
 import { Folders } from "./Folders";
-import { T } from "./i18n";
+import { T, clock } from "./i18n";
 import { Icon } from "./icons";
 import { ChooseFolder } from "./OpenFolder";
 import { Safe } from "./Safe";
-import { cameFrom, fixedWord, whyNot, reasons } from "./skillText";
+import { cameFrom, fixedWord, goesAway, hiddenWord, reasons, reveal, whyNot } from "./skillText";
 import { storedTheme } from "./Theme";
-import type { AddedSkill, FoundSkill, SkillAgent, SkillChange, SkillContent, SkillFile, SkillsOverview } from "./types";
+import type { AddedSkill, FoundSkill, RemovedSkill, SkillAgent, SkillChange, SkillContent, SkillFile, SkillsOverview } from "./types";
 import { useAct, useSay } from "./ui";
+import { useRead } from "./query";
 
 const TwoFiles = lazy(() => import("./TwoFiles"));
 type Looked = { folder: string; error: string } | (SkillContent & { error?: undefined });
@@ -22,9 +23,10 @@ const keyOf = (s: FoundSkill) => `${s.kind}:${s.place}`;
 
 /** Every file of a skill, as text only: it was written by somebody else. */
 function SkillFiles({ files, unfold }: { files: SkillFile[]; /** Before it is added: the words and the scripts lie open. */ unfold?: boolean }) {
-  return <div className="skillfiles">{files.map((f) => <details key={f.path} open={unfold && (f.script || f.path === "SKILL.md") && files.length < 8}>
+  return <div className="skillfiles">{files.map((f) => ({ ...f, seen: reveal(f.text ?? "") })).map((f) => <details key={f.path} open={(unfold && (f.script || f.path === "SKILL.md") && files.length < 8) || f.seen.hidden > 0}>
     <summary><Icon name={f.script ? "code" : "file"} size={14} /><span>{f.path}</span>{f.script && <em>{T("脚本", "script")}</em>}</summary>
-    {f.text === null ? <p className="h">{T(`不是文字，这里看不了（${Math.ceil(f.size / 1024)} KB）`, `Not text, so it cannot be shown here (${Math.ceil(f.size / 1024)} KB)`)}</p> : <pre>{f.text}</pre>}
+    {f.seen.hidden > 0 && <p className="h bad">{hiddenWord(f.seen.hidden)}</p>}
+    {f.text === null ? <p className="h">{T(`不是文字，这里看不了（${Math.ceil(f.size / 1024)} KB）`, `Not text, so it cannot be shown here (${Math.ceil(f.size / 1024)} KB)`)}</p> : <pre>{f.seen.text}</pre>}
     {f.cut && <p className="h">{T("太长，只显示了开头", "Too long: only the beginning is shown")}</p>}</details>)}</div>;
 }
 const LeftOut = ({ of }: { of: string[] }) => (of.length ? <p className="h">{T(`交给 Agent 的那一份不带：${of.join("、")}。它们会改变 Agent 的权限或行为。`, `The copy an agent gets comes without: ${of.join(", ")}. These would change what the agent may do.`)}</p> : null);
@@ -56,7 +58,7 @@ export function SkillsPage({ desk, dialog }: { desk: Desk; /** The system's own 
   const { data, error, read } = useRead<SkillsOverview>(url);
   const { busy, act } = useAct();
   const say = useSay();
-  const [open, setOpen] = useState(""), [more, setMore] = useState(false), [adding, setAdding] = useState<Start | null>(null);
+  const [open, setOpen] = useState(""), [more, setMore] = useState(false), [gone, setGone] = useState(false), [adding, setAdding] = useState<Start | null>(null);
   const [change, setChange] = useState<{ skill: AddedSkill; of: SkillChange } | null>(null);
   // A tick shows at once and is sent after those before it: several boxes are often clicked in a row.
   const [meant, setMeant] = useState<Record<string, boolean>>({}), line = useRef(Promise.resolve()), waiting = useRef(0);
@@ -64,7 +66,7 @@ export function SkillsPage({ desk, dialog }: { desk: Desk; /** The system's own 
   useEffect(() => { void read(); }, [team]);
 
   if (!data) return <section className="kept" aria-label={T("技能", "Skills")}>{error && <p className="err">{error}</p>}</section>;
-  const { agents, added, found } = data;
+  const { agents, added, found, removed } = data;
   const able = agents.filter((a) => !a.why), one = (s: AddedSkill) => `${url}/${q(s.skill_id)}`;
   const uses = (s: AddedSkill, a: SkillAgent) => meant[`${s.skill_id} ${a.agent_id}`] ?? s.agents.includes(a.agent_id);
   const tick = (agent: SkillAgent, on: boolean, skills: AddedSkill[]) => {
@@ -86,6 +88,13 @@ export function SkillsPage({ desk, dialog }: { desk: Desk; /** The system's own 
     const of = await api<SkillChange>(`${one(s)}/check`, "POST");
     if (of.files.length) setChange({ skill: s, of }); else say(T("没有变化，用的就是最新的", "Nothing changed: this is the latest"));
   });
+  const putBack = (entry: Pick<RemovedSkill, "id" | "path">) => void act(async () => { await api(`/api/live/skills/removed/${q(entry.id)}/restore`, "POST"); await read(); say(T(`已放回 ~/${entry.path}`, `Back at ~/${entry.path}`)); });
+  const uninstall = (s: FoundSkill) => void act(async () => {
+    if (!s.removal?.path || !(await sure({ title: T(`卸载 ${s.name}？`, `Uninstall ${s.name}?`), text: goesAway(s, agents).join("\n"), act: T("卸载", "Uninstall") }))) return;
+    const gone = await api<RemovedSkill>(`${url}/found/${q(s.removal.id)}/uninstall`, "POST");
+    await read();
+    say(T(`已卸载 ${s.name}`, `${s.name} is uninstalled`), () => putBack(gone));
+  });
   const flip = (key: string) => setOpen(open === key ? "" : key);
   const addedRow = (s: AddedSkill) => <Row key={s.skill_id} name={s.name} says={s.description} scripts={s.scripts} broken={s.broken} open={open === s.skill_id} flip={() => flip(s.skill_id)}
     cells={agents.map((a) => { const on = uses(s, a), why = whyNot(a);
@@ -94,7 +103,9 @@ export function SkillsPage({ desk, dialog }: { desk: Desk; /** The system's own 
   const foundRow = (s: FoundSkill) => <Row key={keyOf(s)} name={s.name} says={s.description} scripts={s.scripts} broken={s.broken} open={open === keyOf(s)} flip={() => flip(keyOf(s))}
     cells={agents.map((a) => { const reads = s.agents[a.agent_id], word = fixedWord(s, a);
       return <span key={a.agent_id} className="cell fixed" role="cell" title={word} aria-label={word}>{reads ? <Icon name="check" size={16} /> : reads === false ? "–" : "?"}</span>; })}>
-    <Inside url={url} skill={s}><small>{s.kind === "home" ? `~/${s.place}` : s.place}</small>{!s.broken && <button type="button" className="ghost s" title={T("存一份到这个项目，再选给谁用。原来那份谁读得到，还是照旧。", "Keeps a copy for this project, for the agents you choose. Who finds the original does not change.")} onClick={() => setAdding({ kind: s.kind, place: s.place })}>{T("加一份，自己选给谁", "Add a copy and choose who gets it")}</button>}</Inside></Row>;
+    <Inside url={url} skill={s}><small>{s.kind === "home" ? `~/${s.place}` : s.place}</small>{!s.broken && <button type="button" className="ghost s" title={T("存一份到这个项目，再选给谁用。原来那份谁读得到，还是照旧。", "Keeps a copy for this project, for the agents you choose. Who finds the original does not change.")} onClick={() => setAdding({ kind: s.kind, place: s.place })}>{T("加一份，自己选给谁", "Add a copy and choose who gets it")}</button>}
+      {s.removal?.path && <button type="button" className="ghost s" disabled={busy} onClick={() => uninstall(s)}>{T("卸载…", "Uninstall…")}</button>}
+      {s.removal?.why && <small>{s.removal.why === "cli" ? T("Claude Code 从你的账号同步来的，在那边管理。", "Claude Code keeps it in step with your account; manage it there.") : T("它所在的整个文件夹是个链接，不能在这里卸载。", "The whole folder it is in is a link, so it cannot be uninstalled here.")}</small>}</Inside></Row>;
   const [inCode, onHere] = [found.filter((s) => s.kind === "project"), found.filter((s) => s.kind === "home")];
   const notes = reasons(agents);
 
@@ -111,6 +122,8 @@ export function SkillsPage({ desk, dialog }: { desk: Desk; /** The system's own 
       {inCode.length > 0 && <div className="bunch"><h3>{T("项目自带", "In the project")}<small>{T("在代码仓库里，谁读得到由各家自己决定", "In the repository; each product decides by itself who finds them")}</small></h3>{inCode.map(foundRow)}</div>}
       <div className="bunch"><h3>{T("你添加的", "Added by you")}<small>{T("只交给勾上的 Agent", "Handed only to the agents you tick")}</small></h3>{added.length ? added.map(addedRow) : <p className="calm">{T("还没有。可以选一个文件夹，或者填一个 Git 地址。", "None yet. Choose a folder or enter a Git address.")}</p>}</div>
       {onHere.length > 0 && <div className="bunch"><h3><button type="button" className="ghost" aria-expanded={more} onClick={() => setMore(!more)}><Icon name="into" size={14} />{T("这台电脑上已有的", "Already on this computer")}<small>{T(`${onHere.length} 个，你自己给各家装的`, `${onHere.length}, installed by you for the products`)}</small></button></h3>{more && onHere.map(foundRow)}</div>}
+      {removed.length > 0 && <div className="bunch"><h3><button type="button" className="ghost" aria-expanded={gone} onClick={() => setGone(!gone)}><Icon name="into" size={14} />{T("已卸载的", "Uninstalled")}<small>{T(`${removed.length} 个，可以放回来`, `${removed.length}, can be put back`)}</small></button></h3>
+        {gone && removed.map((r) => <div key={r.id} className="skill" role="rowgroup"><div className="line gone" role="row"><span role="cell"><b>{r.names.join(T("、", ", "))}</b><small>~/{r.path} · {clock(r.removed_at)}</small></span><span role="cell"><button type="button" className="ghost s" disabled={busy} onClick={() => putBack(r)}>{T("放回来", "Put back")}</button></span></div></div>)}</div>}
     </div>
     <div className="skillnotes">{notes.map((n) => <p key={n}>{n}</p>)}
       <p>{T("没勾上的 Agent 不会知道有这个技能，也没法按名字打开它。但这不是给文件上锁：如果它的权限能读整台电脑，它还是可能碰到原来的文件。取消勾选以后，它在原来的对话里读过的内容也还在那段对话里。", "An agent that is not ticked is not told of the skill and cannot open it by name. That is no lock on files: one that may read the whole computer could still come across the original. After you take a tick away, what the agent has read stays in the conversation it read it in.")}</p>
@@ -125,8 +138,10 @@ export function SkillsPage({ desk, dialog }: { desk: Desk; /** The system's own 
 function Changed({ path, was, now }: SkillChange["files"][number]) {
   const word = !was ? T("新增", "new") : !now ? T("删掉了", "deleted") : "";
   const readable = (was?.text ?? "") + (now?.text ?? "") !== "" && (!was || was.text !== null) && (!now || now.text !== null);
+  const before = reveal(was?.text ?? "").text, after = reveal(now?.text ?? "");
   return <section className="changedfile"><h3><Icon name={(now ?? was)?.script ? "code" : "file"} size={14} />{path}{(now ?? was)?.script && <em>{T("脚本", "script")}</em>}{word && <small>{word}</small>}</h3>
-    {readable ? <Safe patch={now?.text ?? ""}><Suspense fallback={<pre className="rawpatch">{now?.text}</pre>}><TwoFiles path={path} was={was?.text ?? ""} now={now?.text ?? ""} theme={storedTheme()} /></Suspense></Safe> : <p className="h">{T("不是文字，这里看不了", "Not text, so it cannot be shown here")}</p>}
+    {after.hidden > 0 && <p className="h bad">{hiddenWord(after.hidden)}</p>}
+    {readable ? <Safe patch={after.text}><Suspense fallback={<pre className="rawpatch">{after.text}</pre>}><TwoFiles path={path} was={before} now={after.text} theme={storedTheme()} /></Suspense></Safe> : <p className="h">{T("不是文字，这里看不了", "Not text, so it cannot be shown here")}</p>}
     {(was?.cut || now?.cut) && <p className="h">{T("太长，只比较了开头", "Too long: only the beginning is compared")}</p>}</section>;
 }
 

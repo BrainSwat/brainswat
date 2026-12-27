@@ -4,10 +4,10 @@ English · [中文](../../zh/reference/features.md)
 
 Every feature has a fixed ID that release notes, issues and tests refer to. Expand a layer for details. The Brain is the agent that plans; the workbench calls it the orchestrator.
 
-> **This is the goal for the full release; some entries are not finished or not verified in the beta.** The ones that matter most: macOS is untested, and with the server running directly on Windows, tasks have been completed with Antigravity and OpenCode but not yet with Codex or Claude Code (NET-02); AGY and DeepSeek Harness have not completed a full run as the Brain (ORC-07); webhook and GitHub issue triggers do not exist yet (ORC-13). Section 2 of the [ROADMAP](../../ROADMAP.md) (Chinese) lists what is open for each ID.
+> **This is the goal for the full release; some entries are not finished or not verified in the beta.** The ones that matter most: no person has used it on macOS yet, and with the server running directly on Windows, tasks have been completed with Antigravity and OpenCode but not yet with Codex or Claude Code (NET-02); AGY and DeepSeek Harness have not completed a full run as the Brain (ORC-07); webhook and GitHub issue triggers do not exist yet (ORC-13). The [roadmap](../roadmap.md) says what comes next, and section 2 of the [working list](../../ROADMAP.md) (Chinese) what is open for each ID.
 
 <details>
-<summary><b>🧠 Orchestration: the Brain leads</b> (17)</summary>
+<summary><b>🧠 Orchestration: the Brain leads</b> (20)</summary>
 
 | ID | Feature | What you can do |
 | --- | --- | --- |
@@ -30,11 +30,12 @@ Every feature has a fixed ID that release notes, issues and tests refer to. Expa
 | ORC-17 | One agent can do both | The Brain can also carry out tasks, so one agent is enough to start. You choose who approves its own work: you (the default), another agent's review, or itself once the checks pass |
 | ORC-18 | Stop at any time | One click ends the orchestrator's answer while it is still working on it: what it said stays, and the tasks go on. "Stop batch" cancels the tasks and stops the orchestrator too. It does not start again by itself, and your next message continues in the same session. The same goes for an orchestrator on another computer that is connected |
 | ORC-19 | Show pictures and files to the orchestrator | Paste a screenshot, drop files or choose them: up to 10 a message, 20 MB each. Only the orchestrator sees them and writes what matters into the tasks; they never go into the repository or to another agent. When it is not known whether the model can see pictures, the page says so before you send |
+| ORC-20 | Questions with choices | When your answer changes the approach, the orchestrator lists options in the conversation, each with a sentence of explanation and the recommended one first. Pick one or several or write your own; one click answers all questions, and it goes on at once. Until then they wait, use no quota and survive a restart; an ordinary message counts as an answer too. Answer on the computer or on the phone. What was asked and what you chose stay in the conversation. On "Full auto" it decides by itself and asks only about things such as what cannot be undone |
 
 </details>
 
 <details>
-<summary><b>🤖 Execution: bring the agents you already have</b> (9)</summary>
+<summary><b>🤖 Execution: bring the agents you already have</b> (11)</summary>
 
 | ID | Feature | What you can do |
 | --- | --- | --- |
@@ -44,21 +45,22 @@ Every feature has a fixed ID that release notes, issues and tests refer to. Expa
 | EXE-04 | Isolated worktrees | Each task runs in its own git worktree, so many agents work at once without stepping on each other or on your working copy (for ACP executors see EXE-02: where they can write depends on the agent's own settings) |
 | EXE-05 | Fixes resume the session | When work is sent back, the executor continues in its original session with its context intact instead of starting over; AGY starts a new session that gets the code so far, the last summary and the comments |
 | EXE-06 | Quota-aware dispatch | An agent without quota gets no new tasks. When one runs out you choose, for each project, what happens: ask you (the default; without an answer the task waits for the reset), give the task to a free agent of the same kind, or always wait. Agents that share an account count as one |
-| EXE-07 | Quota at a glance | Each agent's card shows its remaining quota and reset time as its own program reports them. An agent paid by use with a DeepSeek account shows the balance instead. Usage is shown for each batch and task |
+| EXE-07 | Account and quota at a glance | Each agent's card shows its remaining quota and reset time as its own program reports them. "Computers" also shows which account and plan it uses: of an address only the first letter and the domain, and the whole one never leaves that computer. So far only Claude Code and Codex say it. An agent paid by use with a DeepSeek account shows the balance instead. Usage is shown for each batch and task |
 | EXE-08 | Free mock executor | A built-in mock executor lets you try the whole flow without spending any quota |
 | EXE-09 | A lower effort per task | With a switch on, the Brain may give simple tasks a lower effort and says why; the executor card's effort is the ceiling and the model stays; in the classic view you can choose it too when you dispatch, and the task's details show the effort that ran |
-| EXE-10 | Skills, and who gets them | Add a skill from a folder or a Git address: you see all of its files and scripts first, then tick in one table which agents get it. An agent that is not ticked is not told of it and cannot open it by name. A new version shows what changed and is taken only on your click. A skill cannot widen an agent's permissions. Skills in the project and those you installed yourself are listed too, with who finds them. Claude Code, Codex, AGY and OpenCode can be ticked |
+| EXE-10 | Skills, and who gets them | Add a skill from a folder or a Git address: you see all of its files and scripts first, then tick in one table which agents get it. An agent that is not ticked is not told of it and cannot open it by name. A new version shows what changed and is taken only on your click. A skill cannot widen an agent's permissions. Skills in the project and those you installed yourself are listed too, with who finds them; those you installed on this computer can be uninstalled and put back where they were. Claude Code, Codex, AGY and OpenCode can be ticked |
+| EXE-11 | A line for every agent of a kind | For example "Keep changes small" for every Codex. Write it on its card under "Computers", up to 300 characters; every agent of that kind, in every project and on every computer, follows it from its next task on |
 
 </details>
 
 <details>
-<summary><b>✅ Verification: tests decide</b> (5)</summary>
+<summary><b>✅ Verification: tests decide</b> (6)</summary>
 
 | ID | Feature | What you can do |
 | --- | --- | --- |
 | VER-01 | Only real exit codes count | "I tested it" from an executor counts for nothing; the Worker runs your verification commands itself and decides by their real exit codes |
 | VER-02 | Automatic fix rounds | When verification fails, the failure output goes back to the executor for another round, until it passes or the retry budget is spent |
-| VER-03 | A full check at the end | The full test suite can run once when all tasks of a batch are done, and again before delivery; a failure is fixed within the same batch. In the classic view you can also have every single merge tested before it counts |
+| VER-03 | A full check at the end | When all tasks of a batch are done, their code is checked once more together, so that tasks which each pass but break together are found; a failure is fixed within the same batch. Use your full test suite for it, which then runs again before delivery, or have every merge checked first |
 | VER-04 | Scope checks | Each task names the paths it may change, and tasks with the same paths wait for each other. A change outside them is pointed out before anyone approves it, and the Brain can approve it only with a reason |
 | VER-05 | Project default checks and environment | Give a project default verification commands that every dispatch picks up, and override them per task; for an existing repository, add prepare commands (such as `uv sync --locked` or `npm ci`) that install the project's own dependencies before each task, so the executor and the checks run in the project's own environment |
 | VER-06 | Undo an approved task | Until it is delivered, an approved task can be undone: its change leaves BrainSwat's branch, the other tasks' changes stay, and it counts only if the checks pass. If it conflicts with later work, nothing changes and an agent can take it out. An undone task can be put back or done again |
@@ -66,44 +68,49 @@ Every feature has a fixed ID that release notes, issues and tests refer to. Expa
 </details>
 
 <details>
-<summary><b>📦 Delivery: get results safely</b> (6)</summary>
+<summary><b>📦 Delivery: get results safely</b> (9)</summary>
 
 | ID | Feature | What you can do |
 | --- | --- | --- |
 | DLV-01 | Integration branch | Every accepted change lands on `agent/integration` first; automation never touches your main branch |
-| DLV-02 | GitHub pull requests | A project opened from GitHub is delivered as a pull request with its test results, with the login you connected; a local repository whose `origin` is on GitHub can get one on top of its merge. The main branch is never pushed and nothing is forced. For a repository on another host (GitLab, Gitea, a server of your own) the result is pushed to a new branch, `bswat/agent-integration`, and you decide there whether to merge it. So far this was tried with a simulated Git host only |
+| DLV-02 | GitHub pull requests | A project opened from GitHub is delivered as a pull request with its test results, with the login you connected; a local repository whose `origin` is on GitHub can get one on top of its merge. The main branch is never pushed and nothing is forced. For a repository on another host (GitLab, Gitea, a server of your own) the result is pushed to a new branch, `bswat/agent-integration`, and you decide there whether to merge it. Real pull requests were opened and updated on GitHub; other hosts were tried with a simulated one only |
 | DLV-03 | One-click delivery | "Deliver" on the project's card shows all changes, sorted by task, and says what will happen: a local repository gets them merged into its branch (`main` by default), a project from GitHub a pull request, one from another Git address a new branch there, a plain folder its files written back. A merge runs on a temporary branch with the full check, and your branch moves only if everything passes. Without a check command, the result can go to a new branch instead |
-| DLV-04 | Get the newest code | One click brings what is new in your repository, on GitHub or in your folder to the agents. When both sides changed, a merge is made; on a conflict nothing changes, and an agent can settle it. Uncommitted changes are named, because agents do not see them |
-| DLV-05 | Beyond code | Designs, documents and other non-code deliverables go through the same dispatch, execute, review and merge flow. Pictures, PDFs, Markdown, web pages, audio and video open in the workbench, with changed pictures side by side; Word, Excel and PowerPoint open too after a one-click install under Connections, converted on your own computer |
-| DLV-06 | One project, code from several places | Git repositories in different places, Git addresses and plain folders can be opened as one project, and agents see all of it. Sync and delivery act only when every place passed its checks: a pull request for each GitHub repository, linked to each other, a new branch for other repositories, files written back for folders. Several pull requests on real GitHub repositories are not verified yet |
+| DLV-04 | Get the newest code | One click brings what is new in your repository, on GitHub or in your folder to the agents. When both sides changed, a merge is made; on a conflict nothing changes, and an agent can settle it. Changes you have not committed since the project was opened are named, because agents do not see them |
+| DLV-05 | Beyond code | Designs, documents and other non-code deliverables go through the same dispatch, execute, review and merge flow. Pictures, PDFs, Markdown, web pages, audio and video open in the workbench, with changed pictures side by side; Word, Excel and PowerPoint open too with LibreOffice, which "Computers" installs with one click if you have none; they are converted on your own computer |
+| DLV-06 | One project, code from several places | Git repositories in different places, Git addresses and plain folders can be opened as one project, and agents see all of it. Sync and delivery act only when every place passed its checks: a pull request for each GitHub repository, linked to each other, a new branch for other repositories, files written back for folders. Tried with two real GitHub repositories and a folder; not on Windows yet |
+| DLV-07 | Choose the branch, bring what is not committed | Before a repository opens you choose its branch, with a search when there are many. Changes you have not committed can come along: they become a commit of their own that only BrainSwat has, your folder stays as it is, and a result goes back into the folder that still has them without a conflict. Files that look like keys stay out. Repositories inside the folder are found too, and a place that is open already is named |
+| DLV-08 | Change an open project | Rename it, add or remove a place, choose another branch, or say where a folder has moved, without opening it again: conversations, memory, team and finished work stay. Work that is not delivered is never dropped unasked, and the last change can be taken back |
+| DLV-09 | Work from other branches | A project works on one branch of its source, and the orchestrator can also list, fetch and read the others when you ask for it. A task can start from another branch, or merge one into the present work; its agent settles the conflicts. The commits and files that come along are listed before you accept, and below Full auto the decision is yours. Nobody writes to the branches of your repository. A folder on another computer cannot do this yet |
 
 </details>
 
 <details>
-<summary><b>🖥️ Multi-machine: home and office machines work together</b> (7)</summary>
+<summary><b>🖥️ Multi-machine: home and office machines work together</b> (8)</summary>
 
 | ID | Feature | What you can do |
 | --- | --- | --- |
 | NET-01 | Join with one command | Create a command in the workbench, run it on another computer within ten minutes, and it joins, with its installed agents found by themselves |
-| NET-02 | Cross-platform | The server, the Workers and the Brain run on Linux (WSL included) and on Windows, mixed freely in one team. macOS is meant to work too, but nobody has tested it |
+| NET-02 | Cross-platform | The server, the Workers and the Brain run on Linux (WSL included) and on Windows, mixed freely in one team. macOS has an early application (INS-09): the one for Intel took the example to its end by itself on one of GitHub's Macs, but no person has used it |
 | NET-03 | Pairing over Tailscale | Download, switch on and sign in to Tailscale under "Connections", and your own computers find each other. Press "Join", compare a six-digit number, press "Approve": one now works for the other, and Claude Code or Codex there can also be the orchestrator. Both sides show whether the other is online and what it works on, and reconnect by themselves. Your Tailscale settings stay as they were |
-| NET-04 | Servers and containers | Put a server, a container or WSL onto the canvas, and the agents you allow run commands there; on SSH servers they can also move files, only inside the folder you name. When several agents share one, a benchmark can ask to run alone while other commands and transfers wait for it |
+| NET-04 | Servers and containers | "Connections" lists the SSH servers, WSL and running containers found on this computer; one click connects one, for all projects. Put it onto the canvas, and the agents you allow run commands there; on SSH servers they can also move files, only inside the folder you name. When several agents share one, a benchmark can ask to run alone while other commands and transfers wait for it. Its card says at once which command runs, for how long, what waits and what failed; click it for the recent commands |
 | NET-05 | Nothing lost on disconnect | Work is leased and heartbeated; when a machine drops, its expired tasks are reclaimed and dispatched again |
 | NET-06 | One-click upgrades of other computers | "Computers" shows the version on each computer; when one differs, one click brings it to the server's version, and a failed upgrade goes back by itself |
-| NET-07 | Open a project from anywhere | From a folder on this computer or on another one that joined, from a Git address, or from the list of your GitHub repositories. Before a folder on another computer is taken, you see what will come along; a folder that is not a Git repository works too. The original is not changed until you deliver. A token for a private repository stays in a file on the computer that runs BrainSwat |
+| NET-07 | Open a project from anywhere | From a folder on this computer or on another one that joined, from a Git address, or from the list of your GitHub repositories. You choose first, see what is in each place, and then open them together; you can follow the code as it arrives, and it goes on when you close the window. A folder that is not a Git repository works too. The original is not changed until you deliver. A token for a private repository stays in a file on the computer that runs BrainSwat |
+| NET-08 | Slow connections | The canvas, the conversation and the page "Computers" show how far an import or a download of code is and how fast, also when it comes from another computer, and you can stop it. None is given up while data still arrives; a broken one is tried again by itself, then says why and waits for "Download again". The orchestrator starts when its code is there and answers what you wrote in the meantime |
 
 </details>
 
 <details>
-<summary><b>👀 Observability and control</b> (14)</summary>
+<summary><b>👀 Observability and control</b> (15)</summary>
 
 | ID | Feature | What you can do |
 | --- | --- | --- |
 | OBS-01 | Canvas | Agents, the project and the servers they use are cards on one canvas, and each card says what it is doing and what it needs from you. What is not on a project's canvas has no access to it. Archived projects can be restored or, in the classic view, deleted for good. The lines between the cards are the permissions: click one to change or cut it, pull from the edge of a card to draw one |
 | OBS-11 | The chat is the workbench | Everything starts in a conversation: talk to the Brain, discuss approaches, ask about the code or check status without creating tasks; when it's time to build, say so and the Brain begins (at "Ask me first" it shows you the plan before), and the tasks, their progress and their checks show up in the same conversation, with approve and send-back one click away. Who plans and how much it decides is chosen beside the message box; which agents may work and what checks run can be set for one conversation |
 | OBS-12 | The conversation is the Brain's session | Whatever the Brain says in its session lands in the conversation, so nothing it reports gets lost; while it plans, watch which files it reads and which tools it calls, then expand the folded thinking steps afterwards |
-| OBS-13 | Tabs and a window for each project | Files, changes and deliveries open in tabs beside the canvas, two next to each other if you like. Each project can have a window of its own, and is open in only one, so that work is not given out twice |
+| OBS-13 | Tabs and a window for each project | Files, changes and deliveries open in tabs beside the canvas, and so do "Projects", "Computers", "Connections" and "Settings"; two next to each other if you like. Each project can have a window of its own, and is open in only one, so that work is not given out twice |
 | OBS-14 | Search | Press Ctrl+K to find conversations of the project by title and by what was said in them, archived ones too, and files by name. Click a sentence to land on it in its conversation |
+| OBS-15 | All projects on one page | The page "Projects" shows for each one where its code is and on which branch, what waits for you, what is running, how many files are not delivered and who is on the team. Several can be archived at once; an archived one can be put back or deleted, and your own folders and repositories stay |
 | OBS-02 | The classic view | The older interface with its Run and Build modes shows the same projects and is one click away under Settings. A few advanced settings exist only there |
 | OBS-03 | What waits for you | Everything that needs a decision has one mark, an orange disc with a person: on the card, in the conversation, in the sidebar and beside other projects, with the buttons to decide right there |
 | OBS-04 | Live progress | See which file an agent is editing, which command it runs and which step it is on: on its card, in the tree of tasks in the conversation, and in the order of tasks on the canvas, which shows what waits for what |
@@ -121,11 +128,11 @@ Every feature has a fixed ID that release notes, issues and tests refer to. Expa
 
 | ID | Feature | What you can do |
 | --- | --- | --- |
-| SAF-01 | Main branch protection | Automation never writes or force-pushes `main` / `master`; the server-side Git gateway enforces it |
+| SAF-01 | Main branch protection | Automation never writes or force-pushes `main` / `master`; the server-side Git gateway enforces it. Nor do the commands of a task push to GitHub and other outside hosts with the Git login you saved (a guard against mistakes, off at "No limits"; see [Permission levels](../guides/permissions.md#pushing-to-github-and-other-hosts)) |
 | SAF-02 | Edges are permissions | Agents dispatch only to teammates and change only projects their edges allow, checked at both dispatch and claim time (for ACP executors see EXE-02: acceptance checks the scope of changes inside the worktree only) |
-| SAF-03 | Network authentication | Local-only by default; on LAN or Tailscale every request needs the operator token. A paired computer comes in by an entrance of its own that allows only what its work needs, never your pages. Phones have another one: it takes only a phone of your own Tailscale account that has scanned a code, allows only the actions on a list, and the operator token never reaches the phone |
+| SAF-03 | Network authentication | Local-only by default, with a warning on the page when this computer's Tailscale lets other devices pass for it (userspace networking); on LAN or Tailscale every request needs the operator token. A paired computer comes in by an entrance of its own that allows only what its work needs, never your pages. Phones have another one: it takes only a phone of your own Tailscale account that has scanned a code, allows only the actions on a list, and the operator token never reaches the phone |
 | SAF-04 | Official CLIs only | Agents are driven only through their official programs' headless modes with your own sign-in; subscription sign-ins are never read or copied, accounts are never rotated, and quotas are never bypassed. If Claude Code's settings name another provider, their key is used to run Claude Code and to ask that provider for its models and, with DeepSeek, the balance; it is not stored or shown |
-| SAF-05 | Zero telemetry | No usage data is collected or sent. Outbound requests come from features you set up or click (messages to your phone, git hosts, installing agents, a provider's models and balance); the Windows program also looks for a new version once a day |
+| SAF-05 | Zero telemetry | No usage data is collected or sent. Outbound requests come from features you set up or click (messages to your phone, git hosts, installing agents, a provider's models and balance); the only other one looks for a new version once a day and can be switched off |
 | SAF-06 | Full audit trail | Every dispatch, execution, verification and merge is recorded in an event stream, so you can trace who did what and when |
 | SAF-07 | Read-only inspection guard | Let an agent only look at the state of a server; common write operations and dangerous commands are blocked, and so is file transfer (a guard, not a sandbox) |
 | SAF-08 | Four permission levels | Every task runs at one level: read only, change code, change code with network, or no limits. You set the limit of each agent in each project; the orchestrator chooses within it and asks you for more, which then holds for that one task. Limits an agent cannot guarantee on a computer are named, and you are asked once. What each agent can guarantee: [Permission levels](../guides/permissions.md). Not verified on Windows and macOS |
@@ -133,15 +140,18 @@ Every feature has a fixed ID that release notes, issues and tests refer to. Expa
 </details>
 
 <details>
-<summary><b>🚀 Install and get started</b> (6)</summary>
+<summary><b>🚀 Install and get started</b> (8)</summary>
 
 | ID | Feature | What you can do |
 | --- | --- | --- |
-| INS-01 | One-line trial | Once installed, `bswat demo` runs a full round on your machine with the mock executor, no subscription needed |
+| INS-01 | An example without an account | While you have no project or no agent yet, click "See an example first": two example agents do a small batch of tasks, from the conversation to the delivery, with one task that fails its check and is fixed. What they say and write was prepared and no model is called; one click removes all of it. From the command line it is `bswat demo` |
 | INS-02 | One-line install | One `curl` command installs it with its own Python; `bswat service install` keeps it running in the background, and you open your browser |
-| INS-03 | From a folder to a team | Open a folder, and BrainSwat finds the agents on your computer, connects them, chooses one to plan and works out the check command. Or take over the team of another project |
+| INS-03 | From a folder to a team | Open a folder, and BrainSwat finds the agents on your computer, connects them, chooses one to plan and works out the check command. The team can be set up while the code is still downloading; the rest follows by itself. Or take over the team of another project |
 | INS-04 | Bilingual docs | The README, quick start and this document all come in English and Chinese |
-| INS-05 | One-click install, update and sign-in of agents | Under "Computers", in "Add" and while the team is set up: "Install" or "Update" Claude Code, Codex, AGY, DeepSeek Harness and WorkBuddy, and "Sign in" with the agent's own sign-in page. If the last two need a Node.js and there is none, BrainSwat downloads one that only they use. For an agent on another computer, the command to sign in there is shown |
-| INS-06 | Windows program | An installer for Windows: no terminal, Python, Git or administrator rights needed. It opens a window, stays at the bottom right of the screen when that is closed, looks for new versions, and opens a folder you drop on it or right-click. When something waits for you or a batch is done while no window is in front, Windows shows a notification; the switch is under "Settings" at the lower left. Its pages open on that computer only; it can be paired with your other computers (NET-03). It has not been tried on Windows 11 |
+| INS-05 | One-click install, update and sign-in of agents | "Computers" has a card for each agent: its version, whether it is signed in and whether it is on the team. Several install at the same time, with real progress that closing the page or reloading does not lose; one counts as installed only once it runs, and a failure gives its reason and another try. Under "Computers", in "Add" and while the team is set up: "Install" or "Update" Claude Code, Codex, AGY, DeepSeek Harness and WorkBuddy, and "Sign in" with the agent's own sign-in page. If the last two need a Node.js and there is none, BrainSwat downloads one that only they use. For an agent on another computer, the command to sign in there is shown |
+| INS-06 | Windows program | An installer for Windows: no terminal, Python, Git or administrator rights needed. It opens a window, stays at the bottom right of the screen when that is closed, and opens a folder you drop on it or right-click. On a computer with WSL 2 the first start asks whether to run in Windows or in WSL; for WSL it installs itself there, and you can change it later. When something waits for you or a batch is done while no window is in front, Windows shows a notification; the switch is under "Settings" at the lower left. Its pages open on that computer only; it can be paired with your other computers (NET-03). If you used the command line version before, its projects, conversations and logins can be copied over, and the original data stays as it is. It has not been tried on Windows 11 |
+| INS-07 | Told of new versions | BrainSwat looks for a new version once a day. If there is one, a line at the bottom of the sidebar leads to what is new and to how your installation is updated: "Update and restart" in the Windows program, a command to copy when you installed from the command line. Put one version aside, or switch the check off; nothing is installed by itself |
+| INS-08 | Report a problem | Write one line, and GitHub opens with the form filled in: your words, the version, the system, the agents and recent errors, all of which you can read and change first. When the page breaks, the way to report it is right there |
+| INS-09 | macOS program | The same program for macOS 14 or later, in a disk image for Apple silicon and one for Intel: a window of its own, an icon in the menu bar, and it keeps working when you close the window. An early version: not signed with Apple, without notifications, and it tells you of a new version but does not install it |
 
 </details>

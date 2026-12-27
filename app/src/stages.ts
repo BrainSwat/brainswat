@@ -17,7 +17,7 @@ export const STEP_LOOK: Record<Step, { glyph: Glyph; say: () => string }> = {
 export const STATE_LOOK: Record<Is, { glyph: Glyph; say: () => string }> = {
   approval: { glyph: "hold", say: () => T("等你同意开始", "Waits for your OK") }, deps: { glyph: "hold", say: () => T("等前面的任务", "Waits for others") },
   queued: { glyph: "hold", say: () => T("排队中", "Queued") }, again: { glyph: "back", say: () => T("马上再做", "Goes again soon") },
-  permission: { glyph: "you", say: () => T("等你允许", "Needs your OK") }, quota: { glyph: "hold", say: () => T("等额度", "Waits for quota") },
+  permission: { glyph: "you", say: () => T("等你允许", "Needs your permission") }, quota: { glyph: "hold", say: () => T("等额度", "Waits for quota") },
   balance: { glyph: "hold", say: () => T("等充值", "Waits for a top-up") }, busy: { glyph: "hold", say: () => T("等它忙完别的", "Waits its turn") },
   offline: { glyph: "hold", say: () => T("等电脑上线", "Computer offline") }, taken: { glyph: "taken", say: () => T("准备中", "Getting ready") },
   work: { glyph: "work", say: () => T("在做", "Working") }, env: { glyph: "hold", say: () => T("等环境空出来", "Waits for Env") },
@@ -25,7 +25,7 @@ export const STATE_LOOK: Record<Is, { glyph: Glyph; say: () => string }> = {
   handin: { glyph: "in", say: () => T("正在交回", "Handing in") }, review: { glyph: "review", say: () => T("等审查", "Waits for review") },
   merge: { glyph: "merge", say: () => T("合入中", "Merging") }, merged: { glyph: "ok", say: () => T("已合入", "Merged") },
   kept: { glyph: "ok", say: () => T("做完了", "Done") }, asks: { glyph: "review", say: () => T("等规划者决定", "Orchestrator decides") },
-  conflict: { glyph: "bad", say: () => T("合入冲突", "Merge conflict") }, failed: { glyph: "bad", say: () => T("没做成", "Failed") },
+  conflict: { glyph: "bad", say: () => T("合入冲突", "Merge conflict") }, clash: { glyph: "bad", say: () => T("合起来没通过", "Fails once merged") }, failed: { glyph: "bad", say: () => T("没做成", "Failed") },
   gone: { glyph: "stop", say: () => T("已取消", "Cancelled") }, undone: { glyph: "back", say: () => T("已撤销", "Undone") },
 };
 
@@ -45,7 +45,7 @@ export const LINE_LOOK: Record<Flow, { mood: Mood; glyph: Glyph | null; say: () 
   rest: { mood: "rest", glyph: null, say: () => "" }, work: { mood: "run", glyph: null, say: () => T("在做", "Working") },
   check: { mood: "run", glyph: "check", say: () => T("检查", "Checks") }, merge: { mood: "run", glyph: "merge", say: () => T("合入", "Merge") },
   review: { mood: "review", glyph: "review", say: () => T("等审查", "To review") }, reviewing: { mood: "review", glyph: "review", say: () => T("审查中", "In review") },
-  hold: { mood: "hold", glyph: "hold", say: () => T("在等", "Waits") }, you: { mood: "you", glyph: "you", say: () => T("等你", "You") },
+  hold: { mood: "hold", glyph: "hold", say: () => T("在等", "Waits") }, code: { mood: "run", glyph: null, say: () => "" }, you: { mood: "you", glyph: "you", say: () => T("等你", "You") },
   bad: { mood: "bad", glyph: "bad", say: () => T("没做成", "Failed") },
 };
 
@@ -61,9 +61,9 @@ export const EVENT_LOOK: Record<Kind, { mood: Mood; glyph: Glyph; line: "give" |
   stopped: { mood: "bad", glyph: "bad", line: "project", half: true, say: () => T("停下了", "Stopped") },
   cancelled: { mood: "rest", glyph: "stop", line: null, say: () => T("已取消", "Cancelled") },
   undone: { mood: "rest", glyph: "back", line: null, say: () => T("已撤销", "Undone") },
-  batchDone: { mood: "ok", glyph: "ok", line: null, say: () => T("这一批做完了", "The batch is done") },
-  batchStopped: { mood: "rest", glyph: "stop", line: null, say: () => T("这一批停止了", "The batch was stopped") },
-  batchPaused: { mood: "you", glyph: "hold", line: null, say: () => T("这一批暂停了", "The batch is paused") },
+  batchDone: { mood: "ok", glyph: "ok", line: null, say: () => T("这一批做完了", "This batch is finished") },
+  batchStopped: { mood: "rest", glyph: "stop", line: null, say: () => T("这一批停止了", "This batch was stopped") },
+  batchPaused: { mood: "you", glyph: "hold", line: null, say: () => T("这一批暂停了", "This batch is paused") },
 };
 
 export const PLANNING_SAYS: Record<Planning, () => string> = {

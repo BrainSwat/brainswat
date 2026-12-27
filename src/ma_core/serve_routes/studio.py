@@ -6,7 +6,6 @@ import asyncio
 import logging
 import os
 import platform
-import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -27,13 +26,14 @@ from ma_core.serve_routes._support import (
     canvas_removal_message,
     for_phone,
     _governing_policies,
-    _is_ssh_config_alias,
     _publish_canvas_policies,
     _unhosted_env_error,
     _windows_desktop_name,
 )
+from ma_core.terminal_launch import TerminalUnavailable, display_command, launch, terminal_argv
 
 from ma_network.tailscale_doctor import tailscale_self_status
+from ma_studio.agent_notes import KINDS, NOTE_LIMIT, NoteRefused, clean_note
 from ma_studio.live_helpers import _attach_compiled_meta
 from ma_studio.models import (
     StudioRevisionConflict, StudioStateError, StudioStore, canvases_by_project, resolve_project_canvases,
@@ -41,6 +41,7 @@ from ma_studio.models import (
 from ma_studio.policy_compiler import compile_project_policies, compile_topology_policy
 from ma_studio.prober import probe_agent, probe_network_split_tunnel
 from ma_studio.sync_engine import compile_brain_instructions, preview_canvas_sync, recorded_old_file
+from ma_worker.env_finder import read_ssh_config
 from ma_worker.env_remote import ENV_CHECK_SEC
 
 
@@ -126,6 +127,25 @@ def register_studio_routes(
         except StudioRevisionConflict as exc:
             return JSONResponse(status_code=409, content={"detail": str(exc), "revision": exc.revision})
         return publish_canvas_edit(state)
+
+    @app.get("/api/live/agent-notes")
+    async def studio_agent_notes() -> dict[str, Any]:
+        return {"agent_notes": store.get_state().get("agent_notes") or {}, "limit": NOTE_LIMIT}
+
+    @app.put("/api/live/agent-notes/{kind}")
+    async def studio_set_agent_note(kind: str, body: dict[str, Any]) -> dict[str, Any]:
+        """The one note for every agent of a kind. Executors read it with their next task, planners with their next turn."""
+        note = body.get("text")
+        if kind not in KINDS:
+            raise HTTPException(status_code=404, detail=tr("agent_note.unknown"))
+        if not isinstance(note, str):
+            raise HTTPException(status_code=422, detail="text must be a string")
+        try:
+            state = store.set_agent_note(kind, clean_note(note))
+        except NoteRefused as exc:
+            raise HTTPException(status_code=422, detail=tr(exc.reason, limit=NOTE_LIMIT)) from exc
+        _publish_canvas_policies(state, sched)
+        return {"agent_notes": state.get("agent_notes") or {}, "revision": state["revision"]}
 
     @app.delete("/api/canvases/{canvas_id}", response_model=None)
     async def studio_delete_canvas(canvas_id: str, base_revision: int | None = None) -> dict[str, Any] | JSONResponse:
@@ -523,14 +543,13 @@ def register_studio_routes(
         raw_host = str(req.get("host") if req.get("host") is not None else (env.get("host") or "")).strip()
         port = req.get("port") if req.get("port") is not None else env.get("port")
         cred = str(req.get("credential_ref") if req.get("credential_ref") is not None else (env.get("credential_ref") or "")).strip()
-        title = str(env.get("name") or env_id)[:40]
 
         cmd_args: list[str]
         if env_type == "wsl":
             distro = raw_host if raw_host and raw_host.lower() not in ("localhost", "127.0.0.1", "wsl", "local") else ""
             cmd_args = ["wsl.exe", "-d", distro] if distro else ["wsl.exe"]
         elif env_type in ("ssh", "tailscale", "cloud_sandbox"):
-            if cred and _is_ssh_config_alias(cred):
+            if cred and cred in read_ssh_config(Path.home() / ".ssh" / "config").names:
                 cmd_args = ["ssh", cred]
             else:
                 target = raw_host
@@ -556,51 +575,20 @@ def register_studio_routes(
         else:
             cmd_args = ["powershell.exe"] if platform.system().lower().startswith("win") else [os.environ.get("SHELL", "bash")]
 
-        display_cmd = " ".join(shlex.quote(a) for a in cmd_args)
-        launcher = "dry_run"
-        desktop_warning = None
+        windows = platform.system() == "Windows"
+        command = display_command(cmd_args, windows=windows)
+        hidden = None
         if not req.get("dry_run"):
-            is_win = platform.system().lower().startswith("win")
-            if is_win:
-                import ctypes
-
-                desk = _windows_desktop_name()
-                if desk and desk.lower() != "default":
-                    desktop_warning = tr("terminal.hidden_desktop", desktop=desk, command=display_cmd)
-                ps_exe = shutil.which("pwsh") or shutil.which("powershell.exe") or "powershell.exe"
-                wt_exe = shutil.which("wt.exe")
-                if cmd_args[0].lower() in ("powershell.exe", "pwsh"):
-                    ps_param = "-NoExit"
-                else:
-                    ps_cmd = "& " + " ".join("'" + a.replace("'", "''") + "'" for a in cmd_args)
-                    ps_param = f'-NoExit -Command "{ps_cmd}"'
-                if wt_exe:
-                    launcher = "wt.exe"
-                    wt_param = f'new-tab --title "{title}" -- "{ps_exe}" {ps_param}'
-                    rc = ctypes.windll.shell32.ShellExecuteW(None, "open", wt_exe, wt_param, None, 1)
-                    if rc <= 32:
-                        subprocess.Popen([wt_exe, "new-tab", "--title", title, "--", ps_exe, "-NoExit"])
-                else:
-                    launcher = os.path.basename(ps_exe)
-                    rc = ctypes.windll.shell32.ShellExecuteW(None, "open", ps_exe, ps_param, None, 1)
-                    if rc <= 32:
-                        creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
-                        subprocess.Popen([ps_exe, "-NoExit"], creationflags=creationflags)
-            elif platform.system() == "Darwin":
-                launcher = "Terminal.app"
-                subprocess.Popen(["open", "-a", "Terminal"])
-            else:
-                term = shutil.which("x-terminal-emulator") or shutil.which("gnome-terminal") or "xterm"
-                launcher = os.path.basename(term)
-                subprocess.Popen([term, "-e", *cmd_args])
-
+            try:
+                launch(terminal_argv(cmd_args, None))
+            except (TerminalUnavailable, OSError) as exc:
+                raise HTTPException(status_code=409, detail=tr("terminal.by_hand", reason=str(exc), command=command)) from exc
+            desk = _windows_desktop_name() if windows else None
+            if desk and desk.lower() != "default":
+                hidden = tr("terminal.hidden_desktop", desktop=desk, command=command)
         return {
-            "ok": True,
-            "env_id": env_id,
-            "command": display_cmd,
-            "launcher": launcher,
-            "desktop_warning": desktop_warning,
-            "detail": desktop_warning or tr("terminal.started", command=display_cmd),
+            "ok": True, "env_id": env_id, "command": command, "desktop_warning": hidden,
+            "detail": hidden or tr("terminal.started", command=command),
         }
 
     @app.post("/api/reset-empty")

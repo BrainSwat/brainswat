@@ -1,5 +1,7 @@
 // One project, one window: which project this window shows, which ones are open in others, and the way to them.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { readNow } from "./query";
 
 const LOCK = "bswat-project:", LAST = "bswat-project";
 
@@ -18,11 +20,12 @@ export async function openProjects(): Promise<Set<string>> {
   return new Set(held.flatMap((lock) => (lock.name?.startsWith(LOCK) ? [lock.name.slice(LOCK.length)] : [])));
 }
 
-/** Which project a new window shows: the one it was opened for; else the last one used, unless another window has it. */
-export function firstProject(ids: string[], wanted: string | null, open: Set<string>, last = localStorage.getItem(LAST)): string | undefined {
+/** Which project a new window shows: the one it was opened for; else the last one used, or the only one there is, unless another
+    window has it. Otherwise none: it shows the list then. `always`: there is no list to show, so it takes any. */
+export function firstProject(ids: string[], wanted: string | null, open: Set<string>, always = false, last = localStorage.getItem(LAST)): string | null {
   if (wanted !== null && ids.includes(wanted)) return wanted;
   const free = ids.filter((id) => !open.has(id));
-  return free.find((id) => id === last) ?? free[0] ?? ids.find((id) => id === last) ?? ids[0];
+  return free.find((id) => id === last) ?? (always ? free[0] ?? ids.find((id) => id === last) ?? ids[0] : ids.length === 1 ? free[0] : null) ?? null;
 }
 
 /** To the window of this project, which is opened when it has none. One that is alive gets nothing but a new end of its
@@ -37,20 +40,21 @@ export async function toWindow(id: string, blocked: () => void): Promise<void> {
 
 /** The projects open in other windows, and the function that looks again. Null until it is known. */
 export function useOpenProjects(): [Set<string> | null, () => void] {
-  const [open, setOpen] = useState<Set<string> | null>(null);
-  const look = useCallback(() => void openProjects().then((now) => setOpen((old) => (old && [...old].sort().join("\n") === [...now].sort().join("\n") ? old : now))), []);
-  useEffect(() => { look(); window.addEventListener("focus", look); return () => window.removeEventListener("focus", look); }, [look]);
-  return [open, look];
+  const { data } = useQuery({ queryKey: OPEN, queryFn: async () => [...await openProjects()].sort(), staleTime: 0, refetchInterval: 10_000 });
+  useEffect(() => { window.addEventListener("focus", look); return () => window.removeEventListener("focus", look); }, []); // from another window beside this one
+  return [useMemo(() => (data ? new Set(data) : null), [data]), look];
 }
+const OPEN = ["open-projects"], look = () => void readNow(OPEN);
 
-/** This window shows this project. `taken`: another window does already; `take` has it here instead, and the other says so. */
-export function useWindow(projectId: string | null, name: string | undefined): { taken: boolean; take: () => void } {
+/** This window shows this project, or none; undefined while that is not known. `taken`: another window does already; `take` has it here instead, and the other says so. */
+export function useWindow(projectId: string | null | undefined, name: string | undefined): { taken: boolean; take: () => void } {
   const [taken, setTaken] = useState(false);
   const [turn, setTurn] = useState(0);
   const stealing = useRef(false);
   useEffect(() => { document.title = name ? `${name} · BrainSwat` : "BrainSwat"; }, [name]);
   useEffect(() => {
-    if (!projectId) return;
+    if (projectId === undefined) return;
+    if (projectId === null) { history.replaceState(null, "", "/app/"); window.name = ""; return; }
     const here = () => history.replaceState(null, "", address(projectId));
     here();
     window.name = `bswat-${projectId}`;

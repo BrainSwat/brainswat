@@ -3,15 +3,20 @@
 //!
 //! A window is told by its label only here. Which project it shows stands in its address (`?project=`), which the page
 //! keeps right when it changes the project; it is read when it is needed and never noted down.
+//!
+//! What only one system has is in files of its own: `buttons.rs` and `notify.rs` for Windows, `mac.rs` for macOS.
 #![windows_subsystem = "windows"]
 
 #[cfg(windows)]
 mod buttons;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(windows)]
 mod notify;
+mod page;
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -27,12 +32,13 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, Me
 use tauri_plugin_opener::OpenerExt;
 
 const WATCH: Duration = Duration::from_secs(3);
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 struct Shell {
     words: Value,
     /// Where the workbench is, once the server runs.
     page: Mutex<Option<(Url, Url)>>,
+    /// What stands on our own page.
+    said: Mutex<Option<Value>>,
     /// The windows that show the workbench, loaded.
     loaded: Mutex<HashSet<String>>,
     /// What was dropped on a window or chosen in Explorer, until the workbench in it can take it.
@@ -51,7 +57,8 @@ struct Shell {
     ending: AtomicBool,
     /// The input of the process that waits for news. It ends when this is closed.
     watch: Mutex<Option<ChildStdin>>,
-    update: Mutex<Option<(String, String)>>,
+    /// The question about an update is open, or the update is being fetched: it is not asked twice.
+    updating: AtomicBool,
     sign_in: CheckMenuItem<Wry>,
     check: MenuItem<Wry>,
     quit: MenuItem<Wry>,
@@ -63,12 +70,14 @@ impl Shell {
     }
 }
 
+/// Where what we bring along lies: beside the program, in an application of macOS in the folder next to its own.
 fn program_dir() -> PathBuf {
-    std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)).unwrap_or_default()
+    let folder = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)).unwrap_or_default();
+    if cfg!(target_os = "macos") { folder.with_file_name("Resources") } else { folder }
 }
 
 fn python(action: &str) -> Command {
-    let mut command = Command::new(program_dir().join("python").join("python.exe"));
+    let mut command = Command::new(program_dir().join("python").join(if cfg!(windows) { "python.exe" } else { "bin/python3" }));
     command.args(["-P", "-m", "ma_core.desktop", action]).current_dir(program_dir());
     #[cfg(windows)]
     {
@@ -80,14 +89,28 @@ fn python(action: &str) -> Command {
 
 /// One call to the Python part. Takes a while: never on the main thread.
 fn ask(action: &str, value: Option<&str>) -> Value {
-    match python(action).args(value).output() {
-        Ok(out) => String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .last()
-            .and_then(|line| serde_json::from_str(line).ok())
-            .unwrap_or_else(|| json!({"ok": false, "message": String::from_utf8_lossy(&out.stderr).trim()})),
-        Err(error) => json!({"ok": false, "message": error.to_string()}),
+    ask_and_follow(action, value, |_| ())
+}
+
+/// The same, with what it says meanwhile about how far it is.
+fn ask_and_follow(action: &str, value: Option<&str>, mut follow: impl FnMut(Value)) -> Value {
+    let started = python(action).args(value).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut child = match started {
+        Ok(child) => child,
+        Err(error) => return json!({"ok": false, "message": error.to_string()}),
+    };
+    let mut answer = None;
+    for line in child.stdout.take().into_iter().flat_map(|out| BufReader::new(out).lines()).map_while(Result::ok) {
+        match serde_json::from_str::<Value>(&line) {
+            Ok(said) if said["progress"].is_string() => follow(said),
+            Ok(said) => answer = Some(said),
+            Err(_) => {}
+        }
     }
+    let mut error = Vec::new();
+    let _ = child.stderr.take().map(|mut out| out.read_to_end(&mut error));
+    let _ = child.wait();
+    answer.unwrap_or_else(|| json!({"ok": false, "message": String::from_utf8_lossy(&error).trim()}))
 }
 
 fn text(answer: &Value, key: &str) -> String {
@@ -201,6 +224,7 @@ fn make(app: &AppHandle, target: WebviewUrl, project: Option<String>) -> String 
         shell.made_for.lock().unwrap().insert(label.clone(), project);
     }
     let (inside, outside, loading) = (app.clone(), app.clone(), app.clone());
+    let (from, asker) = (label.clone(), label.clone());
     let mut window = WebviewWindowBuilder::new(app, &label, target)
         .title("BrainSwat")
         .inner_size(1360.0, 860.0)
@@ -208,11 +232,14 @@ fn make(app: &AppHandle, target: WebviewUrl, project: Option<String>) -> String 
         .prevent_overflow_with_margin(tauri::LogicalSize::new(32.0, 32.0))
         // A window shows our own server and nothing else; every other address opens in the browser.
         .on_navigation(move |url| {
-            let ours = matches!(url.scheme(), "tauri" | "about" | "blob" | "data")
-                || url.host_str() == Some("tauri.localhost")
+            if page::answered(&inside, url, &from) {
+                return false;
+            }
+            let ours = matches!(url.scheme(), "about" | "blob" | "data")
+                || page::is_ours(url)
                 || inside.state::<Shell>().page.lock().unwrap().as_ref().is_some_and(|(_, origin)| url.origin() == origin.origin());
             if !ours {
-                outside_browser(&inside, url);
+                outside_browser(&inside, url, &from);
             }
             ours
         })
@@ -224,6 +251,9 @@ fn make(app: &AppHandle, target: WebviewUrl, project: Option<String>) -> String 
                 shell.loaded.lock().unwrap().insert(window.label().into());
             } else {
                 shell.loaded.lock().unwrap().remove(window.label());
+            }
+            if page::is_ours(load.url()) && matches!(load.event(), PageLoadEvent::Finished) {
+                page::tell(&window);
             }
             #[cfg(windows)]
             if matches!(load.event(), PageLoadEvent::Finished) {
@@ -239,7 +269,7 @@ fn make(app: &AppHandle, target: WebviewUrl, project: Option<String>) -> String 
         .on_new_window(move |url, _| {
             match project_in(&outside, &url) {
                 Some(project) => to_project(&outside, project, url.fragment() == Some("here")),
-                None => outside_browser(&outside, &url),
+                None => outside_browser(&outside, &url, &asker),
             }
             NewWindowResponse::Deny
         });
@@ -257,6 +287,10 @@ fn make(app: &AppHandle, target: WebviewUrl, project: Option<String>) -> String 
     #[cfg(windows)]
     {
         window = window.decorations(false).initialization_script(buttons::TOLD_FIRST);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        window = window.initialization_script(mac::TOLD_FIRST);
     }
     match window.build() {
         #[cfg(windows)]
@@ -286,9 +320,14 @@ fn hand_over(app: &AppHandle, label: &str) {
         let _ = window.navigate(page); // the classic view does not know what to do with them
     }
 }
-fn outside_browser(app: &AppHandle, url: &Url) {
-    if matches!(url.scheme(), "http" | "https" | "mailto") {
-        let _ = app.opener().open_url(url.as_str(), None::<&str>);
+/// `label`: the window with the link. When the system names no browser, or that does not start, the page says so and shows
+/// the address: a link that does nothing looks like a broken one.
+fn outside_browser(app: &AppHandle, url: &Url, label: &str) {
+    if !matches!(url.scheme(), "http" | "https" | "mailto") || app.opener().open_url(url.as_str(), None::<&str>).is_ok() {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.eval(format!("window.dispatchEvent(new CustomEvent('bswat-no-browser',{{detail:{}}}))", json!(url.as_str())));
     }
 }
 
@@ -299,31 +338,25 @@ fn start(app: AppHandle) {
     }
     std::thread::spawn(move || {
         let shell = app.state::<Shell>();
-        loop {
-            let answer = ask("open", None);
-            if let (Ok(url), Ok(origin)) = (text(&answer, "url").parse::<Url>(), text(&answer, "origin").parse::<Url>()) {
-                let moved = shell.page.lock().unwrap().replace((url.clone(), origin.clone())).is_none_or(|(_, before)| before != origin);
-                let _ = shell.sign_in.set_checked(answer["sign_in"] == true);
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    for window in handle.webview_windows().into_values() {
-                        let now = window.url().ok();
-                        if moved || now.as_ref().is_none_or(|now| now.origin() != origin.origin()) {
-                            let mut to = url.clone(); // the server may answer at another address now; the project stays
-                            if let Some((_, project)) = now.iter().flat_map(|now| now.query_pairs()).find(|(key, _)| key == "project") {
-                                to.query_pairs_mut().append_pair("project", &project);
-                            }
-                            let _ = window.navigate(to);
+        let answer = ask_and_follow("open", None, |said| page::show(&app, said, None));
+        if let (Ok(url), Ok(origin)) = (text(&answer, "url").parse::<Url>(), text(&answer, "origin").parse::<Url>()) {
+            let moved = shell.page.lock().unwrap().replace((url.clone(), origin.clone())).is_none_or(|(_, before)| before != origin);
+            let _ = shell.sign_in.set_checked(answer["sign_in"] == true);
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                for window in handle.webview_windows().into_values() {
+                    let now = window.url().ok();
+                    if moved || now.as_ref().is_none_or(|now| now.origin() != origin.origin()) {
+                        let mut to = url.clone(); // the server may answer at another address now; the project stays
+                        if let Some((_, project)) = now.iter().flat_map(|now| now.query_pairs()).find(|(key, _)| key == "project") {
+                            to.query_pairs_mut().append_pair("project", &project);
                         }
+                        let _ = window.navigate(to);
                     }
-                });
-                break;
-            }
-            let answers = [shell.say("retry"), shell.say("quit")];
-            if choose(&app, shell.say("failed"), text(&answer, "message"), &answers) == 1 {
-                end(&app);
-                break;
-            }
+                }
+            });
+        } else {
+            page::stopped(&app, &answer);
         }
         shell.starting.store(false, Ordering::SeqCst);
         set_waiting(&app, false);
@@ -410,8 +443,20 @@ fn tell(app: AppHandle) {
                 }
                 for line in child.stdout.take().into_iter().flat_map(|out| BufReader::new(out).lines()).map_while(Result::ok) {
                     let Ok(news) = serde_json::from_str::<Value>(&line) else { continue };
+                    if shell.ending.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    if let Some(newer) = news.get("update") {
+                        let _ = shell.check.set_text(match newer.as_str() {
+                            Some(version) => format!("{} {version}", shell.say("update_title")),
+                            None => shell.say("check"),
+                        });
+                    }
+                    if news["start_update"] == true {
+                        update(app.clone()); // the button in the workbench, which cannot call this program
+                    }
                     #[cfg(windows)]
-                    if !shell.ending.load(Ordering::SeqCst) && news["title"].is_string() && !notify::in_front() {
+                    if news["title"].is_string() && !notify::in_front() {
                         notify::show(&app, &text(&shell.words, "app_id"), &news);
                     }
                 }
@@ -432,44 +477,40 @@ fn next_rest(last: Duration, ran: Duration) -> Duration {
     if ran > Duration::from_secs(60) { WATCH } else { (last * 2).clamp(WATCH, Duration::from_secs(300)) }
 }
 
-/// Look for a new version. Told only in the menu unless `asked`, so that it never interrupts.
-fn check_update(app: &AppHandle, asked: bool) {
-    let shell = app.state::<Shell>();
-    let answer = ask("check-update", None);
-    let message = text(&answer, "message");
-    let Some(version) = answer["version"].as_str() else {
-        if asked {
-            choose(app, "BrainSwat".into(), message, &[shell.say("ok")]);
-        }
+/// Install the new version, after asking. From the menu, or from the workbench. That there is one, the server finds out.
+fn update(app: AppHandle) {
+    if app.state::<Shell>().updating.swap(true, Ordering::SeqCst) {
         return;
-    };
-    let _ = shell.check.set_text(format!("{} {version}", shell.say("update_title")));
-    *shell.update.lock().unwrap() = Some((version.into(), message));
+    }
+    std::thread::spawn(move || {
+        ask_and_update(&app);
+        app.state::<Shell>().updating.store(false, Ordering::SeqCst);
+    });
 }
 
-fn update(app: AppHandle) {
-    std::thread::spawn(move || {
-        let shell = app.state::<Shell>();
-        if shell.update.lock().unwrap().is_none() {
-            check_update(&app, true);
-        }
-        let Some((version, message)) = shell.update.lock().unwrap().clone() else { return };
-        let cut_off = text(&ask("status", None), "cut_off");
-        let message = if cut_off.is_empty() { message } else { format!("{message}\n\n{cut_off}") };
-        if choose(&app, shell.say("update_title"), message, &[shell.say("update_now"), shell.say("later")]) != 0 {
-            return;
-        }
-        let got = ask("get-update", Some(&version));
-        let installer = text(&got, "installer");
-        if installer.is_empty() {
-            choose(&app, shell.say("update_title"), text(&got, "message"), &[shell.say("ok")]);
-            return;
-        }
-        // It shows its progress only, stops the server, replaces the files and opens the program again.
-        if Command::new(installer).arg("/UPDATE").spawn().is_ok() {
-            app.exit(0);
-        }
-    });
+fn ask_and_update(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    let found = ask("check-update", None);
+    let message = text(&found, "message");
+    let Some(version) = found["version"].as_str() else {
+        choose(app, "BrainSwat".into(), message, &[shell.say("ok")]);
+        return;
+    };
+    let cut_off = text(&ask("status", None), "cut_off");
+    let message = if cut_off.is_empty() { message } else { format!("{message}\n\n{cut_off}") };
+    if choose(app, shell.say("update_title"), message, &[shell.say("update_now"), shell.say("later")]) != 0 {
+        return;
+    }
+    let got = ask("get-update", Some(version));
+    let installer = text(&got, "installer");
+    if installer.is_empty() {
+        choose(app, shell.say("update_title"), text(&got, "message"), &[shell.say("ok")]);
+        return;
+    }
+    // It shows its progress only, stops the server, replaces the files and opens the program again.
+    if Command::new(installer).arg("/UPDATE").spawn().is_ok() {
+        app.exit(0);
+    }
 }
 
 fn main() {
@@ -495,10 +536,21 @@ fn main() {
             let check = MenuItem::with_id(app, "check", say("check"), true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", say("quit"), true, None::<&str>)?;
             let line = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&open, &sign_in, &check, &line, &quit_item])?;
+            // Neither starting at sign-in nor updates are there on macOS yet.
+            let menu = if cfg!(target_os = "macos") {
+                Menu::with_items(app, &[&open, &line, &quit_item])?
+            } else {
+                Menu::with_items(app, &[&open, &sign_in, &check, &line, &quit_item])?
+            };
+            if words["where"] == true {
+                menu.insert(&MenuItem::with_id(app, "where", say("where"), true, None::<&str>)?, 2)?;
+            }
+            #[cfg(target_os = "macos")]
+            app.set_menu(mac::menu(app.handle(), &words)?)?;
             app.manage(Shell {
                 words,
                 page: Mutex::new(None),
+                said: Mutex::new(None),
                 loaded: Mutex::default(),
                 arrived: Mutex::default(),
                 front: Mutex::default(),
@@ -509,7 +561,7 @@ fn main() {
                 waiting: AtomicBool::new(false),
                 ending: AtomicBool::new(false),
                 watch: Mutex::default(),
-                update: Mutex::new(None),
+                updating: AtomicBool::new(false),
                 sign_in,
                 check,
                 quit: quit_item,
@@ -518,8 +570,11 @@ fn main() {
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("BrainSwat")
                 .menu(&menu)
-                .show_menu_on_left_click(false)
+                .show_menu_on_left_click(cfg!(target_os = "macos")) // as every icon up there does; on Windows it opens the window
                 .on_tray_icon_event(|tray, event| {
+                    if cfg!(target_os = "macos") {
+                        return;
+                    }
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                         arrive(tray.app_handle(), None, Vec::new());
                     }
@@ -528,6 +583,7 @@ fn main() {
                     "open" => arrive(app, None, Vec::new()),
                     "quit" => quit(app.clone()),
                     "check" => update(app.clone()),
+                    "where" => page::ask_where(app.clone()),
                     "sign-in" => {
                         let app = app.clone();
                         std::thread::spawn(move || {
@@ -543,17 +599,15 @@ fn main() {
             if hidden {
                 start(app.handle().clone());
             } else {
-                arrive(app.handle(), None, to_open(args.into_iter()));
+                let paths = to_open(args.into_iter());
+                #[cfg(target_os = "macos")]
+                let paths = [paths, mac::early()].concat();
+                arrive(app.handle(), None, paths);
+            }
+            if cfg!(target_os = "macos") {
+                return Ok(()); // no notifications and no updates there yet
             }
             tell(app.handle().clone());
-            let handle = app.handle().clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(60));
-                loop {
-                    check_update(&handle, false);
-                    std::thread::sleep(DAY);
-                }
-            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -563,6 +617,9 @@ fn main() {
                 // The server goes on in any case. The last window only hides and comes back from the tray; the others close.
                 WindowEvent::CloseRequested { api, .. } => {
                     if !app.webview_windows().iter().any(|(other, it)| other != label && it.is_visible().unwrap_or(false)) {
+                        #[cfg(target_os = "macos")]
+                        mac::hide(window);
+                        #[cfg(not(target_os = "macos"))]
                         let _ = window.hide();
                         api.prevent_close();
                     }
@@ -579,8 +636,12 @@ fn main() {
                 _ => {}
             }
         })
-        .run(context)
-        .expect("the window could not be created");
+        .build(context)
+        .expect("the window could not be created")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            mac::happened(_app, _event);
+        });
 }
 
 #[cfg(test)]

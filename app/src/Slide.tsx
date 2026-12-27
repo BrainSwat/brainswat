@@ -1,7 +1,7 @@
 // A column that is pulled wider, narrower and shut. Dragging, the keys and the limits are react-resizable-panels'; here is
 // when it folds, when it covers what is beside it, how it moves then, and what is told to the page.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
+import { Group, Panel, Separator, useGroupRef, usePanelRef } from "react-resizable-panels";
 import { T } from "./i18n";
 import { coverAt, type Limits } from "./width";
 
@@ -20,7 +20,7 @@ export function Slide({ name, edge, limits: { min, max, rail }, width, open, sti
   onEnd: (open: boolean | "over", width: number | null) => void; onReset: () => void; children: ReactNode;
 }) {
   const id = `slide-${name}`;
-  const box = useRef<HTMLDivElement>(null), panel = usePanelRef(), timer = useRef(0);
+  const box = useRef<HTMLDivElement>(null), group = useGroupRef(), panel = usePanelRef(), timer = useRef(0);
   const [folded, setFolded] = useState(!open); // as it stands, also in the middle of a drag
   const [rail_, setRail] = useState(!open);
   const is = useRef(!open), hand = useRef<{ at: number; from: number } | null>(null), wide = useRef(width);
@@ -58,8 +58,10 @@ export function Slide({ name, edge, limits: { min, max, rail }, width, open, sti
   }, [width, still]); // also under a column that has come to cover it, for when it comes back
 
   const moved = (layout: Record<string, number>) => {
-    const all = box.current?.clientWidth ?? 0, share = layout[id];
-    if (!all || share === undefined) return;
+    const all = box.current?.clientWidth ?? 0, share = layout[id], others = layout[`${id}-rest`];
+    if (!all || share === undefined || others === undefined) return;
+    // When a window suddenly has no room for both, the library folds the column and leaves what it had to nobody: a bare strip.
+    if (share + others < 99.9) queueMicrotask(() => group.current?.setLayout({ [id]: share, [`${id}-rest`]: 100 - share }));
     const px = (share / 100) * all, now = px < (rail + min) / 2;
     has.current = px;
     if (now !== is.current) {
@@ -134,6 +136,6 @@ export function Slide({ name, edge, limits: { min, max, rail }, width, open, sti
     over.current = own.current = true;
     told()?.setAttribute("data-pulling", "");
   }} />;
-  return <><Group elementRef={box} className="slide" style={{ overflow: "visible" }} resizeTargetMinimumSize={{ coarse: 10, fine: 10 }} onLayoutChange={moved}
+  return <><Group elementRef={box} groupRef={group} className="slide" style={{ overflow: "visible" }} resizeTargetMinimumSize={{ coarse: 10, fine: 10 }} onLayoutChange={moved}
     onLayoutChanged={(_, { isUserInteraction }) => { if (isUserInteraction) ended(); }}>{edge === "left" ? [side, line, rest] : [rest, line, side]}</Group>{back}</>;
 }

@@ -4,10 +4,12 @@ English · [中文](../../zh/guides/connect-github.md)
 
 Connect your GitHub account to open private repositories and to get pull requests. A folder on your computer needs none of this.
 
+**You need** an account at GitHub, or an access token from another Git host.
+
 ## Connect GitHub
 
 1. Open "Connections" at the bottom left and click "Connect GitHub". When you open a private repository's address, the same button is offered there.
-2. Click "Open GitHub", enter the code shown, and approve.
+2. Click "Copy and open", paste the code on GitHub's page, and approve.
 3. Choose which repositories BrainSwat may reach. "Choose repositories" changes that later.
 
 The login is saved in one file on the computer that runs BrainSwat and renewed by itself. Agents never get it.
@@ -40,6 +42,11 @@ In a project made of [several places](several-places.md#deliver), one "Deliver" 
 
 ## Disconnect
 
-"Disconnect" deletes the login on this computer. To revoke the authorisation as well, go to GitHub → Settings → Applications → Authorized GitHub Apps.
+"Disconnect", in the ⋯ at the top right of the GitHub card, deletes the login on this computer. To revoke the authorisation as well, first use "Revoke the authorisation on GitHub" in the same place, or go to GitHub → Settings → Applications → Authorized GitHub Apps.
 
 So far this has opened real pull requests on a test repository, without much daily use yet.
+
+## Next
+
+- [Open a project](projects.md): choose the repository and its branch
+- [Deliver](../quickstart.md#6-deliver): how a pull request is opened

@@ -7,6 +7,7 @@ AUTHOR = "BrainSwat"
 TASK_TRAILER = "BrainSwat-Task"
 AGENT_TRAILER = "BrainSwat-Agent"
 UNDO_TRAILER = "BrainSwat-Undo"
+UNCOMMITTED_TRAILER = "BrainSwat-Uncommitted"  # the user's own changes, taken along at the opening (`uncommitted.py`)
 
 
 def _line(text: str) -> str:

@@ -13,7 +13,9 @@ import { State } from "./State";
 import { EFFORTS_OF, ModelBox, Plans, configOf } from "./Knobs";
 import { Advanced, Folder, Lines, PutAway, fromLines } from "./Project";
 import { useReadings, type Readings } from "./readings";
-import { EnvSettings, EnvStatus, Place } from "./Team";
+import { AddPanel } from "./AddPanel";
+import { EnvMark, EnvSettings, EnvStatus } from "./Envs";
+import { Place, takeOff } from "./Team";
 import { standOf } from "./TaskDialog";
 import { AgentSignIn } from "./AgentSignIn";
 import { api, q } from "./api";
@@ -171,22 +173,29 @@ function ProjectSettings({ project, desk }: { project: Project; desk: Desk }) {
   </fieldset>;
 }
 
-export function Panel({ entity, desk, onClose, delivery }: { entity: Entity | null; desk: Desk; onClose: () => void; delivery: React.ReactNode }) {
+/** `adding`: in the place of a card's settings, what can be added to the canvas. `toSettings`: a project's settings were asked for. */
+export function Panel({ entity, adding, toSettings, desk, onClose, delivery }: { entity: Entity | null; adding: boolean; toSettings: boolean; desk: Desk; onClose: () => void; delivery: React.ReactNode }) {
   const [tab, setTab] = useState<"status" | "settings">("status");
-  const [shown, setShown] = useState<Entity | null>(entity); // stays drawn while the panel slides out
-  useEffect(() => { if (entity) setShown(entity); }, [entity]);
-  const e = entity ?? shown;
+  const [shown, setShown] = useState<Entity | "adding" | null>(entity); // stays drawn while the panel slides out
+  const now = entity ?? (adding ? "adding" : null);
+  useEffect(() => { if (toSettings) setTab("settings"); }, [toSettings]);
+  useEffect(() => { if (now) setShown(now); }, [now]);
+  const seen = now ?? shown, e = seen === "adding" ? null : seen;
   const agent = e?.kind === "agent" ? e : null;
   const worker = agent ? desk.ws.snap.workers.find((w) => w.agent_id === (agent.agent_id ?? agent.id)) : undefined;
   const brain = agent && plansNow(agent, desk.ws.brains) ? desk.ws.brains.find((b) => b.brain_id === agent.brain_id) : undefined;
   const project = desk.ws.snap.projects.find((p) => p.project_id === desk.projectId);
   const readings = useReadings(worker, entity?.kind === "agent", desk);
+  const { act } = useAct();
+  const say = useSay();
+  const shut = <button type="button" className="ghost only x" onClick={onClose} aria-label={T("关闭", "Close")}><Icon name={SHELL === "windows" ? "left" : "close"} /></button>; // beside the cross of the window, a second one would be taken for it
   return (
-    <section id="info" className={entity ? "" : "shut"} inert={!entity} aria-label={T("卡片详情", "Card details")}>
+    <section id="info" className={now ? "" : "shut"} inert={!now} aria-label={seen === "adding" ? T("加到画布", "Add to the canvas") : T("卡片详情", "Card details")}>
+      {seen === "adding" && <><AddPanel desk={desk} />{shut}</>}
       {e && <>
-        <div className="head">{agent ? <AgentMark entity={agent} worker={worker} /> : <span className="mark place"><Icon name={e.kind === "project" ? "folder" : "machine"} /></span>}
+        <div className="head">{agent ? <AgentMark entity={agent} worker={worker} /> : e.kind === "env" ? <EnvMark type={e.env_type} /> : <span className="mark place"><Icon name="folder" /></span>}
           <h2>{e.name}<small>{e.kind === "project" ? T("项目", "Project") : agent ? [worker?.node_id, worker ? worker.node_status === "ONLINE" ? T("在线", "online") : T("离线", "offline") : T("没有电脑报告它", "no computer reports it")].filter(Boolean).join(" · ") : T("环境", "Environment")}</small></h2></div>
-        <button type="button" className="ghost only x" onClick={onClose} aria-label={T("关闭", "Close")}><Icon name={SHELL === "windows" ? "left" : "close"} /></button>{/* beside the cross of the window, a second one would be taken for it */}
+        {shut}
         {!agent && !PHONE && <div className="tabs" role="tablist">
           <button type="button" role="tab" aria-selected={tab === "status"} onClick={() => setTab("status")}>{T("状态", "Status")}</button>
           <button type="button" role="tab" aria-selected={tab === "settings"} onClick={() => setTab("settings")}>{T("设置", "Settings")}</button></div>}
@@ -194,7 +203,7 @@ export function Panel({ entity, desk, onClose, delivery }: { entity: Entity | nu
           {agent && <AgentSheet entity={agent} worker={worker} brain={brain} desk={desk} readings={readings} onGone={onClose} />}
           {e.kind === "project" && project && (tab === "status" ? <ProjectStatus entity={e} project={project} desk={desk} delivery={delivery} />
             : <ProjectSettings project={project} desk={desk} />)}
-          {e.kind === "env" && (tab === "status" ? <EnvStatus env={e} desk={desk} /> : <EnvSettings env={e} desk={desk} onGone={onClose} />)}
+          {e.kind === "env" && (tab === "status" ? <EnvStatus env={e} desk={desk} /> : <EnvSettings env={e} desk={desk} onTakeOff={() => void act(async () => { const back = await takeOff(e, desk); if (back) { onClose(); say(T(`${e.name} 从画布拿掉了`, `${e.name} was taken off the canvas`), () => void act(back)); } })} />)}
         </div></>}
     </section>
   );

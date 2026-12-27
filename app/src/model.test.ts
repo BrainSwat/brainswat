@@ -78,7 +78,7 @@ it("reads an event block", () => {
 });
 
 it("makes a project ID the Broker takes from any folder name", async () => {
-  const { projectIdFrom } = await import("./Start");
+  const { projectIdFrom } = await import("./placeText");
   for (const name of ["A second project with a very long name indeed", "x", "项目", "--a--"]) {
     expect(projectIdFrom(name, [])).toMatch(/^[a-z0-9][a-z0-9_-]{1,31}$/);
   }
@@ -97,11 +97,6 @@ it("only the events a reader cares about are steps of a task", () => {
   expect(work.step({ ...at, event_type: "task.leased", payload: { agent_id: "codex" } }, (id) => id)?.text).toContain("codex");
   expect(work.step({ ...at, event_type: "task.needs_decision", summary: "blocked", payload: { digest: { needs_permission: { level: "edit_net", reason: "npm" } } } }, (id) => id)?.text).toContain("with network");
   expect(work.step({ ...at, event_type: "task.needs_decision", summary: "two ways", payload: { digest: {} } }, (id) => id)?.text).toContain("two ways");
-});
-
-it("an environment nobody checked is not shown as reachable", () => {
-  expect(model.envCard({ id: "e", kind: "env", name: "x" }).lines[0]!.tone).toBe("idle");
-  expect(model.envCard({ id: "e", kind: "env", name: "x", status: { state: "FAULT", last_probed_at: "2026-01-01T00:00:00Z" } }).lines[0]!.tone).toBe("wait");
 });
 
 it("web pages, pictures and documents can be previewed, code is read in the diff", () => {

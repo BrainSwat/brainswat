@@ -54,14 +54,16 @@ class Rig:
         self.worker = WorkerDaemon(WorkerConfig(
             node_id="brain-node", broker_url=str(sched.config.bare_repos_dir), local_root=self.local_root,
         ), adapters={"planner": self.adapter})
-        self.report_errors = []
+        self.report_errors, self.transfers = [], []
         self.ran = []
 
         async def post(client, path, body, **kwargs):
-            if self.report_errors and not body.get("code_ready"):
+            if "transfer" in body:
+                self.transfers.append(body["transfer"])
+            elif self.report_errors and not body.get("code_ready"):
                 raise self.report_errors.pop(0)
-            sched.record_brain_turn_progress(diag_id=path.split("/")[-2], progress=body, reporting_node_id="brain-node")
-            if self.report_errors:  # The Broker recorded readiness but the response was lost.
+            sched.record_diagnostic_progress(diag_id=path.split("/")[-2], progress=body, reporting_node_id="brain-node")
+            if self.report_errors and "transfer" not in body:  # The Broker recorded readiness but the response was lost.
                 raise self.report_errors.pop(0)
             return httpx.Response(200, request=httpx.Request("POST", "http://broker"))
 
@@ -297,7 +299,8 @@ async def test_without_a_copy_the_turn_runs_and_says_why(rig, monkeypatch, failu
         rig.worker.adapters["planner"] = CodexCliAdapter("planner", codex_bin="codex")
         monkeypatch.setattr(diagnostics, "codex_sandbox_reads_file", lambda *args: False)
         reason = "Codex's sandbox cannot read the files of the copy"
-    ran, extra = await rig.prepare(diag_id, **({"cli": "agy"} if failure == "agy-report" else {}))
+    # Only a Broker that does not wait for the code starts the model when it could not be fetched.
+    ran, extra = await rig.prepare(diag_id, code_wait=False, **({"cli": "agy"} if failure == "agy-report" else {}))
     assert not rig.report_errors and rig.payload(diag_id)["code_ready"] == {} and ran.dirs == ()
     assert reason in ran.prompt and "NO code copy" in ran.prompt
     assert rig.copy().as_posix() not in ran.prompt and "s3cret" not in ran.prompt
@@ -366,7 +369,7 @@ async def test_a_fetch_that_outlives_its_time_limit_never_brings_the_copy_back(r
     monkeypatch.setattr(rig.worker.workspace.manager, "ensure_base_repo", slow)
     monkeypatch.setattr(diagnostics, "TURN_REVIEW_FETCH_SEC", 0.2)
     try:
-        ran, _ = await rig.prepare(rig.wake())
+        ran, _ = await rig.prepare(rig.wake(), code_wait=False)
         assert "it was not ready within the time limit" in ran.prompt and not rig.copy().exists()
     finally:
         release.set()

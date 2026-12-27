@@ -1,14 +1,19 @@
-// Working together with one's own other computers over Tailscale: the part of that name under Connections.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+// Working together with one's own other computers over Tailscale: the card of that name on the page "Connections".
+import { useQuery } from "@tanstack/react-query";
+import { Laptop, Monitor, Smartphone } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { ApiError, api, q } from "./api";
-import { sure } from "./controls";
-import { T, lang } from "./i18n";
-import { whileSeen } from "./sight";
+import { Progress, sure } from "./controls";
+import { T } from "./i18n";
+import { Icon } from "./icons";
+import { LinkCard } from "./LinkCard";
+import { client, get, readNow } from "./query";
 import {
-  askingText, detailText, entranceText, haltText, helperText, hostText, jobFailed, jobText, joinQuestion, leaveQuestion, megabytes, offQuestion, pausedText, peerGroups, peersHint,
+  askingText, detailText, entranceText, haltText, helperText, hostText, jobFailed, jobText, joinQuestion, leaveQuestion, offQuestion, pausedText, peerGroups, peersHint,
   requestMeans, requestText, stageOf, underWay, versionText, type Say,
 } from "./tailnetText";
 import { State } from "./State";
+import { size } from "./sizes";
 import type { MachineNode, Tailnet, TailnetAsking, TailnetHost, TailnetPeer, TailnetRequest } from "./types";
 import { Command, useAct, useSay } from "./ui";
 
@@ -16,32 +21,22 @@ const ROUTE = "/api/live/tailnet";
 const COMING_MS = 60_000;
 const web = (url: string | null | undefined) => (url && /^https?:\/\//.test(url) ? url : undefined);
 
-/** `tick` grows whenever the page read again, which is after every event. The slow reading covers what sends none: a command run
- *  in a terminal, and a dialog opened where no project is. Nothing is read while the page is out of sight. */
-export function useTailnet(tick = 0) {
-  const [doc, setDoc] = useState<Tailnet | null>(null);
-  const [error, setError] = useState("");
+const KEY = ["tailnet"];
+
+/** Read again after every event and, for what sends none (a command run in a terminal), every few seconds. */
+export function useTailnet() {
   // A sign-in was started here and has no address yet: what the server said of it at first. When it says something else, it has ended.
   const [asked, setAsked] = useState<string | null>(null);
   // The name of a computer that was let in and has not come yet.
   const [coming, setComing] = useState<string | null>(null);
-  const turn = useRef(0);
-  const posting = useRef(0);
-  const read = useCallback(async () => {
-    if (posting.current || document.hidden) return;
-    const mine = ++turn.current;
-    try { const next = await api<Tailnet>(ROUTE); if (mine === turn.current) { setDoc(next); setError(""); } }
-    catch (err) { if (mine === turn.current) setError((err as Error).message); }
-  }, [lang]);
+  const { data: doc = null, error } = useQuery({ queryKey: KEY, queryFn: get<Tailnet>(ROUTE), refetchInterval: ({ state: { data } }) => (data && (underWay(data, asked !== null) || coming !== null) ? 1500 : 10_000) });
   /** An action answers with the whole document; a reading that began before it is old. */
   const send = useCallback(async (path: string, body?: unknown) => {
-    posting.current += 1;
-    turn.current += 1;
-    try { const next = await api<Tailnet>(`${ROUTE}/${path}`, "POST", body); setDoc(next); setError(""); return next; } finally { posting.current -= 1; }
+    const next = await api<Tailnet>(`${ROUTE}/${path}`, "POST", body);
+    await client.cancelQueries({ queryKey: KEY });
+    client.setQueryData(KEY, next);
+    return next;
   }, []);
-  useEffect(() => { void read(); }, [read, tick]);
-  const quick = doc !== null && (underWay(doc, asked !== null) || coming !== null);
-  useEffect(() => whileSeen(() => void read(), quick ? 1500 : 10_000), [read, quick]);
   const settled = doc !== null && (doc.tailscale.state !== "needs_login" || doc.tailscale.login_url !== null || (!!asked && doc.tailscale.detail !== asked));
   useEffect(() => { if (settled) setAsked(null); }, [settled, asked]);
   const came = coming !== null && !!doc?.helpers.some((h) => h.name === coming);
@@ -51,8 +46,9 @@ export function useTailnet(tick = 0) {
     const timer = setTimeout(() => setComing(null), COMING_MS); // it asks every few seconds; after that it went away
     return () => clearTimeout(timer);
   }, [coming, came]);
-  return { doc, error, read, send, asked, setAsked, coming, setComing };
+  return { doc, error: error?.message ?? "", read: readTailnet, send, asked, setAsked, coming, setComing };
 }
+const readTailnet = () => readNow(KEY);
 type Net = ReturnType<typeof useTailnet>;
 type Go = (path: string, body?: unknown) => void;
 
@@ -69,18 +65,30 @@ function Computer({ name, say, notes = [], children }: { name: string; say?: Say
     {[say?.todo, ...notes].filter(Boolean).map((note) => <small key={String(note)}>{note}</small>)}</div>{children}</div>;
 }
 
+/** Tailscale's mark: nine dots. */
+export const Dots = () => <svg viewBox="0 0 16 16" aria-hidden="true">{[3, 8, 13].flatMap((y) => [3, 8, 13].map((x) => <circle key={`${x} ${y}`} cx={x} cy={y} r="1.75" fill="currentColor" stroke="none" opacity={y === 8 || (y === 13 && x === 8) ? 1 : 0.32} />))}</svg>;
+
+/** This computer, the other ones and the phones; a line is whole where something is really connected. */
+function Mesh({ doc }: { doc: Tailnet }) {
+  const others = [...new Set([...doc.helpers, ...doc.hosts.filter((h) => h.state !== "removed")].map((one) => one.name))], phones = doc.phones.list;
+  const say = (names: string[], none: string, many: string) => (names.length > 1 ? many : names[0] ?? none);
+  return <div className="mesh"><span><Laptop size={20} strokeWidth={1.6} aria-hidden="true" /><small title={doc.tailscale.computer}>{doc.tailscale.computer || T("这台电脑", "This one")}</small></span><i className={others.length ? "on" : ""} />
+    <span><Monitor size={20} strokeWidth={1.6} aria-hidden="true" /><small title={others.join("\n")}>{say(others, T("别的电脑", "Others"), T(`${others.length} 台电脑`, `${others.length} computers`))}</small></span><i className={phones.length ? "on" : ""} />
+    <span><Smartphone size={20} strokeWidth={1.6} aria-hidden="true" /><small title={phones.map((p) => p.name).join("\n")}>{say(phones.map((p) => p.name), T("手机", "Phone"), T(`${phones.length} 部手机`, `${phones.length} phones`))}</small></span></div>;
+}
+
 function Install({ doc: { tailscale, install }, busy, onInstall }: { doc: Tailnet; busy: boolean; onInstall: () => void }) {
-  const size = install.download_bytes > 0 && megabytes(install.download_bytes); // not known before the first download
+  const large = install.download_bytes > 0 && size(install.download_bytes); // not known before the first download
   const failed = jobFailed(install);
   const page = web(install.download_page);
   if (install.supported) return <>{failed && <p className="err">{failed}</p>}
     <p className="h">{T("要先装 Tailscale，一个让你的电脑互相连上的免费软件。安装时 Windows 会问一次管理员权限。", "This needs Tailscale, a free program that links your computers. Windows asks for administrator rights once while it is installed.")}</p>
-    <div className="acts"><button disabled={busy} onClick={onInstall}>{size ? T(`下载并启用（${size}）`, `Download and switch on (${size})`) : T("下载并启用", "Download and switch on")}</button>
-      {failed && page && <a className="btn ghost" href={page} target="_blank" rel="noreferrer">{T("自己下载", "Download it myself")}</a>}</div></>;
+    <button type="button" className="pri wide" disabled={busy} onClick={onInstall}>{T("下载并启用", "Download and switch on")}{large && <small>{large}</small>}</button>
+    {failed && page && <a className="btn ghost wide" href={page} target="_blank" rel="noreferrer">{T("自己下载", "Download it myself")}</a>}</>;
   if (tailscale.command) return <><p className="h">{T("要先装 Tailscale，一个让你的电脑互相连上的免费软件。在这台电脑的终端里运行，装好后这里会自动继续：", "This needs Tailscale, a free program that links your computers. Run this in a terminal on this computer; it goes on here once installed:")}</p>
     <Command text={tailscale.command} /></>;
   return <><p className="h">{T("要先装 Tailscale，一个让你的电脑互相连上的免费软件。在这台电脑上装好、打开，这里会自动继续。", "This needs Tailscale, a free program that links your computers. Install and open it on this computer; it goes on here by itself.")}</p>
-    {page && <div className="acts"><a className="btn" href={page} target="_blank" rel="noreferrer">{T("去下载 Tailscale", "Get Tailscale")}</a></div>}</>;
+    {page && <a className="btn pri wide" href={page} target="_blank" rel="noreferrer">{T("去下载 Tailscale", "Get Tailscale")}</a>}</>;
 }
 
 /** `first`: one button in sight is orange, not one for each of them. */
@@ -112,7 +120,7 @@ const MANY = 2;
 function Peers({ doc, coming, busy, go }: { doc: Tailnet; coming: string | null; busy: boolean; go: Go }) {
   const { ready: found, without, off } = peerGroups(doc);
   const ready = found.filter((p) => p.name !== coming); // it is said above; "Join" would be the other direction
-  const away = off.map((p) => <Computer key={p.id} name={p.name} notes={[T("不在线", "Offline")]} />);
+  const away = off.map((p) => <Computer key={p.id} name={p.name} notes={[T("离线", "Offline")]} />);
   const join = async (p: TailnetPeer) => { if (await sure(joinQuestion(p.name))) go("join", { peer_id: p.id }); };
   return <><h4 className="sub">{T("你的其他电脑", "Your other computers")}</h4>
     <p className="h">{peersHint(doc)}</p>
@@ -125,11 +133,9 @@ function Peers({ doc, coming, busy, go }: { doc: Tailnet; coming: string | null;
 function Together({ doc, nodes, onMachines, coming, busy, go, onAnswer }: {
   doc: Tailnet; nodes?: MachineNode[]; onMachines?: () => void; coming: string | null; busy: boolean; go: Go; onAnswer: (one: TailnetRequest, what: "approve" | "deny") => void;
 }) {
-  const { tailscale, asking, requests, hosts, helpers } = doc;
+  const { asking, requests, hosts, helpers } = doc;
   const entrance = entranceText(doc);
   return <>
-    <div className="st ok"><i /><span>{T(`已启用，这台电脑叫 ${tailscale.computer}`, `On; this computer is ${tailscale.computer}`)}</span></div>
-    {tailscale.account && <p className="h">{tailscale.account}</p>}
     {entrance && <Told say={entrance}>{entrance.allow && <div className="acts"><button disabled={busy} onClick={() => go("allow")}>{T("允许别的电脑加入", "Let other computers join")}</button></div>}</Told>}
     {requests.map((one, i) => <Request key={one.id} one={one} first={!i} busy={busy} onAnswer={(what) => onAnswer(one, what)} />)}
     {coming && <div className="st run" role="status"><i /><span>{T(`已同意，正在等 ${coming} 连上…`, `Approved. Waiting for ${coming} to connect…`)}</span></div>}
@@ -141,7 +147,7 @@ function Together({ doc, nodes, onMachines, coming, busy, go, onAnswer }: {
 }
 
 /** `nodes` and `onMachines`: where the page has them, how the computers that work for this one are, and the way to them. */
-export function Tailscale({ net, nodes, onMachines }: { net: Net; nodes?: MachineNode[]; onMachines?: () => void }) {
+export function TailscaleCard({ net, nodes, onMachines, head }: { net: Net; nodes?: MachineNode[]; onMachines?: () => void; head?: Ref<HTMLHeadingElement> }) {
   const { doc, error, send, read, asked, setAsked, coming, setComing } = net;
   const { busy, act } = useAct();
   const say = useSay();
@@ -161,13 +167,9 @@ export function Tailscale({ net, nodes, onMachines }: { net: Net; nodes?: Machin
   }, [asked]);
   // While somebody looks at the list it is kept up to date: a computer on which BrainSwat was just opened appears by itself.
   const list = doc !== null && stageOf(doc) === "ready" && !doc.asking;
-  useEffect(() => {
-    if (!list) return;
-    const look = () => void send("look").catch(() => undefined);
-    look();
-    return whileSeen(look, 30_000);
-  }, [list, send]);
-  if (!doc) return error ? <p className="err">{error}</p> : <p className="h">{T("正在读取…", "Loading…")}</p>;
+  useQuery({ queryKey: ["tailnet-look"], enabled: list, staleTime: 0, gcTime: 0, retry: false, refetchInterval: 30_000, refetchOnWindowFocus: "always", queryFn: () => send("look").then(() => null) });
+  const card = { mark: <Dots />, name: "Tailscale", head };
+  if (!doc) return <LinkCard {...card} on={false}>{error ? <p className="err">{error}</p> : <p className="h">{T("正在读取…", "Loading…")}</p>}</LinkCard>;
 
   const { tailscale, install } = doc;
   const stage = stageOf(doc, asked !== null);
@@ -176,28 +178,32 @@ export function Tailscale({ net, nodes, onMachines }: { net: Net; nodes?: Machin
   const paused = pairs && <p className="h">{pairs}</p>;
   const enable = () => send("enable", { enabled: true });
   const signIn = () => void act(async () => { if (!doc.enabled) await enable(); setAsked(""); try { setAsked((await send("login")).tailscale.detail); } catch (err) { setAsked(null); throw err; } });
-  const what = <p className="h">{T("让你自己的几台电脑互相帮忙：一台上的任务，可以交给另一台的 Agent 做。", "Lets your own computers help each other: a task on one can be done by the agents of another.")}</p>;
-  const off = doc.enabled && <button className={stage === "halted" || (stage === "signin" && tailscale.command) ? "" : "ghost"} disabled={busy} onClick={async () => { if (await sure(offQuestion(doc))) go("enable", { enabled: false }); }}>{T("停用", "Switch off")}</button>;
-  return <>
-    {(stage === "install" || stage === "off") && <>{what}{paused}</>}
-    {stage === "installing" && <><Told say={jobText(install)} />
-      {install.step !== "install" && <div className="acts"><button disabled={busy} onClick={() => { setWanted(false); go("install/cancel"); }}>{T("取消", "Cancel")}</button></div>}</>}
+  const off = async () => { if (await sure(offQuestion(doc))) go("enable", { enabled: false }); };
+  const job = jobText(install), doing = stage === "installing" ? job.text : stage === "signing" ? T("等你登录", "Waiting for you to sign in") : false;
+  const looking = doc.looking && pressed;
+  return <LinkCard {...card} on={stage === "ready"} busy={doing} more={[
+    stage === "ready" && !doc.asking && { id: "look", label: looking ? T("正在找…", "Looking…") : T("重新查找", "Look again"), icon: <Icon name="renew" />, off: busy || looking, onPick: () => { setPressed(true); go("look"); } },
+    doc.enabled && { id: "off", label: T("停用", "Switch off"), icon: <Icon name="close" />, danger: true, off: busy, onPick: () => void off() }]}>
+    {stage !== "installing" && <Mesh doc={doc} />}
+    {(stage === "install" || stage === "off") && <><p className="h">{T("你自己的几台电脑互相帮忙：一台上的任务，可以交给另一台的 Agent 做。", "Your own computers help each other: a task on one can be done by the agents of another.")}</p>{paused}</>}
+    {stage === "installing" && <><Told say={job} />{install.step === "download" && <Progress bare label={job.text} percent={install.percent} />}
+      {install.step !== "install" && <button type="button" className="wide" disabled={busy} onClick={() => { setWanted(false); go("install/cancel"); }}>{T("取消", "Cancel")}</button>}</>}
     {stage === "install" && <Install doc={doc} busy={busy} onInstall={() => void act(async () => {
       // A server that switches on only with Tailscale there refuses this one; the page does it once Tailscale has been installed.
       setWanted(true);
       if (!doc.enabled) await enable().catch((err: unknown) => { if (!(err instanceof ApiError) || err.status !== 409) throw err; });
       await send("install");
     })} />}
-    {stage === "off" && <div className="acts"><button disabled={busy} onClick={() => (tailscale.state === "needs_login" && !tailscale.command ? signIn() : go("enable", { enabled: true }))}>
-      {tailscale.state === "needs_login" && !tailscale.command ? T("登录并启用", "Sign in and switch on") : T("启用", "Switch on")}</button></div>}
+    {stage === "off" && <button type="button" className="pri wide" disabled={busy} onClick={() => (tailscale.state === "needs_login" && !tailscale.command ? signIn() : go("enable", { enabled: true }))}>
+      {tailscale.state === "needs_login" && !tailscale.command ? T("登录并启用", "Sign in and switch on") : T("启用", "Switch on")}</button>}
     {stage === "signin" && detail && <div className="st wait" role="status"><i /><span>{detail}</span></div>}
-    {stage === "signin" && (tailscale.command ? <><p className="h">{T("还要登录 Tailscale。在这台电脑的终端里运行，登录后这里会自动继续：", "Tailscale needs you to sign in. Run this in a terminal on this computer; it goes on here once you have:")}</p><Command text={tailscale.command} /><div className="acts">{off}</div></>
-      : <><p className="h">{T("还要登录 Tailscale。每台电脑都用同一个账号。", "Tailscale needs you to sign in. Use the same account on every computer.")}</p><div className="acts"><button disabled={busy} onClick={signIn}>{T("登录", "Sign in")}</button>{off}</div></>)}
-    {stage === "signing" && <><div className="st run" role="status"><i /><span>{tailscale.login_url ? T("等你在网页上登录。每台电脑都用同一个账号", "Waiting for you to sign in on the page. Use the same account on every computer") : T("正在打开 Tailscale 的登录", "Getting the sign-in page")}</span></div>
+    {stage === "signin" && (tailscale.command ? <><p className="h">{T("还要登录 Tailscale。在这台电脑的终端里运行，登录后这里会自动继续：", "Tailscale needs you to sign in. Run this in a terminal on this computer; it goes on here once you have:")}</p><Command text={tailscale.command} /></>
+      : <><p className="h">{T("还要登录 Tailscale。每台电脑都用同一个账号。", "Tailscale needs you to sign in. Use the same account on every computer.")}</p><button type="button" className="pri wide" disabled={busy} onClick={signIn}>{T("登录", "Sign in")}</button></>)}
+    {stage === "signing" && <><p className="h" role="status">{tailscale.login_url ? T("等你在网页上登录。每台电脑都用同一个账号", "Waiting for you to sign in on the page. Use the same account on every computer") : T("正在打开 Tailscale 的登录", "Getting the sign-in page")}</p>
       <div className="acts">{web(tailscale.login_url) && <a className="btn pri" href={web(tailscale.login_url)} target="_blank" rel="noreferrer">{T("打开登录页", "Open the sign-in page")}</a>}
-        <button className="ghost" disabled={busy} onClick={() => { setAsked(null); go("login/cancel"); }}>{T("取消", "Cancel")}</button></div></>}
-    {stage === "halted" && <Told say={haltText(doc)}>{paused}{off && <div className="acts">{off}</div>}</Told>}
-    {stage === "ready" && <><Together doc={doc} nodes={nodes} onMachines={onMachines} coming={coming} busy={busy} go={go} onAnswer={answer} />
-      {!doc.asking && <div className="acts"><button disabled={busy} onClick={() => { setPressed(true); go("look"); }}>{doc.looking && pressed ? T("正在找…", "Looking…") : T("重新查找", "Look again")}</button>{off}</div>}</>}
-  </>;
+        <button type="button" className="ghost" disabled={busy} onClick={() => { setAsked(null); go("login/cancel"); }}>{T("取消", "Cancel")}</button></div></>}
+    {stage === "halted" && <Told say={haltText(doc)}>{paused}</Told>}
+    {stage === "ready" && <Together doc={doc} nodes={nodes} onMachines={onMachines} coming={coming} busy={busy} go={go} onAnswer={answer} />}
+    {stage === "ready" && tailscale.account && <p className="h account">{tailscale.account}</p>}
+  </LinkCard>;
 }

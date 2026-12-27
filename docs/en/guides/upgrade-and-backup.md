@@ -2,7 +2,15 @@
 
 English · [中文](../../zh/guides/upgrade-and-backup.md)
 
-This page is about BrainSwat installed from the command line. The Windows program updates itself: see [BrainSwat for Windows](windows-app.md#update).
+This page is about BrainSwat installed from the command line. How the Windows program is updated is under [BrainSwat for Windows](windows-app.md#update).
+
+## When a new version is out
+
+BrainSwat looks for a new version once a day. If there is one, "Update to <version>" appears at the bottom of the sidebar. Click it to see what is new and the command to run on your computer. BrainSwat installs nothing by itself.
+
+- **Not now:** click the × at the right of that line, and this version is not shown again. You still find it under "Settings".
+- **Look at once:** "Settings" → "Check for a new version".
+- **Do not look:** switch off "Look for a new version every day" under "Settings". To rule it out on a computer, set the [environment variable](../reference/cli.md#environment-variables) `BSWAT_NO_UPDATE_CHECK=1` for BrainSwat.
 
 ## From 0.5 to 0.6
 
@@ -12,7 +20,7 @@ You upgrade as always, and your projects, conversations, tasks and agents are al
 - **Another name.** The workbench calls the Brain the **orchestrator**. The classic view and the command line still say Brain.
 - **A question before the first task of an agent.** Agents now have [permission levels](permissions.md). If an agent cannot be held to its level on its computer, you are asked once. Claude Code needs `bubblewrap` and `socat` for it on Linux and WSL.
 - **Other computers** should be [upgraded too](#workers-on-other-machines). Until then their tasks run without permission levels.
-- **The Windows program is a separate BrainSwat** with its own, empty data. To keep what you have, upgrade from the command line as below.
+- **The Windows program is a separate BrainSwat** with its own, empty data. You can [take over the data of the command line version](windows-app.md#coming-from-the-command-line-version) there (if that is in WSL, let the program [run in WSL](windows-app.md#run-it-in-wsl) too), or upgrade as below and go on with the command line version.
 
 You can [go back](#go-back-to-the-version-before), but what you did after the upgrade is then missing in BrainSwat. If that would hurt, make a [full backup](#backups) first.
 
@@ -22,13 +30,13 @@ You can [go back](#go-back-to-the-version-before), but what you did after the up
 2. Run the install command again. It installs the latest version:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.sh | bash
    ```
 
    On Windows, in PowerShell:
 
    ```powershell
-   irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 | iex
+   irm https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.ps1 | iex
    ```
 
 3. Restart BrainSwat with `bswat service restart`. On Windows the script has done this already. If you started it with `bswat serve`, press Ctrl+C and start it again.
@@ -39,7 +47,7 @@ Your data stays where it is. The [CHANGELOG](../../../CHANGELOG.md) says what ea
 
 Another computer runs a Worker, which can be upgraded from the workbench:
 
-1. Download the `.whl` of the version your server runs from the [Releases page](https://github.com/BrainSwat/brainswat-beta/releases) and put it into `releases/` in the server's data directory.
+1. Download the `.whl` of the version your server runs from the [Releases page](https://github.com/BrainSwat/brainswat/releases) and put it into `releases/` in the server's data directory.
 2. Open "Computers" and click "Upgrade to <version>" beside that computer while it has no work. If the new version does not start, it goes back to the old one.
 
 If it says that the version there is too old, or the new version changed its dependencies, close the Worker on that computer and run the install command there.
@@ -58,14 +66,14 @@ If it says that the version there is too old, or the new version changed its dep
 4. Install the old version:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.sh | BSWAT_VERSION=<old version> bash
+   curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.sh | BSWAT_VERSION=<old version> bash
    ```
 
    On Windows, in PowerShell:
 
    ```powershell
    $env:BSWAT_VERSION = '<old version>'
-   irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 | iex
+   irm https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.ps1 | iex
    ```
 
 5. Start it with `bswat service restart`, or as you did before.
@@ -86,3 +94,9 @@ What you delivered stays in your repositories and folders.
 - **WSL:** after a Windows restart, open WSL once so that the service starts.
 - On Linux and WSL, installing records the current PATH, which is how background agents find their CLIs. If a CLI you installed later is not found, run `bswat service install` again with the same options.
 - The log is `logs/serve.log` in the data directory. On Windows, `logs/service.log` beside it says when the server was started again and why.
+
+## Next
+
+- [Changelog](../../../CHANGELOG.md): what the new version changes
+- [Troubleshooting](troubleshooting.md), if something does not work afterwards
+- [Commands and options](../reference/cli.md#bswat-serve): everything the server can be started with

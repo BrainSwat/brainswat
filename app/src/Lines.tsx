@@ -27,9 +27,13 @@ function Light({ line, on, agentOf }: { line: Line; on: boolean; agentOf: (task:
   return n > 0 && <path key={n} className="light" d={line.d} pathLength={100} />;
 }
 
+/** The mark in the middle of a line. A command that failed is no task that failed: its environment's card says it. */
+export const lookOf = ({ kind, state }: Line, event?: Change) =>
+  event ? EVENT_LOOK[event.kind] : kind === "other" && state.is === "bad" ? null : LINE_LOOK[state.is];
+
 const LIT: Flow[] = ["work", "merge", "reviewing"];
 /** Where lines cross, the one that matters more is on top. */
-const RANK: Flow[] = ["rest", "hold", "review", "reviewing", "work", "check", "merge", "bad", "you"];
+const RANK: Flow[] = ["rest", "hold", "code", "review", "reviewing", "work", "check", "merge", "bad", "you"];
 
 /** `lit`: the lights run here, not in the conversation. */
 export function Lines({ lines, cards, events, far, lit, runs }: { lines: Line[]; cards: Box[]; events: Change[]; far: number; lit: boolean; runs: Run[] }) {
@@ -54,8 +58,8 @@ export function Lines({ lines, cards, events, far, lit, runs }: { lines: Line[];
   const order = [...lines].sort((a, b) => Number(b.state.is === "you") - Number(a.state.is === "you"));
   const marks = order.flatMap((line) => {
     const event = drawn.get(line.id);
-    const look = event ? EVENT_LOOK[event.kind] : LINE_LOOK[line.state.is];
-    if (!look.glyph) return [];
+    const look = lookOf(line, event);
+    if (!look?.glyph) return [];
     const word = look.say() + (!event && line.state.n > 1 ? ` ${line.state.n}` : "");
     const at = mark(line.d, word);
     return at ? [{ ...at, key: event?.key ?? line.id, mood: look.mood, glyph: look.glyph, busy: !event && line.state.is === "check", fresh: Boolean(event) }] : [];

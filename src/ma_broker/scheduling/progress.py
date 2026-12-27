@@ -21,6 +21,7 @@ _TIME_FIELDS = ("started_at", "last_output_at")
 _COUNT_MAX = 10**9
 _VERIFICATION_FIELDS = {"name", "index", "total", "started_at", "tail"}
 _VERIFICATION_NAME_MAX_CHARS = 64
+TRANSFER_STEPS = ("connect", "prepare", "receive", "check", "retry", "finish")
 PROGRESS_STATUSES = ("LEASED", "RUNNING")
 STALL_STAGE = "EXECUTING_AGENT"
 
@@ -58,6 +59,22 @@ def _sanitize_verification(raw: Any) -> dict[str, Any] | None:
     return {**raw, "tail": "\n".join(line[:160] for line in lines[-5:])[-600:].lstrip("\n")}
 
 
+def sanitize_transfer(raw: Any) -> dict[str, Any] | None:
+    """How far code on its way to a Worker is: `{step, percent, bytes, rate}`, or how that ended, `{state, error}`."""
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("state") in ("done", "failed"):
+        error = raw.get("error") if isinstance(raw.get("error"), dict) else {}
+        return {"state": raw["state"], **({"error": {
+            "code": str(error.get("code") or "failed")[:40], "message": str(error.get("message") or "")[:300],
+        }} if raw["state"] == "failed" else {})}
+    if raw.get("step") not in TRANSFER_STEPS:
+        return None
+    return {"step": raw["step"], **{
+        name: raw[name] for name in ("percent", "bytes", "rate") if type(raw.get(name)) is int and raw[name] >= 0
+    }}
+
+
 def sanitize_progress(raw: Any) -> dict[str, Any] | None:
     """Keep only known, well-typed fields; drop the rest. Returns None when nothing usable remains."""
     if not isinstance(raw, dict):
@@ -77,6 +94,9 @@ def sanitize_progress(raw: Any) -> dict[str, Any] | None:
     verification = _sanitize_verification(raw.get("verification"))
     if verification is not None:
         out["verification"] = verification
+    transfer = sanitize_transfer(raw.get("transfer"))
+    if transfer is not None:
+        out["transfer"] = transfer
     return out or None
 
 
@@ -104,6 +124,7 @@ def progress_view(
     if not isinstance(progress, dict) or not progress:
         return None
     view = dict(progress)
+    view.pop("transfer", None)  # an activity (`_task_transfers`)
     if stage != "VERIFYING":
         view.pop("verification", None)
     if not view:

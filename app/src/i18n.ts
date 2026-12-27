@@ -51,3 +51,11 @@ export function shortClock(iso: string | null | undefined): string {
   const at = iso ? new Date(iso) : null;
   return at && !isToday(at) ? say("day", at) : clock(iso);
 }
+const STEPS: [Intl.RelativeTimeFormatUnit, seconds: number][] = [["year", 31_557_600], ["month", 2_629_800], ["week", 604_800], ["day", 86_400], ["hour", 3600], ["minute", 60]];
+/** How long ago, in one word or two: "yesterday", "2 hours ago". */
+export function ago(iso: string | null | undefined, now = Date.now()): string {
+  const sec = (now - Date.parse(iso ?? "")) / 1000;
+  if (Number.isNaN(sec)) return "";
+  const [unit, length] = STEPS.find(([, s]) => sec >= s) ?? ["second", Infinity];
+  return length === Infinity ? T("刚刚", "just now") : new Intl.RelativeTimeFormat(locale(), { numeric: "auto" }).format(-Math.floor(sec / length), unit);
+}

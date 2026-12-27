@@ -18,6 +18,7 @@ import httpx
 
 from ma_core.config import WorkerConfig, load_paired_credentials, save_paired_credentials
 from ma_core.instruction_files import cli_name
+from ma_core.env_commands import ENV_COMMAND_CAPABILITY
 from ma_core.permission_levels import PERMISSION_CAPABILITY
 from ma_core.skills import SKILLS_CAPABILITY
 from ma_worker.adapters.acp_adapter import AcpAdapter
@@ -42,13 +43,14 @@ REMOVED_REASONS = frozenset({"node_retired", "credentials_revoked"})  # as `ma_c
 
 CAPABILITIES = (
     "verification.direct_exec", "project.prepare_commands", "brain.review_fetch", "brain.code_copy", "brain.own_folder",
-    "brain.turn_stop", "brain.turn_files",
-    "task.model_choice", PERMISSION_CAPABILITY, SKILLS_CAPABILITY,
+    "brain.turn_stop", "brain.turn_files", "code.transfers", "task.other_branch",
+    "task.model_choice", PERMISSION_CAPABILITY, SKILLS_CAPABILITY, ENV_COMMAND_CAPABILITY,
 )
 # Everything else is refused, also what a later version of the host may add.
 ALLOWED_DIAGNOSTICS = frozenset({
     "ping", "probe", "refresh_account", "refresh_models", "smoke_test", "probe_node_env", "probe_env", "exec_env",
-    "verify_merge", "cleanup_worktree", "provision_brain", "unprovision_brain", "brain_turn",
+    "read_env_command", "verify_merge", "cleanup_worktree", "provision_brain", "unprovision_brain", "brain_turn",
+    "fetch_code",
 })
 # These CLIs keep one `ma-broker` for the whole computer, and it belongs to its own projects.
 NO_PLANNER = {"agy": "AGY", "cursor": "Cursor"}

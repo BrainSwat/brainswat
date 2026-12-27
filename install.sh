@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install or update BrainSwat on Linux, WSL or macOS (macOS is not tested yet):
 #
-#   curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.sh | bash
 #
 # It installs uv if you do not have it, downloads the BrainSwat package, checks its SHA-256 and installs it into its
 # own environment with its own Python 3.12. It never uses sudo. Run the same command again to update.
@@ -10,8 +10,8 @@
 # BSWAT_WHEEL=<file.whl>    install a package you already have (nothing is downloaded from GitHub)
 set -euo pipefail
 
-REPO="BrainSwat/brainswat-beta"
-VERSION="${BSWAT_VERSION:-0.6.0b2}"
+REPO="BrainSwat/brainswat"
+VERSION="${BSWAT_VERSION:-0.6.0b3}"
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'BrainSwat install: %s\n' "$*" >&2; exit 1; }

@@ -58,6 +58,8 @@ class LifecycleMixin:
                     summary=f"Task '{task_id}' cancelled with its run: {reason}",
                 ))
             self._cancel_run_checks_in_tx(conn, run_id)
+            if run["conversation_id"]:  # F91: what the planner still wanted to know for it
+                self._settle_questions_in_tx(conn, run["conversation_id"], "stopped")
             conn.execute(
                 "UPDATE runs SET status = 'ABORTED', finished_at = ?, paused_reason = ? WHERE run_id = ?",
                 (now, reason[:500], run_id),

@@ -1,0 +1,86 @@
+# macOS has a workflow of its own, started by hand: in December 2026 GitHub cancelled the macOS jobs of this repository
+# after 15 minutes without having given them a machine, and one cancelled job makes the whole CI run a failed one. Put
+# these jobs back into ci.yml once they start.
+name: macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Fast tests
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Configure Git identity for squash merges
+        run: |
+          git config --global user.name "BrainSwat CI"
+          git config --global user.email "ci@example.invalid"
+      - name: Install test dependencies
+        run: python -m pip install ".[dev]"
+      - name: Run fast tests
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          MA_TEST_TIMING: '1'
+        run: python -m pytest -p no:cacheprovider -q -m "not slow" -n auto --durations=30
+
+  install-smoke:
+    name: Installed wheel smoke test
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Configure Git identity for merges
+        run: |
+          git config --global user.name "BrainSwat CI"
+          git config --global user.email "ci@example.invalid"
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build the workbench into the package
+        run: npm ci && npm test && npm run build
+        working-directory: app
+      - name: Install wheel builder
+        run: python -m pip install build
+      - name: Build and test the installed wheel
+        shell: bash
+        env:
+          MA_SMOKE_INSTALLED: '1'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          smoke_dir="$(mktemp -d "$RUNNER_TEMP/wheel-smoke.XXXXXX")"
+          python -m build --wheel --outdir "$smoke_dir/dist"
+          python -m venv "$smoke_dir/venv"
+          wheels=("$smoke_dir"/dist/*.whl)
+          python="$smoke_dir/venv/bin/python"
+          [ -e "$python" ] || python="$smoke_dir/venv/Scripts/python.exe"
+          "$python" -m pip install "${wheels[0]}[dev]"
+          cp -R tests "$smoke_dir/tests"
+          cd "$smoke_dir"
+          unset PYTHONPATH
+          "$python" -m pytest -p no:cacheprovider -q tests/test_serve_process_smoke.py

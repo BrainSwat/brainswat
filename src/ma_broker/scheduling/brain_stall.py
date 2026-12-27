@@ -36,6 +36,7 @@ from typing import Any
 from ma_broker.scheduling.brain_turns import INTERACTIVE_HEARTBEAT_SEC, stopped_reason
 from ma_broker.scheduling.common import StateConflictError
 from ma_broker.scheduling.inbox import _action, _q
+from ma_broker.scheduling.questions import ASKED_FOR_RUN
 from ma_core.config import utc_now_iso
 from ma_core.messages import columns, msg
 
@@ -135,8 +136,7 @@ class BrainStallMixin:
             SELECT r.run_id, r.project_id, r.started_at FROM runs r
             WHERE r.owner_brain_id = ? AND r.status = 'ACTIVE' AND r.archived_at IS NULL
               AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.run_id = r.run_id)
-            ORDER BY r.started_at
-            """,
+            """ + f" AND NOT EXISTS ({ASKED_FOR_RUN}) ORDER BY r.started_at",
             (brain_id,),
         ).fetchall():
             started = _iso_epoch(run["started_at"])
@@ -301,10 +301,8 @@ class BrainStallMixin:
                     f"(at most {BRAIN_MAX_RESTARTS}); try again after {epoch_iso(min(attempts) + BRAIN_RESTART_WINDOW_SEC)}"
                 )
             activation = self._brain_activation(brain_id) or {}
-            settings = self.storage.loads(activation.get("payload_json"), {}) or {}
             payload = {
                 "action": "wake", "brain_id": brain_id, "workdir": brain["managed_workdir"],
-                "broker_url": previous_payload.get("broker_url") or settings.get("broker_url"),
                 "session_id": brain["session_id"], "short_id": brain["short_id"], "restart_attempts": attempts,
             }
             now_iso = utc_now_iso()

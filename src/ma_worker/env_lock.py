@@ -7,7 +7,7 @@ its lease, and a token scoped to that lease (`ma_core.security.env_lock_token`),
 `run_with_env_lock(client, env_id, work, exclusive=..., wait_sec=...)` is the one helper every Env tool wraps its
 work in: it queues at the Broker, polls with backoff until granted or `wait_sec` is up (then answers `busy`, naming
 who is in the way), heartbeats the hold while the work runs, and releases it however the work ends. `env_lock` is the
-same as a context manager.
+same as a context manager. A `step` (`env_step.py`) goes with it: what the operator is told of the call.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ import httpx
 from ma_core.broker_tls import broker_tls
 from ma_core.secret_files import open_secret_file
 from ma_core.security import env_lock_token
+from ma_worker.env_step import EnvStep
 
 ENV_LOCK_CONTEXT_VAR = "MA_ENV_LOCK_CONTEXT"
 ENV_LOCK_CONTEXT_DIR = "env_locks"
@@ -154,14 +155,15 @@ class EnvLockClient:
             raise EnvLockError(f"Broker refused the env lock ({operation}, HTTP {resp.status_code}): {detail}")
         return resp.json()
 
-    async def acquire(self, hold_id: str, env_id: str, mode: str) -> dict[str, Any]:
-        return await self._post("acquire", {"hold_id": hold_id, "env_id": env_id, "mode": mode})
+    # `about` and `ended`: what the operator is told of the call. An older Broker leaves them unread.
+    async def acquire(self, hold_id: str, env_id: str, mode: str, about: dict[str, Any] | None = None) -> dict[str, Any]:
+        return await self._post("acquire", {"hold_id": hold_id, "env_id": env_id, "mode": mode, **({"about": about} if about else {})})
 
-    async def heartbeat(self, hold_id: str) -> dict[str, Any]:
-        return await self._post("heartbeat", {"hold_id": hold_id})
+    async def heartbeat(self, hold_id: str, files: int | None = None) -> dict[str, Any]:
+        return await self._post("heartbeat", {"hold_id": hold_id, **({} if files is None else {"files": files})})
 
-    async def release(self, hold_id: str) -> dict[str, Any]:
-        return await self._post("release", {"hold_id": hold_id})
+    async def release(self, hold_id: str, ended: dict[str, Any] | None = None) -> dict[str, Any]:
+        return await self._post("release", {"hold_id": hold_id, **({"ended": ended} if ended else {})})
 
     async def ask_env(self, operation: str, body: dict[str, Any], *, timeout_sec: float) -> httpx.Response:
         """`probe` or `exec` on an Env another computer connects to, by the same token; the caller reads the answer."""
@@ -175,6 +177,7 @@ class EnvLockHold:
     mode: str
     waited_sec: float
     lost: bool = False
+    ended: dict[str, Any] | None = None  # how the work ended, for the operator
 
     def summary(self) -> dict[str, Any]:
         out: dict[str, Any] = {"mode": self.mode, "waited_sec": round(self.waited_sec, 1)}
@@ -186,6 +189,7 @@ class EnvLockHold:
 @contextlib.asynccontextmanager
 async def env_lock(
     client: EnvLockClient, env_id: str, *, exclusive: bool = False, wait_sec: int = DEFAULT_WAIT_SEC, hold_id: str = "",
+    about: dict[str, Any] | None = None,
 ) -> AsyncIterator[EnvLockHold]:
     """Hold `env_id`'s lock (shared, or exclusive) for the body; see the module docstring. `hold_id`: a new ID the
     caller made up, when it has to name the hold."""
@@ -199,7 +203,7 @@ async def env_lock(
     try:
         while True:
             try:
-                answer = await client.acquire(hold_id, env_id, mode)
+                answer = await client.acquire(hold_id, env_id, mode, about)
             except EnvLockUnreachable:
                 # Once queued, a short Broker outage (a restart) does not end the wait, though it may cost the place.
                 if answered_at is None or client.clock() - answered_at > _OUTAGE_SEC:
@@ -244,7 +248,7 @@ async def env_lock(
         beater.cancel()
         await asyncio.gather(beater, return_exceptions=True)
         with contextlib.suppress(Exception):
-            await client.release(hold_id)
+            await client.release(hold_id, hold.ended)
 
 
 def env_lock_client(context_path: str | Path | None, broker_url: str) -> EnvLockClient | None:
@@ -280,6 +284,7 @@ async def run_with_env_lock(
     exclusive: bool = False,
     wait_sec: int = DEFAULT_WAIT_SEC,
     hold_id: str = "",
+    step: EnvStep | None = None,
 ) -> dict[str, Any]:
     """Run `work` while holding the Env's lock and return its result plus `env_lock`, or the reason it did not run.
 
@@ -300,9 +305,12 @@ async def run_with_env_lock(
     async def locked() -> dict[str, Any]:
         nonlocal running
         try:
-            async with env_lock(client, env_id, exclusive=exclusive, wait_sec=wait_sec, hold_id=hold_id) as hold:
+            async with env_lock(
+                client, env_id, exclusive=exclusive, wait_sec=wait_sec, hold_id=hold_id, about=step.about() if step else None,
+            ) as hold:
                 running = True
                 result = await work()
+                hold.ended = step.ended(result) if step else None
                 return {**result, "env_lock": hold.summary()}
         except EnvLockBusy as busy:
             return busy.result()

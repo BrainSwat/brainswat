@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { api, q } from "./api";
-import { Connections, TokenForm } from "./Connect";
+import { GitAccounts, TokenForm } from "./Connect";
 import { PHONE } from "./frame";
-import { T, lang } from "./i18n";
+import { T } from "./i18n";
 import { useJointDelivery } from "./JointDelivery";
-import { deliverySettings, usePlaces } from "./Sources";
+import { readDelivery, usePlaces } from "./Sources";
 import { fromLines } from "./Project";
+import { get, readNow } from "./query";
 import type { DeliverTab, Handover } from "./Review";
-import { REFUSED } from "./Start";
+import { REFUSED } from "./placeText";
 import type { Delivery, Project } from "./types";
 import { Dialog, useAct, useSay } from "./ui";
 
@@ -91,8 +93,21 @@ const checksOf = (project?: Project) => JSON.stringify([project?.config.default_
 
 function useOneDelivery(projectId: string | null, commit: string | null, idle: boolean, refresh: () => Promise<void>, tab: DeliverTab, project?: Project) {
   const checks = checksOf(project);
-  const [plan, setPlan] = useState<Plan | null>(null);
-  const [ahead, setAhead] = useState(0);
+  // The last answer about this project stays on screen until the next one: `waiting` says whether there is something to deliver.
+  const { data, error } = useQuery<{ plan: Plan | null; ahead: number }>({
+    queryKey: ["delivery", projectId, commit, checks], enabled: Boolean(projectId && commit && idle), staleTime: 0, placeholderData: (before, from) => (from?.queryKey[1] === projectId ? before : undefined),
+    refetchInterval: ({ state }) => state.data?.plan?.reason_code === "undo_open" && 2000, // ends by itself, also without a new commit
+    queryFn: async (at) => {
+      const url = `/api/live/projects/${q(projectId!)}`;
+      const [sync, next] = await Promise.all([get<Sync>(`${url}/sync`)(at), get<Plan>(`${url}/delivery`)(at)]);
+      if ((next.kind as string) === "several") return { plan: null, ahead: 0 }; // its places could not be read yet
+      const done = (next.kind === "pull_request" && next.details.pull_request?.up_to_date) || (!next.available && next.details.own_branch?.up_to_date);
+      // A pull request has its own record of what it holds; elsewhere the commits the destination lacks decide.
+      return { plan: next, ahead: done ? 0 : next.kind === "pull_request" && next.available ? 1 : sync.ahead ?? next.ahead ?? 0 };
+    },
+  });
+  const plan = data?.plan ?? null, ahead = commit && idle && !error ? data?.ahead ?? 0 : 0;
+  const load = () => readNow(["delivery", projectId]);
   const { open } = tab;
   const [filling, setFilling] = useState(false); // a check command is entered, on the operator's own wish
   const [late, setLate] = useState<string | null>(null); // the result that was there when it was
@@ -101,35 +116,7 @@ function useOneDelivery(projectId: string | null, commit: string | null, idle: b
   const [step, setStep] = useState("");
   const { busy, act } = useAct();
   const say = useSay();
-  // What was read about the project left a moment ago is not this one's, and neither is its open delivery.
-  const here = useRef(projectId);
-  here.current = projectId;
-  useEffect(() => { setChoosing(false); setFilling(false); setLate(null); setDenied(""); setPlan(null); setAhead(0); setStep(""); setCommand(""); }, [projectId]);
-  const load = useCallback(async () => {
-    if (!projectId || !commit || !idle) { setAhead(0); return; }
-    const url = `/api/live/projects/${q(projectId)}`;
-    const [sync, next] = await Promise.all([api<Sync>(`${url}/sync`), api<Plan>(`${url}/delivery`)]);
-    if (here.current !== projectId) return;
-    if ((next.kind as string) === "several") { setAhead(0); return; } // its places could not be read yet
-    const done = (next.kind === "pull_request" && next.details.pull_request?.up_to_date) || (!next.available && next.details.own_branch?.up_to_date);
-    setPlan(next);
-    // A pull request has its own record of what it holds; elsewhere the commits the destination lacks decide.
-    setAhead(done ? 0 : next.kind === "pull_request" && next.available ? 1 : sync.ahead ?? next.ahead ?? 0);
-  }, [projectId, commit, idle, lang, checks]);
-  useEffect(() => {
-    const read = () => void load().catch(() => setAhead(0));
-    read();
-    deliverySettings.addEventListener("change", read);
-    return () => deliverySettings.removeEventListener("change", read);
-  }, [load]);
-
-  const undoing = plan?.reason_code === "undo_open"; // ends by itself, also without a new commit
-  useEffect(() => {
-    if (!undoing) return;
-    const timer = setInterval(() => void load().catch(() => undefined), 2000);
-    return () => clearInterval(timer);
-  }, [undoing, load]);
-
+  useEffect(() => { setChoosing(false); setFilling(false); setLate(null); setDenied(""); setStep(""); setCommand(""); }, [projectId]);
   const deliver = () => void act(async () => {
     const url = `/api/live/projects/${q(projectId!)}`;
     let done = T("已交付", "Delivered");
@@ -223,7 +210,7 @@ function useOneDelivery(projectId: string | null, commit: string | null, idle: b
       {denied === "auth_failed" && <p className="err">{T("现在用的令牌没有被接受：填错了、过期了，或者没有写权限。", "The token in use was not accepted: it is wrong, has expired, or may not write.")}</p>}
       <TokenForm url={own.address} onSaved={() => { setChoosing(false); push(); }} />
     </Dialog>
-  ) : open && choosing && apart ? <Connections onClose={() => { setChoosing(false); deliverySettings.dispatchEvent(new Event("change")); }} /> : null;
+  ) : open && choosing && apart ? <GitAccounts onClose={() => { setChoosing(false); void readDelivery(projectId!); }} /> : null;
   // Before anything leaves, its changes are on screen; the button there is the one that sends it.
   const into = plan?.kind === "land" ? T(`交付到 ${plan.details.branch}`, `Deliver to ${plan.details.branch}`) : T("交付", "Deliver");
   const hand: Handover | null = open && plan && (waiting || busy) ? {

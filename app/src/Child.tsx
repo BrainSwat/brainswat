@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentMark } from "./Agent";
 import { ItemActions, agentName, itemDetail, type Desk, Reviewing } from "./Actions";
 import { api, q } from "./api";
@@ -61,7 +61,8 @@ function Row({ entry, desk, detail, planner, live }: { entry: Entry; desk: Desk;
       {entry.first && entry.text.length > 400 ? <details className="steps"><summary>{T("看完整要求", "The whole request")}</summary>{text}</details> : text}</div>;
   }
   if (entry.kind === "steps") {
-    const line = (s: (typeof entry.steps)[number]) => <div key={s.id} className={`note ${s.tone || "run"}`} aria-live="off"><Icon name={s.tone === "ok" ? "check" : s.tone === "wait" ? "warn" : "play"} /><span>{s.text}</span><time>{clock(s.at)}</time></div>;
+    const line = (s: (typeof entry.steps)[number]) => <Fragment key={s.id}><div className={`note ${s.tone || "run"}`} aria-live="off"><Icon name={s.tone === "ok" ? "check" : s.tone === "wait" ? "warn" : "play"} /><span>{s.text}</span><time>{clock(s.at)}</time></div>
+      {s.failed?.map((check) => <details key={check.name} className="check"><summary><span className="st wait"><i /><span><code>{check.name}</code> {T("没通过", "failed")}</span></span></summary><pre>{check.detail || T("没有输出", "No output")}</pre></details>)}</Fragment>;
     if (live || entry.steps.length === 1) return <>{entry.steps.map(line)}</>;
     return <><details className="steps m"><summary>{T(`过程，${entry.steps.length} 步`, `Worked through ${entry.steps.length} steps`)}</summary><ol>{entry.steps.map((s) => <li key={s.id}>{s.text}</li>)}</ol></details>
       {entry.steps.filter((s) => s.tone).map(line)}</>;

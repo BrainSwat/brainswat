@@ -33,6 +33,23 @@ NAMED_SECRET_PATTERNS = (
 SECRET_PATTERNS = [pattern for _, pattern in NAMED_SECRET_PATTERNS]
 
 
+# What a command line shows of a password: here a value that is hidden needlessly costs nothing, one that is shown does.
+_NAME = r"[\w.-]*(?:passw(?:or)?d|passphrase|secret|token(?!s|iz)|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|mysql_pwd)[\w.-]*"
+_VALUE = r"""(?:"[^"]*"?|'[^']*'?|[^\s;&|"']+)"""
+_SHOWN_SECRETS = (
+    re.compile(rf"(?i)({_NAME}[\"']?\s*[=:]\s*){_VALUE}"),
+    re.compile(rf"(?i)((?<!\S)--?{_NAME}\s+)(?!-){_VALUE}"),
+    re.compile(r"(?i)((?:authorization|cookie|x-auth-[\w-]+|private-token)\s*:\s*)[^\"'\r\n]+"),
+    re.compile(r"(\w://[^/\s:@]*:)[^/\s@]+(?=@)"),
+    re.compile(rf"((?<!\S)(?:-u|--user|--proxy-user)[ =]?[\"']?[^\s:\"'/]+:)[^\s\"']+"),
+    re.compile(rf"(\bsshpass\s+-p\s*){_VALUE}"),
+    re.compile(rf"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^;&|\n]*?\s-p)(?=\S){_VALUE}"),
+    re.compile(rf"(\b(?:docker|podman|helm)\s+(?:registry\s+)?login\b[^;&|\n]*?\s-p\s*){_VALUE}"),
+    re.compile(rf"(\bredis-cli\b[^;&|\n]*?\s-a\s*){_VALUE}"),
+)
+HIDDEN = "•" * 6
+
+
 def resolve_secret_ref(ref: str, *, default: str | None = None) -> str:
     """Resolve non-plaintext credential references (`env:NAME`, `file:/path`, `literal:val`)."""
     cleaned = (ref or "").strip()
@@ -138,6 +155,16 @@ _URL_TOKEN = re.compile(r"""([?&](?:token|login_code)=)[^&\s"'<>]+""")
 def redact_url_tokens(text: str) -> str:
     """Mask the operator token or sign-in code of a Studio login link."""
     return _URL_TOKEN.sub(r"\1[REDACTED]", text)
+
+
+def hide_secrets(text: str) -> str:
+    """A command, or what somebody wrote about one, as it may be shown: also what only its place tells to be a password."""
+    out = text
+    for pattern in SECRET_PATTERNS:
+        out = pattern.sub(HIDDEN, out)
+    for pattern in _SHOWN_SECRETS:
+        out = pattern.sub(lambda found: found[1] + HIDDEN, out)
+    return out
 
 
 def redact_secrets(text: str, extra_secrets: list[str] | None = None) -> str:

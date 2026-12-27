@@ -35,6 +35,7 @@ from ma_worker.brain_provision import (
 from ma_worker.claude_provider import run_env
 from ma_worker.brain_supervisor import CLAUDE_BRAIN_PERMISSIONS, quota_from_text
 from ma_worker.progress import summarize_action
+from ma_worker.push_guard import push_guard, with_git_settings
 from ma_worker.skills import CLAUDE_SETTINGS, lay_out
 from ma_worker.win_job import OUTPUT_DRAIN_WAIT_SEC, TREE_EXIT_WAIT_SEC, ManagedProcess, spawn_managed_process
 
@@ -608,12 +609,15 @@ async def run_brain_turn(
             adapter, cli, invocation, prompt, claude_config=config, claude_server=claude_server, review_dirs=review_dirs,
             codex_server=codex_server, dsh_server=dsh_server, pictures=pictures, files=files,
         )
+        own_env = adapter.own_env()
+        guard = await asyncio.to_thread(push_guard, payload.get("broker_url") or broker_url, invocation.worktree_path)
+        own_env["GIT_CONFIG_PARAMETERS"] = with_git_settings(own_env.get("GIT_CONFIG_PARAMETERS", ""), guard)
         managed = await spawn_managed_process(
             cmd, cwd=invocation.worktree_path, env={
                 # The user's Claude Code settings may switch its advisor on: half a minute more before the operator reads
                 # an answer (operator's decision, 2026-12-24). Set in BrainSwat's own environment, "0" keeps it.
                 **({"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"} if cli == "claude_code" else {}),
-                **adapter.own_env(), **(run_env() if cli == "claude_code" else {}),
+                **own_env, **(run_env() if cli == "claude_code" else {}),
             },
             stdin_pipe=use_stdin,
         )

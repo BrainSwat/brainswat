@@ -16,6 +16,7 @@ else runs on that Env, and everything else waits for it).
   certain not to run, also when it is released or its task lease ends before that: the command is on another computer,
   which learns of neither. That time is bounded, since every relayed command is.
 - Each call is tied to an ACTIVE task lease; the route checks a token derived from that lease (`env_lock_token`).
+- What the operator sees of a call is written along with its hold, `env_commands.py`; every change tells the open pages.
 """
 
 from __future__ import annotations
@@ -78,9 +79,9 @@ class EnvLocksMixin:
                         exclusive_only = True
         return authorized, exclusive_only
 
-    @staticmethod
-    def _prune_env_locks_in_tx(conn: Connection, now_ts: float, env_id: str | None = None) -> int:
-        """Delete rows past their lease or whose task lease is gone or no longer ACTIVE, but for a relayed command."""
+    def _prune_env_locks_in_tx(self, conn: Connection, now_ts: float, env_id: str | None = None) -> list[str]:
+        """Delete rows past their lease or whose task lease is gone or no longer ACTIVE, but for a relayed command.
+        Returns the Env of each."""
         where = (
             "(expires_at < ? OR NOT EXISTS (SELECT 1 FROM leases l WHERE l.lease_id = env_locks.lease_id AND l.status = 'ACTIVE'))"
             f" AND NOT {_RELAYING}"
@@ -89,7 +90,11 @@ class EnvLocksMixin:
         if env_id is not None:
             where += " AND env_id = ?"
             params.append(env_id)
-        return conn.execute(f"DELETE FROM env_locks WHERE {where}", params).rowcount
+        gone = [row["env_id"] for row in conn.execute(f"SELECT env_id FROM env_locks WHERE {where}", params)]
+        if gone:
+            conn.execute(f"DELETE FROM env_locks WHERE {where}", params)
+        self._close_env_commands_in_tx(conn, now_ts)
+        return gone
 
     def acquire_env_lock(
         self,
@@ -99,9 +104,11 @@ class EnvLocksMixin:
         mode: str,
         task_id: str,
         lease_id: str,
+        about: dict[str, Any] | None = None,
         now_ts: float | None = None,
     ) -> dict[str, Any]:
         """Queue or refresh the request `hold_id`; grant it when nothing it conflicts with holds or is ahead of it.
+        `about`: what the operator is told of the call.
 
         Returns `granted`, the effective `mode` (exclusive when the Env is `exclusive_only`), the rows in the way
         (`blocked_by`: holders, and requests queued first), and the lease timings for the caller.
@@ -119,7 +126,7 @@ class EnvLocksMixin:
             mode = "exclusive"
         with self.storage.transaction() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            self._prune_env_locks_in_tx(conn, now, env_id)
+            changed = self._prune_env_locks_in_tx(conn, now, env_id)
             mine = conn.execute("SELECT * FROM env_locks WHERE hold_id = ?", (hold_id,)).fetchone()
             if mine is not None and (mine["env_id"] != env_id or mine["lease_id"] != lease_id):
                 raise StateConflictError(f"Env lock '{hold_id}' belongs to another call")
@@ -131,6 +138,9 @@ class EnvLocksMixin:
                      now + ENV_LOCK_WAIT_TTL_SEC),
                 )
                 mine = conn.execute("SELECT * FROM env_locks WHERE hold_id = ?", (hold_id,)).fetchone()
+                if isinstance(about, dict):
+                    self._ask_env_command_in_tx(conn, mine, about, now)
+                changed.append(env_id)
             others = conn.execute(
                 "SELECT * FROM env_locks WHERE env_id = ? AND hold_id != ? ORDER BY seq", (env_id, hold_id),
             ).fetchall()
@@ -145,10 +155,14 @@ class EnvLocksMixin:
                     " WHERE hold_id = ?",
                     (now, now + ENV_LOCK_TTL_SEC, hold_id),
                 )
+                if mine["state"] != "HELD":
+                    self._run_env_command_in_tx(conn, hold_id, now)
+                    changed.append(env_id)
             else:
                 conn.execute(
                     "UPDATE env_locks SET expires_at = ? WHERE hold_id = ?", (now + ENV_LOCK_WAIT_TTL_SEC, hold_id),
                 )
+        self._tell_env_use(*changed)
         return {
             "granted": granted,
             "hold_id": hold_id,
@@ -159,28 +173,44 @@ class EnvLocksMixin:
             "ttl_sec": ENV_LOCK_TTL_SEC,
         }
 
-    def heartbeat_env_lock(self, *, hold_id: str, lease_id: str, now_ts: float | None = None) -> dict[str, Any]:
-        """Extend a HELD row's lease. `held` False means it was reclaimed (expired, or its task lease ended)."""
+    def heartbeat_env_lock(
+        self, *, hold_id: str, lease_id: str, files: Any = None, now_ts: float | None = None,
+    ) -> dict[str, Any]:
+        """Extend a HELD row's lease. `held` False means it was reclaimed (expired, or its task lease ended). `files`: how
+        many a transfer carries, once it knows."""
         now = time.time() if now_ts is None else now_ts
         with self.storage.transaction() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            self._prune_env_locks_in_tx(conn, now)
+            changed = self._prune_env_locks_in_tx(conn, now)
             updated = conn.execute(
                 "UPDATE env_locks SET expires_at = ? WHERE hold_id = ? AND lease_id = ? AND state = 'HELD'",
                 (now + ENV_LOCK_TTL_SEC, hold_id, lease_id),
             ).rowcount
+            if updated and self._count_env_files_in_tx(conn, hold_id, files):
+                changed += [row["env_id"] for row in conn.execute("SELECT env_id FROM env_locks WHERE hold_id = ?", (hold_id,))]
+        self._tell_env_use(*changed)
         return {"held": bool(updated), "expires_at": now + ENV_LOCK_TTL_SEC if updated else None}
 
-    def release_env_lock(self, *, hold_id: str, lease_id: str) -> dict[str, Any]:
+    def release_env_lock(self, *, hold_id: str, lease_id: str, ended: dict[str, Any] | None = None) -> dict[str, Any]:
         """Drop a held or waiting row. Releasing a row that is already gone is not an error. While a relayed command
-        runs under it, it only expires: it goes when that command is over."""
+        runs under it, it only expires: it goes when that command is over. `ended`: how the call ended."""
+        now = time.time()
         with self.storage.transaction() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT env_id FROM env_locks WHERE hold_id = ? AND lease_id = ?"
+                " UNION SELECT env_id FROM env_commands WHERE hold_id = ? AND lease_id = ?", (hold_id, lease_id) * 2,
+            ).fetchone()
             removed = conn.execute(
                 f"DELETE FROM env_locks WHERE hold_id = ? AND lease_id = ? AND NOT {_RELAYING}", (hold_id, lease_id),
             ).rowcount
             if not removed:
                 conn.execute("UPDATE env_locks SET expires_at = 0 WHERE hold_id = ? AND lease_id = ?", (hold_id, lease_id))
+            if isinstance(ended, dict):
+                self._end_env_command_in_tx(conn, hold_id, lease_id, ended, now)
+            self._close_env_commands_in_tx(conn, now)
+        if row is not None:
+            self._tell_env_use(row["env_id"])
         return {"released": bool(removed)}
 
     def reap_env_locks(self, *, now_ts: float | None = None) -> int:
@@ -188,21 +218,37 @@ class EnvLocksMixin:
         now = time.time() if now_ts is None else now_ts
         with self.storage.transaction() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            return self._prune_env_locks_in_tx(conn, now)
+            gone = self._prune_env_locks_in_tx(conn, now)
+            self._forget_env_commands_in_tx(conn, now)
+        self._tell_env_use(*gone)
+        return len(gone)
 
-    def env_lock_view(self, *, now_ts: float | None = None) -> dict[str, dict[str, Any]]:
-        """Each Env's live lock state for Studio: who holds it (task, agent, mode, since) and how many wait."""
-        now = time.time() if now_ts is None else now_ts
-        rows = self.storage.query_all(
+    def _live_env_holds(self, now: float) -> list[dict[str, Any]]:
+        """Every hold and request that still counts, in the order of the queue."""
+        return self.storage.query_all(
             "SELECT env_locks.* FROM env_locks LEFT JOIN leases l ON l.lease_id = env_locks.lease_id AND l.status = 'ACTIVE'"
             f" WHERE (l.lease_id IS NOT NULL AND env_locks.expires_at >= ?) OR {_RELAYING} ORDER BY env_locks.seq",
             (now,),
         )
+
+    def env_lock_view(self, *, now_ts: float | None = None) -> dict[str, dict[str, Any]]:
+        """Each Env's live lock state: who holds it (task, agent, mode, since) and who waits."""
         out: dict[str, dict[str, Any]] = {}
-        for row in rows:
+        for row in self._live_env_holds(time.time() if now_ts is None else now_ts):
             entry = out.setdefault(row["env_id"], {"holders": [], "waiting": []})
             entry["holders" if row["state"] == "HELD" else "waiting"].append(_holder_view(row))
         return out
+
+    def tasks_on_env(self, env_id: str, *, now_ts: float | None = None) -> list[dict[str, Any]]:
+        """The tasks (ID and title) that run something on the Env, wait to, or are at work and have used it."""
+        return self.storage.query_all(
+            "SELECT task_id, title FROM tasks WHERE task_id IN (SELECT env_locks.task_id FROM env_locks"
+            " LEFT JOIN leases l ON l.lease_id = env_locks.lease_id AND l.status = 'ACTIVE' WHERE env_locks.env_id = ?"
+            f" AND ((l.lease_id IS NOT NULL AND env_locks.expires_at >= ?) OR {_RELAYING})"
+            " UNION SELECT c.task_id FROM env_commands c JOIN leases l ON l.lease_id = c.lease_id AND l.status = 'ACTIVE'"
+            " WHERE c.env_id = ?) ORDER BY created_at, task_id",
+            (env_id, time.time() if now_ts is None else now_ts, env_id),
+        )
 
     def env_lock_tasks(self, column: str, value: str, *, now_ts: float | None = None) -> dict[str, dict[str, Any] | None]:
         """Tasks (of a project, `t.project_id`, or one, `t.task_id`) with a live row: the Env a task waits for, or

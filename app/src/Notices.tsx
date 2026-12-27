@@ -1,9 +1,10 @@
 // Notifications of Windows, for the Windows application only: anywhere else there is nothing to switch.
-import { api, useRead } from "./api";
+import { api } from "./api";
 import { Switch } from "./controls";
 import { PHONE } from "./frame";
 import { T } from "./i18n";
 import { useAct } from "./ui";
+import { useRead } from "./query";
 
 const PATH = "/api/live/app/notifications";
 interface Answer { notifications: { on: boolean; /** Windows itself is set to show none. */ blocked: boolean } | null }

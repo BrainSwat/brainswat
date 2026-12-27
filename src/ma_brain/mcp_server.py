@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import re
 import sys
@@ -57,6 +58,8 @@ ALLOWED_TASKSPEC_KEYS = {
     "permission_level",
     "explore",
     "base_from_task",
+    "from_branch",
+    "merge_branch",
     "sandbox_mode",
     "objective",
     "context_pack",
@@ -79,7 +82,9 @@ _DISPATCH_TASK_SPEC_GUIDANCE = (
     "project's default verification commands are used unless `verification.allow_empty` is true. "
     "`explore: true` tries an alternative on its own branch: verified like any task, never merged when accepted, "
     "and not queued behind overlapping scopes. `base_from_task: <accepted exploration task_id>` starts a task "
-    "from that exploration's head; it merges normally."
+    "from that exploration's head; it merges normally. `from_branch: <name>` starts it from another branch of the "
+    "source, `merge_branch: <name>` has it merge that branch into the present work; bring the branch with "
+    "`list_branches` first."
 )
 
 
@@ -230,6 +235,9 @@ def normalize_task_spec(raw: dict[str, Any], *, project_id: str, run_id: str) ->
         normalized["explore"] = True
     if src.get("base_from_task"):
         normalized["base_from_task"] = str(src["base_from_task"]).strip()
+    for field in ("from_branch", "merge_branch"):
+        if src.get(field):
+            normalized[field] = str(src[field]).strip()
     if "scope" in src:
         normalized["scope"] = src["scope"]
     return {k: v for k, v in normalized.items() if k in ALLOWED_TASKSPEC_KEYS}
@@ -300,6 +308,19 @@ class BrokerBrainClient:
             },
         )
 
+    async def ask_operator(
+        self, project_id: str, questions: list[dict[str, Any]], text: str | None = None, in_reply_to: str | None = None,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            return await self.call("POST", "/api/v1/brain/questions", json_body={
+                "project_id": project_id, "questions": questions, "text": text, "in_reply_to": in_reply_to, "run_id": run_id,
+            })
+        except _BrokerHTTPError as exc:
+            if exc.status_code == 404:
+                raise ToolError("This Broker is older and has no choices: ask with reply_to_operator and list the options") from exc
+            raise
+
     async def retry_task(
         self,
         *,
@@ -357,6 +378,14 @@ class BrokerBrainClient:
             return s.read_brain_instructions(brain["brain_id"] if brain else None)
         if len(parts) == 6 and parts[:4] == ["api", "v1", "brain", "projects"] and parts[5] == "snapshot":
             return s.get_project_snapshot(parts[4], run_id=params.get("run_id"))
+        if len(parts) == 6 and parts[:4] == ["api", "v1", "brain", "projects"] and parts[5] == "branches":
+            brain = self._resolve_in_process_brain(s, parts[4])
+            try:
+                if method == "GET":
+                    return await asyncio.to_thread(s.list_source_branches, parts[4], params.get("find") or "")
+                return await s.bring_source_branch(parts[4], body["name"], brain_id=brain["brain_id"] if brain else None)
+            except (PolicyViolationError, StateConflictError) as exc:
+                raise _BrokerHTTPError(409, str(exc)) from exc
         if len(parts) in (6, 8) and parts[:4] == ["api", "v1", "brain", "projects"] and parts[5] == "notes":
             brain = self._resolve_in_process_brain(s, parts[4])
             if brain is None:
@@ -457,8 +486,17 @@ class BrokerBrainClient:
             )
         if len(parts) == 6 and parts[:4] == ["api", "v1", "brain", "runs"] and parts[5] == "circuit-trip":
             return s.trip_circuit_breaker(project_id=body["project_id"], run_id=parts[4], reason=body["reason"])
-        if path in ("/api/v1/brain/events/await", "/api/v1/brain/messages") and method == "POST":
+        if path in ("/api/v1/brain/events/await", "/api/v1/brain/messages", "/api/v1/brain/questions") and method == "POST":
             brain = self._resolve_in_process_brain(s, body["project_id"])
+            if path == "/api/v1/brain/questions":
+                if brain is None:
+                    raise _BrokerHTTPError(403, "A Brain token is required to ask the operator")
+                try:
+                    return s.ask_operator(brain["brain_id"], **body)
+                except StateConflictError as exc:
+                    raise _BrokerHTTPError(409, str(exc)) from exc
+                except ValueError as exc:
+                    raise _BrokerHTTPError(400, str(exc)) from exc
             if path == "/api/v1/brain/messages":
                 if brain is None:
                     raise _BrokerHTTPError(403, "A Brain token is required to reply")
@@ -531,6 +569,17 @@ def create_mcp_server(client: BrokerBrainClient) -> MCPServer:
         params = {"run_id": run_id} if run_id else None
         snap = await client.call("GET", f"/api/v1/brain/projects/{project_id}/snapshot", params=params)
         return build_compact_snapshot(snap) if compact else snap
+
+    @mcp.tool(description=(
+        "The other branches of the project's source, with commits ahead and behind where known (`find`: part of a name). "
+        "`bring: <name>` fetches one as it is now and says what it holds and how to read it; tasks can then use it as "
+        "`from_branch` or `merge_branch`."
+    ))
+    async def list_branches(project_id: str, find: str = "", bring: str | None = None) -> dict[str, Any]:
+        path = f"/api/v1/brain/projects/{project_id}/branches"
+        if bring:
+            return await client.call("POST", path, json_body={"name": bring})
+        return await client.call("GET", path, params={"find": find})
 
     @mcp.tool(
         description=(
@@ -785,6 +834,18 @@ def create_mcp_server(client: BrokerBrainClient) -> MCPServer:
             project_id, text, in_reply_to=in_reply_to, run_id=run_id, notify_only=notify_only,
             propose_run=propose_run,
         )
+
+    @mcp.tool(description=(
+        "Ask the operator to choose, with buttons in the conversation. `questions`: 1-4 of `{question, options, "
+        "multiple?}`, `options`: 2-5 of `{label, description, recommended?}` (a few words, one sentence); they can always "
+        "write their own answer, so offer no \"other\". `text`: a lead-in, instead of `reply_to_operator`. A new call "
+        "replaces questions still open; `[]` takes them back."
+    ))
+    async def ask_operator(
+        project_id: str, questions: list[dict[str, Any]], text: str | None = None, in_reply_to: str | None = None,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        return await client.ask_operator(project_id, questions, text=text, in_reply_to=in_reply_to, run_id=run_id)
 
     @mcp.tool(description=(
         "Record a rule or a lesson of a project (one or two sentences) so that every later session reads it in the "

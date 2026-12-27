@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from ma_worker import balance, private_node
+from ma_core import operator_auth
+from ma_worker import balance, env_finder, private_node
 from ma_worker.workspace_git import without_git_credential_helpers
 
 # B75: every git child process of the test session must be non-interactive. Tests start throwaway brokers on
@@ -29,8 +30,14 @@ os.environ.pop("MA_ENV_LOCK_CONTEXT", None)
 # Adapters under test read the developer's own CLI settings. Without this, a developer whose Claude Code or DeepSeek
 # Harness is signed in to DeepSeek would send the real key there with every probe. Nothing listens on this port.
 balance.API_ORIGIN = balance.PLATFORM_ORIGIN = "http://127.0.0.1:9"
+# No test, nor a server that one starts, asks GitHub for a new version.
+os.environ["BSWAT_NO_UPDATE_CHECK"] = "1"
+# The names under which tests ask an application they hold in memory.
+operator_auth.OWN_NAMES |= {"testserver", "test", "broker"}
 # No test downloads a Node.js.
 private_node.DIST = "http://127.0.0.1:9/dist"
+# In WSL a server is also looked up in the SSH settings of Windows: not in the developer's own.
+env_finder._WINDOWS = Path("/nowhere")
 
 
 @pytest.fixture(autouse=True)

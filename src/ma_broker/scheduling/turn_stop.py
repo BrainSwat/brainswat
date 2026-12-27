@@ -20,6 +20,7 @@ from typing import Any
 from ma_broker.scheduling.common import event_decision_fields
 from ma_broker.scheduling.dispatch import _WORKER_STALE_AFTER_SEC
 from ma_broker.scheduling.lifecycle import OPEN_RUN_STATUSES
+from ma_broker.scheduling.planner_code import STOPPABLE_SQL
 from ma_core.config import utc_now_iso
 from ma_core.messages import msg
 
@@ -45,6 +46,20 @@ class TurnStopMixin:
         self._after_turn_stop(events, node_id, row["project_id"])
         return {"conversation_id": conversation_id, "state": state}
 
+    def stop_turn(self, diag_id: str) -> str:
+        """End this turn; `state` as in `stop_conversation_turn`."""
+        with self.storage.transaction() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT b.*, c.project_id AS conversation_project FROM brains b"
+                " LEFT JOIN conversations c ON c.conversation_id = b.turn_conversation_id WHERE b.lease_holder = ?", (diag_id,),
+            ).fetchone()
+            if row is None:
+                return "idle"
+            state, events, node_id = self._stop_this_turn_in_tx(conn, dict(row), time.time())
+        self._after_turn_stop(events, node_id, row["conversation_project"] or "_global")
+        return state
+
     def _after_turn_stop(self, events: list[dict[str, Any]], node_id: str | None, project_id: str) -> None:
         self._broadcast_events(events, project_id)
         self._tell_pages("brain.steps", project_id)
@@ -69,14 +84,19 @@ class TurnStopMixin:
             alive = own is not None and own["revoked_at"] is None and self._brain_interactive_alive(dict(own), now_ts)
             return ("own_session" if alive else "idle"), [], None
         brain = dict(row)
+        if conversation_id is None and not self._turn_is_only_about_in_tx(conn, brain["lease_holder"], run_id):
+            return "other_work", [], None
+        return self._stop_this_turn_in_tx(conn, brain, now_ts)
+
+    def _stop_this_turn_in_tx(
+        self, conn: Connection, brain: dict[str, Any], now_ts: float,
+    ) -> tuple[str, list[dict[str, Any]], str | None]:
         diag = conn.execute(
             "SELECT d.diag_id, d.node_id, d.status, d.payload_json, w.status AS node_status, w.last_seen_at, w.registration_json"
             " FROM node_diagnostics d LEFT JOIN worker_nodes w ON w.node_id = d.node_id WHERE d.diag_id = ?",
             (brain["lease_holder"],),
         ).fetchone()
         payload = self.storage.loads(diag["payload_json"], {})
-        if conversation_id is None and not self._turn_is_only_about_in_tx(conn, payload, run_id):
-            return "other_work", [], None
         capabilities = self.storage.loads(diag["registration_json"], {}).get("worker_capabilities") or []
         if diag["status"] != "PENDING" and TURN_STOP_CAPABILITY not in capabilities:
             return "too_old", [], None  # it goes on to its end, and counts as what it is then
@@ -85,23 +105,26 @@ class TurnStopMixin:
                 "UPDATE node_diagnostics SET payload_json = json_set(payload_json, '$.stop_requested_at', ?) WHERE diag_id = ?",
                 (utc_now_iso(), diag["diag_id"]),
             )
+        self._stop_code_of_turn_in_tx(conn, diag["node_id"], payload)
         if diag["status"] == "PENDING":
             return "stopped", self._drop_turn_in_tx(conn, brain, msg("brain.turn_stopped"), now_ts), diag["node_id"]
         there = diag["node_status"] != "OFFLINE" and now_ts - (diag["last_seen_at"] or 0) <= _WORKER_STALE_AFTER_SEC
         return ("stopping" if there else "away"), [], diag["node_id"]
 
-    @staticmethod
-    def _turn_is_only_about_in_tx(conn: Connection, payload: dict[str, Any], run_id: str | None) -> bool:
-        seqs = payload.get("event_seqs") or []
+    def _turn_is_only_about_in_tx(self, conn: Connection, diag_id: str, run_id: str | None) -> bool:
+        seqs = self._turn_payload_in_tx(conn, diag_id).get("event_seqs") or []
         runs = {row["run_id"] for row in conn.execute(
             f"SELECT run_id FROM events WHERE seq IN ({', '.join('?' for _ in seqs)})", seqs,
         )}
         return run_id is not None and runs == {run_id}
 
+    def _turn_payload_in_tx(self, conn: Connection, diag_id: str) -> dict[str, Any]:
+        row = conn.execute("SELECT payload_json FROM node_diagnostics WHERE diag_id = ?", (diag_id,)).fetchone()
+        return self.storage.loads(row["payload_json"], {}) if row else {}
+
     def _turn_stop_asked_in_tx(self, conn: Connection, diag_id: str) -> dict[str, Any] | None:
         """The turn's payload when the operator asked to stop it."""
-        row = conn.execute("SELECT payload_json FROM node_diagnostics WHERE diag_id = ?", (diag_id,)).fetchone()
-        payload = self.storage.loads(row["payload_json"], {}) if row else {}
+        payload = self._turn_payload_in_tx(conn, diag_id)
         return payload if payload.get("stop_requested_at") else None
 
     def turn_stopping(self, brain_id: str) -> bool:
@@ -112,10 +135,11 @@ class TurnStopMixin:
         ) is not None
 
     def stopped_turns(self, node_id: str) -> list[str]:
-        """The turns that the node's Worker has to end."""
+        """The turns that the node's Worker has to end, and the transfers of code."""
         return [row["diag_id"] for row in self.storage.query_all(
-            "SELECT d.diag_id FROM brains b JOIN node_diagnostics d ON d.diag_id = b.lease_holder WHERE d.node_id = ?"
-            " AND d.status = 'RUNNING' AND json_extract(d.payload_json, '$.stop_requested_at') IS NOT NULL", (node_id,),
+            "SELECT d.diag_id FROM node_diagnostics d WHERE d.node_id = ? AND d.status = 'RUNNING'"
+            " AND json_extract(d.payload_json, '$.stop_requested_at') IS NOT NULL"
+            f" AND (d.kind IN {STOPPABLE_SQL} OR EXISTS (SELECT 1 FROM brains b WHERE b.lease_holder = d.diag_id))", (node_id,),
         )]
 
     def turn_stop_view(self, diag_id: str) -> str:

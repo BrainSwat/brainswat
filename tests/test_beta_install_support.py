@@ -14,7 +14,7 @@ import sys
 import time
 import zipfile
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -109,6 +109,18 @@ def test_diagnostics_masks_secrets_and_leaves_task_content_out(tmp_path, monkeyp
     assert json.loads(files["system.json"])["nodes"][0]["executors"][0]["executor_type"] == "codex"
     [failure] = json.loads(files["failures.json"])
     assert failure["task_id"] == "t-1" and failure["checks"][0]["exit_code"] == 1
+
+
+def test_diagnostics_hide_the_name_of_a_windows_user_however_the_path_is_written(tmp_path, monkeypatch):
+    home = PureWindowsPath("C:/", "Users", "Ann Lee")
+    monkeypatch.setattr(diagnostics.Path, "home", lambda: home)
+    monkeypatch.setattr(diagnostics, "about", lambda: {"python": f"{home}\\code"})
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "serve.log").write_text(f"{home}\\a\n{str(home / 'b')!r}\n{home.as_posix()}/c\n", encoding="utf-8")
+    with zipfile.ZipFile(io.BytesIO(diagnostics.build_bundle(tmp_path))) as archive:
+        files = {name: archive.read(name).decode() for name in archive.namelist()}
+    assert files["serve.log"].splitlines() == ["~\\a", r"'~\\b'", "~/c"]
+    assert json.loads(files["system.json"]) == {"python": r"~\code"}
 
 
 # ---- backup before an upgrade
@@ -277,8 +289,10 @@ def test_windows_service_leaves_a_file_it_did_not_write(windows, capsys):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows job objects and the registry")
-def test_windows_supervisor_restarts_a_failed_server_and_stops_it_when_asked(tmp_path, monkeypatch):
-    """The real supervisor with a stand-in for the server. Nothing is written to the registry."""
+@pytest.mark.parametrize("elsewhere", [False, True])
+def test_windows_supervisor_restarts_a_failed_server_and_stops_it_when_asked(tmp_path, monkeypatch, elsewhere):
+    """The real supervisor with a stand-in for the server. Nothing is written to the registry. `elsewhere`: a server with a
+    command of its own, as one in WSL has, which ends with its input."""
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData"))
     package = tmp_path / "stand_in" / "ma_core"
     package.mkdir(parents=True)
@@ -289,9 +303,12 @@ def test_windows_supervisor_restarts_a_failed_server_and_stops_it_when_asked(tmp
         "if first: sys.exit('broken start')\n"
         "def end(*_):\n    runs.open('a').write('asked'); sys.exit(0)\n"
         "signal.signal(signal.SIGBREAK, end)\n"
+        "if len(sys.argv) > 2: sys.stdin.read(); end()\n"
         "while True: time.sleep(0.05)\n", encoding="utf-8")
     name, runs = f"test-{os.getpid()}", tmp_path / "runs"
-    windows_service.write_definition(name, [str(runs)], {"PYTHONPATH": str(package.parent)}, tmp_path / "logs")
+    windows_service.write_definition(
+        name, [str(runs), *(["elsewhere"] if elsewhere else [])], {"PYTHONPATH": str(package.parent)}, tmp_path / "logs",
+        command=[sys.executable, "-m", "ma_core.serve"] if elsewhere else None)
     script = f"import ma_core.windows_service as w; w.RESTART_DELAY_SEC = 0.1; w.main([{name!r}])"
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
     supervisor = subprocess.Popen([str(Path(sys.executable).with_name("pythonw.exe")), "-c", script], env=env)

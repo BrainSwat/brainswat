@@ -225,6 +225,8 @@ class StudioStore:
 
     def _commit_unlocked(self, state: dict[str, Any]) -> None:
         state["project_canvas"] = resolve_project_canvases(state)
+        if not state.get("agent_notes"):
+            state.pop("agent_notes", None)
         state["revision"] = self._state["revision"] + 1
         self._save_unlocked(state)
         self._state = state
@@ -235,9 +237,9 @@ class StudioStore:
     ) -> dict[str, Any]:
         """Save a whole new state. `check(current, new)` runs on a valid state under the lock and may refuse it.
 
-        `project_canvas` (F61) is not taken from `new_state`: a save keeps the governing canvases the store has and
-        only repairs them against the new canvases, so no client, old or new, changes them by saving. Changing one
-        is `set_project_canvas`. `check` sees the new state with the repaired mapping.
+        `project_canvas` (F61) and `agent_notes` are not taken from `new_state`: a save keeps the governing canvases the
+        store has and only repairs them against the new canvases, so no client, old or new, changes them by saving.
+        Changing one is `set_project_canvas` and `set_agent_note`. `check` sees the new state with the repaired mapping.
         """
         with self._lock:
             if base_revision is not None and base_revision != self._state["revision"]:
@@ -247,6 +249,7 @@ class StudioStore:
             _validate_state(new_state)
             state = copy.deepcopy(new_state)
             state["project_canvas"] = resolve_project_canvases(state, self._state.get("project_canvas"))
+            state["agent_notes"] = copy.deepcopy(self._state.get("agent_notes"))
             if check is not None:
                 check(copy.deepcopy(self._state), state)
             upgrade_legacy_prompts(state, agents_only=True)
@@ -264,9 +267,21 @@ class StudioStore:
             self._commit_unlocked(state)
             return copy.deepcopy(self._state)
 
-    def reset_empty(self) -> dict[str, Any]:
+    def set_agent_note(self, kind: str, note: str) -> dict[str, Any]:
+        """Keep the note for every agent of a kind (`agent_notes.py`); an empty one takes it away."""
         with self._lock:
-            self._commit_unlocked(build_empty_state())
+            notes = dict(self._state.get("agent_notes") or {})
+            if notes.get(kind, "") != note:
+                notes[kind] = note
+                state = copy.deepcopy(self._state)
+                state["agent_notes"] = {key: text for key, text in notes.items() if text}
+                self._commit_unlocked(state)
+            return copy.deepcopy(self._state)
+
+    def reset_empty(self) -> dict[str, Any]:
+        """Empty the canvases and the inventory. The notes belong to the computers' agents and stay."""
+        with self._lock:
+            self._commit_unlocked({**build_empty_state(), "agent_notes": copy.deepcopy(self._state.get("agent_notes"))})
             return copy.deepcopy(self._state)
 
     def mutate(self, fn):

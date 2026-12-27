@@ -12,9 +12,11 @@ import threading
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 import uvicorn
 from helpers import sample_project_cfg
+from slow_git import GitServer, SlowLine, make_repository
 
 from ma_broker.scheduler import BrokerScheduler, StateConflictError
 from ma_broker.scheduling.node_imports import IMPORT_OPERATION_DEADLINE_SEC, IMPORT_OPERATION_MAX_SEC, SYNC_REF
@@ -23,7 +25,9 @@ from ma_broker.storage import BrokerStorage
 from ma_core.config import BrokerConfig, WorkerConfig, utc_now_iso
 from ma_worker import dir_import
 from ma_worker.adapters.mock_adapter import MockAdapter
+from ma_worker.code_transfers import CodeWait
 from ma_worker.daemon import WorkerDaemon
+from ma_worker.diagnostics import DiagnosticResult
 from ma_worker.dir_import import (
     ImportRefused,
     check_import_path,
@@ -259,7 +263,7 @@ def test_a_directory_over_the_limits_is_refused_before_anything_is_built(node):
     assert subprocess.run(["git", "--git-dir", str(repo), "rev-parse", "--verify", "-q", "preview"]).returncode != 0
 
 
-def test_a_repository_previews_its_checked_out_commit_and_pushes_only_that(node, tmp_path, monkeypatch):
+def test_a_repository_previews_its_checked_out_commit_and_pushes_only_that(node, tmp_path):
     home, worker = node
     repo = home / "repo"
     (repo / "pkg").mkdir(parents=True)
@@ -290,22 +294,10 @@ def test_a_repository_previews_its_checked_out_commit_and_pushes_only_that(node,
 
     target = tmp_path / "broker.git"
     _git("init", "-q", "--bare", str(target))
-    runs: list[tuple[list[str], float]] = []
-    real_run = dir_import.subprocess.run
-
-    def spy(args, **kwargs):
-        runs.append((args, kwargs.get("timeout")))
-        return real_run(args, **kwargs)
-
-    monkeypatch.setattr(dir_import.subprocess, "run", spy)
     pushed = push_import(
         str(repo), worker, commit=head, remote_url=str(target), ref="refs/heads/import/main", auth_env=dict(os.environ),
     )
     assert pushed["source"] == "git"
-    # A push over a slow link may take an hour: no 10-minute cap, but git gives up once the transfer stalls.
-    ((push_args, push_timeout),) = [(args, timeout) for args, timeout in runs if "push" in args]
-    assert push_timeout == dir_import.PUSH_TIMEOUT_SEC >= 3600
-    assert {"http.lowSpeedLimit=1000", "http.lowSpeedTime=600"} <= set(push_args)
     assert _git("--git-dir", str(target), "rev-parse", "refs/heads/import/main") == head
     assert _git("--git-dir", str(target), "tag") == ""
     _git("commit", "-q", "--allow-empty", "-m", "later", cwd=repo)
@@ -668,6 +660,119 @@ def test_a_sync_from_the_node_fast_forwards_the_integration_branch_to_the_pushed
     done = node_syncs(_git("rev-parse", "HEAD", cwd=work))
     assert done["status"] == "FAILED" and "not a fast-forward" in done["result"]["refusal"]["reason"]
     assert sched.get_project("app")["integration_commit"] == later
+
+
+def _can_transfer(sched: BrokerScheduler, node_id: str = "laptop") -> None:
+    sched.register_worker({
+        "schema_version": "1.0", "node_id": node_id, "host_os": "windows", "reported_at": utc_now_iso(), "executors": [],
+        "worker_capabilities": ["code.transfers"],
+    })
+
+
+def test_the_page_sees_how_far_an_import_is_and_can_stop_it(sched):
+    diag = _running_push(sched, "a" * 40)
+    id = f"diag:{diag['diag_id']}"
+
+    def told(now, node="laptop"):
+        sched.record_diagnostic_progress(
+            diag_id=diag["diag_id"], progress={"transfer": {"app": now}}, reporting_node_id=node,
+        )
+
+    assert not sched.activities.get(id)["can_cancel"]  # an older Worker would not hear of it
+    _can_transfer(sched)
+    told({"step": "receive", "percent": 40, "bytes": 5_000_000, "rate": 90_000})
+    now = sched.activities.get(id)
+    assert (now["kind"], now["step"], now["percent"], now["bytes"], now["rate"], now["from"], now["can_cancel"]) == (
+        "import", "receive", 40, 5_000_000, 90_000, "laptop", True)
+    with pytest.raises(PermissionError):
+        told({"step": "receive"}, node="desk")
+    with pytest.raises(ValueError):
+        sched.record_diagnostic_progress(
+            diag_id=diag["diag_id"], progress={"transfer": {"other": {"step": "receive"}}}, reporting_node_id="laptop",
+        )
+    sched.activities.cancel(id)
+    assert sched.stopped_turns("laptop") == [diag["diag_id"]] and not sched.activities.get(id)["can_cancel"]
+    sched.record_diagnostic_result(diag_id=diag["diag_id"], reporting_node_id="laptop", result={
+        "status": "FAILED", "refusal": {"code": "cancelled", "reason": "It was stopped"},
+    })
+    ended = sched.activities.get(id)
+    assert (ended["state"], ended["bytes"], ended["can_retry"]) == ("cancelled", None, True)
+    with pytest.raises(StateConflictError):
+        told({"step": "receive"})
+
+    # One that no Worker has begun ends at once.
+    waiting = sched.activities.retry(id)
+    assert waiting["state"] == "running" and sched.activities.cancel(waiting["id"])["state"] == "cancelled"
+    assert sched.get_worker_runtime_config("laptop")["pending_diagnostics"] == []
+
+
+def test_an_import_may_take_any_time_while_data_moves(sched):
+    from ma_broker.scheduling.dispatch import _utc_timestamp
+
+    _can_transfer(sched)
+    diag = _running_push(sched, "a" * 40)
+    late = _utc_timestamp(sched.get_diagnostic(diag["diag_id"])["created_at"]) + IMPORT_OPERATION_MAX_SEC + 1
+    with sched.storage.transaction() as conn:
+        conn.execute("UPDATE node_diagnostics SET dispatched_at = ? WHERE diag_id = ?", (late, diag["diag_id"]))
+    sched.record_diagnostic_progress(
+        diag_id=diag["diag_id"], progress={"transfer": {"app": {"step": "receive", "bytes": 1}}}, reporting_node_id="laptop",
+    )
+    sched.reap_node_imports(now_ts=late)
+    assert sched.get_diagnostic(diag["diag_id"])["status"] == "RUNNING"
+    sched.activities.worker_ended(f"diag:{diag['diag_id']}")  # nothing was heard of its data
+    sched.reap_node_imports(now_ts=late)
+    assert sched.get_diagnostic(diag["diag_id"])["status"] == "FAILED"
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_push_over_a_slow_line_says_how_far_it_is_survives_a_cut_and_can_be_stopped(tmp_path, monkeypatch, stopped):
+    from ma_git import transfer
+    from ma_worker import daemon as worker_daemon
+
+    monkeypatch.setattr(transfer, "RETRY_PAUSES_SEC", (0.2,))
+    monkeypatch.setattr(worker_daemon, "CODE_PROGRESS_INTERVAL_SEC", 0.02)
+    served, shop = tmp_path / "served" / "git", tmp_path / "home" / "shop"
+    served.mkdir(parents=True)
+    _git("init", "-q", "--bare", str(served / "app.git"))
+    make_repository(tmp_path / "home" / "shop.git", kilobytes=300)
+    _git("clone", "-q", str(tmp_path / "home" / "shop.git"), str(shop))
+    host = GitServer(tmp_path / "served")
+    line = SlowLine(host.port, rate=300_000, upwards=True)
+    line.cut_after = 100_000
+    root = tmp_path / "worker"
+    root.mkdir()
+    (root / "import.json").write_text(json.dumps({"roots": [str(tmp_path / "home")]}), encoding="utf-8")
+    daemon = WorkerDaemon(WorkerConfig(node_id="laptop", broker_url=f"http://127.0.0.1:{line.port}", local_root=root))
+    daemon.workspace.git_progress = True
+    steps: list[str] = []
+    said = CodeWait.said
+    monkeypatch.setattr(CodeWait, "said", lambda self, id, now: (steps.append(now["step"]), said(self, id, now)))
+    monkeypatch.setattr(daemon.workspace, "auth_env", lambda: dict(os.environ, NO_PROXY="127.0.0.1"))
+    told: list[dict] = []
+
+    async def post(client, path, body, **kwargs):
+        told.append(body["transfer"]["app"])
+        if stopped and told[-1].get("bytes"):
+            daemon._turn_stops["d1"].set()
+        return httpx.Response(200, request=httpx.Request("POST", "http://broker"))
+
+    monkeypatch.setattr(daemon, "_post_signed", post)
+    head = _git("rev-parse", "HEAD", cwd=shop)
+    result = DiagnosticResult()
+    try:
+        passed = asyncio.run(daemon._diag_import_push({"diag_id": "d1", "payload": {
+            "project_id": "app", "path": str(shop), "commit": head, "branch": "main",
+        }}, result))
+    finally:
+        line.close()
+        host.close()
+    refs = _git("--git-dir", str(served / "app.git"), "for-each-ref", "--format=%(objectname) %(refname)")
+    assert daemon._turn_stops == {}
+    if stopped:
+        assert not passed and result.extra["refusal"]["code"] == "cancelled" and refs == ""
+    else:
+        assert passed and refs == f"{head} refs/heads/import/main", result.extra
+        assert "retry" in steps and max(now.get("bytes") or 0 for now in told) > 500_000
 
 
 def test_import_requests_go_only_to_a_paired_online_node_other_than_the_built_in_one(sched):

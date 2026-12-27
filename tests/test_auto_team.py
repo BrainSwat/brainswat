@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import socket
+import subprocess
 import threading
 import time
 
@@ -127,12 +129,63 @@ def test_an_agent_agreed_to_later_joins_without_moving_the_others():
     ({"package.json": "[]", "go.mod": "module x"}, "go test ./..."),
     ({"Makefile": "test := 1\n"}, None),
     ({"Makefile": "test: build\n\tprove\n"}, "make test"),
+    ({"setup.cfg": "[metadata]\nname = x\n[tool:pytest]\n"}, "python -m pytest -q"),
+    ({"tox.ini": "[tox]\nenvlist = py312\n"}, None),
 ])
 def test_verification_comes_only_from_what_the_project_says(files, cmd):
     found = suggest_verification(files.get, set(files))
     assert (found and found["command"]["cmd"]) == cmd
     if found:
         assert found["command"]["name"] and found["source"] in files
+
+
+TEST = "def test_a():\n    assert True\n"
+
+
+@pytest.mark.parametrize(("files", "cmd", "source"), [
+    ({"tests/unit/test_a.py": TEST}, "python -m pytest -q tests", "tests/unit/test_a.py"),
+    ({"a_test.py": "import pytest\n", "tests/test_a.py": TEST}, "python -m pytest -q", "a_test.py"),
+    ({"tests/test_a.py": "import unittest\nclass TestA(unittest.TestCase):\n    def test_a(self): pass\n"}, None, None),
+    ({"tests/helpers.py": TEST, "examples/test_a.py": TEST}, None, None),  # pytest looks into neither, or it is not ours
+])
+def test_pytest_tests_without_settings_of_pytest_are_seen(tmp_path, files, cmd, source):
+    from ma_core.serve_routes.live_team import read_project_files
+
+    for folder in ("", "a b"):
+        for name, text in files.items():
+            path = tmp_path / folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"]):
+        subprocess.run([*git, *args], check=True, capture_output=True)
+    commit = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    for folder in ("", "a b"):
+        found = read_project_files(tmp_path / ".git", commit, folder)
+        assert (found and (found["command"]["cmd"], found["source"])) == (cmd and (cmd, source))
+
+
+def test_only_a_check_that_can_run_here_is_suggested(tmp_path, monkeypatch):
+    """`python` in a check is BrainSwat's own, which has no pytest in an installed copy: the user's `pytest` runs then."""
+    from ma_worker import harness
+
+    def program(name: str) -> None:
+        path = tmp_path / (f"{name}.cmd" if os.name == "nt" else name)
+        path.write_text("@exit /b 0\n" if os.name == "nt" else "#!/bin/sh\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    monkeypatch.setattr(harness, "verification_env", lambda **_: {"PATH": str(tmp_path), "PATHEXT": ".EXE;.CMD"})
+    monkeypatch.setattr(harness.importlib.util, "find_spec", lambda name: None)
+    check = {"name": "pytest", "cmd": "python -m pytest -q tests", "required": True}
+    assert harness.fits_this_computer(check) is None
+    assert harness.fits_this_computer({"name": "npm test", "cmd": "npm test"}) is None
+    program("pytest"), program("npm")
+    batch = {"shell": True} if os.name == "nt" else {}
+    assert harness.fits_this_computer(check) == {**check, "cmd": "pytest -q tests", **batch}
+    assert harness.fits_this_computer(check, configured=False)["cmd"] == "pytest -o pythonpath=. -q tests"
+    assert harness.fits_this_computer({"name": "npm test", "cmd": "npm test"}) == {"name": "npm test", "cmd": "npm test", **batch}
+    monkeypatch.setattr(harness.importlib.util, "find_spec", lambda name: object())
+    assert harness.fits_this_computer(check) == check
 
 
 def team_state() -> dict:
@@ -340,7 +393,7 @@ def server(tmp_path, monkeypatch):
         BrokerConfig(data_dir=tmp_path / "data", port=port, network_mode="local"),
         auto_seed_project=False, start_local_worker=True,
     )
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", timeout_graceful_shutdown=1))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=30) as client:
@@ -398,6 +451,47 @@ def test_one_request_sets_a_project_up(server, tmp_path):
     revision = app.state.studio_store.get_revision()  # asking again changes nothing
     client.post("/api/live/projects/shop/team", json={"include_mock": True})
     assert app.state.studio_store.get_revision() == revision
+
+
+def test_an_agent_of_another_computer_joins_the_team_by_the_same_way(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from helpers import mock_executor, sample_project_cfg
+    from ma_core.serve_routes import live_team
+
+    monkeypatch.setattr(live_team, "AGENTS_ONLINE_TIMEOUT_SEC", 0.0)
+    app = create_unified_app(BrokerConfig(data_dir=tmp_path / "data", port=8635, network_mode="local"), auto_seed_project=False)
+    sched, store = app.state.scheduler, app.state.studio_store
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    sched.register_project(sample_project_cfg("shop"), seed_repo=True)
+    # One that joined earlier, with a name this server's own Codex would have; the Gemini there is no agent BrainSwat offers.
+    gemini = tool("acp", "local-gemini-1", name="Gemini CLI (ACP)", binary="gemini", command=["gemini", "--acp"])
+    registration = {
+        "schema_version": "1.0", "node_id": "far", "host_os": "linux", "reported_at": utc_now_iso(),
+        "discovered_tools": [{**CODEX, "name": "Codex CLI", "detail": ""}, {**gemini, "detail": ""}, {**CLAUDE, "detail": "", "login_state": "logged_out"}],
+        "executors": [mock_executor("far-mock")],
+    }
+    sched.register_worker(registration)
+    sched.upsert_node_executor("pc", {"agent_id": "local-codex-1", "executor_type": "codex"})
+
+    def ask(node: str = "far", *programs: str):
+        return client.post("/api/live/projects/shop/team", json={"agreed": list(programs), "node_id": node})
+
+    assert ask("far", "codex").status_code == 409  # there is no team to join yet
+    store.mutate(lambda state: place_team(
+        state, project_id="shop", project_entity=dict(PROJECT), plan=plan_team([CLAUDE], []), node_id="pc"))
+    assert client.get("/api/live/projects/shop/team").json()["present"] == ["local-claude-1"]
+    assert ask("gone", "codex").status_code == 409
+    joined = ask("far", "codex", "gemini", "claude")  # Claude Code is not signed in there
+    assert joined.status_code == 200, joined.text
+    new = joined.json()["present"][1:]
+    assert len(new) == 2 and "local-codex-1" not in new
+    state = store.get_state()
+    agents = [a for a in state["inventory"]["agents"] if a["id"] in new]
+    assert {(a["name"], a["connector"]["type"], a["connector"]["endpoint"]) for a in agents} == {
+        (f"{name} (far)", "tailscale_worker", f"far://{a['id']}") for a, name in zip(agents, ("Codex", "Gemini"), strict=True)}
+    far = next(n for n in sched.list_nodes_overview() if n["node_id"] == "far")
+    assert set(new) <= {x["agent_id"] for x in far["configured_executors"]}
 
 
 @pytest.mark.slow

@@ -218,14 +218,14 @@ def read_folder(root: Path) -> Found:
             if depth < MAX_DEPTH:
                 waiting += [
                     (f"{inside}/{name}".lstrip("/"), folder / name, depth + 1) for name in names
-                    if name not in _IGNORED and (folder / name).is_dir() and not _is_link(folder / name)
+                    if name not in _IGNORED and (folder / name).is_dir() and not is_link(folder / name)
                 ]
         return {inside: _files_or_why(partial(_folder_files, folder, inside)) for inside, folder in found}
     except OSError as exc:
         raise SkillRefused("skills.unreadable", error=str(exc)[:300]) from None
 
 
-def _is_link(path: Path) -> bool:
+def is_link(path: Path) -> bool:
     return path.is_symlink() or path.is_junction()
 
 
@@ -239,7 +239,7 @@ def _folder_files(root: Path, inside: str) -> Files:
             relative = path.relative_to(root).as_posix()
             if entry.name in _IGNORED:
                 continue
-            if _is_link(path):
+            if is_link(path):
                 raise SkillRefused("skills.link", path=f"{inside}/{relative}".lstrip("/")[:200])
             mode = entry.stat(follow_symlinks=False).st_mode
             if stat.S_ISDIR(mode):

@@ -31,6 +31,8 @@ from ma_broker.scheduling.common import PolicyViolationError, StateConflictError
 # How Studio stores "the computer this server runs on" (the workbench, the classic view).
 ENV_HERE = ("", "broker-local")
 _POLL_SEC = 0.2
+# Their results go to whoever waits, in memory: what a command printed, and the text of one the operator opened.
+ANSWERED_IN_MEMORY = ("exec_env", "read_env_command")
 _KEPT_OF_A_COMMAND = (
     "ok", "env_id", "env_name", "permission", "exit_code", "duration_ms", "processes_ended", "note", "error", "ran",
 )
@@ -143,7 +145,7 @@ class EnvCallsMixin:
                 (diag["diag_id"], *hold, payload["env"]["id"], time.time()),
             ).rowcount:
                 raise StateConflictError(f"This task does not hold the lock of env '{payload['env']['id']}'")
-        if kind == "exec_env":
+        if kind in ANSWERED_IN_MEMORY:
             self._env_answers[diag["diag_id"]] = None
         self._push_worker_signal(node_id, {"type": "diagnostic.run", "diag_id": diag["diag_id"], "kind": kind})
         return diag
@@ -264,11 +266,15 @@ class EnvCallsMixin:
 
     def end_lost_env_commands(self, *, now_ts: float | None = None) -> int:
         """Watchdog for a command nobody follows any more: one that was not taken is withdrawn, and one that was taken
-        and must long be over is ended."""
+        and must long be over is ended. What is over keeps no text of its command, which was here only to be handed on."""
         now = time.time() if now_ts is None else now_ts
         asked_before = datetime.fromtimestamp(now - 2 * RELAY_PICKUP_SEC, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         end = "UPDATE node_diagnostics SET status = 'FAILED', result_json = ?, finished_at = ? WHERE kind = 'exec_env' AND "
         with self.storage.transaction() as conn:
+            conn.execute(
+                "UPDATE node_diagnostics SET payload_json = json_remove(payload_json, '$.command') WHERE kind = 'exec_env'"
+                " AND finished_at IS NOT NULL AND json_type(payload_json, '$.command') IS NOT NULL"
+            )
             return conn.execute(
                 end + "status = 'PENDING' AND created_at < ?", (self.storage.dumps(_WITHDRAWN), utc_now_iso(), asked_before),
             ).rowcount + conn.execute(

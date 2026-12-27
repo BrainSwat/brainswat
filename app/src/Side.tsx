@@ -10,13 +10,14 @@ import { phase } from "./flow";
 import { T, clock, shortClock, lang, setLang } from "./i18n";
 import { PHONE } from "./frame";
 import { Icon, type IconName } from "./icons";
-import { NoticeSwitch, type Notices } from "./Notices";
 import { State, type Stand } from "./State";
 import { standIcon, stateWords } from "./stages";
 import { plainTitle } from "./taskTalk";
 import { ThemeChoice } from "./Theme";
 import type { Conversation, InboxItem } from "./types";
 import { useAct } from "./ui";
+import type { Update } from "./Update";
+import type { Ways } from "./ways";
 
 export const Logo = () => <span className="logo" role="img" aria-label="BrainSwat" dangerouslySetInnerHTML={{ __html: mark }} />;
 
@@ -80,37 +81,31 @@ export function Conversations({ all, current, pick, desk, reload, child = null, 
   </>;
 }
 
-/** What the sidebar and, on a phone, the menu at the top lead to. */
-export interface Ways {
-  projects: { id: string; name: string; waits: number; /** In another window. */ open: boolean }[]; here: string | null; choose: (id: string) => void; look: () => void;
-  /** Opens it in a window of its own. */ apart?: (id: string) => void; openProject: () => void; shelf?: () => void;
-  search: () => void; files?: () => void; /** `asks`: suggestions that wait for an answer. */ memory?: { open: () => void; on: boolean; asks: number }; skills?: { open: () => void; on: boolean }; machines: () => void; online: number; connections: () => void; report: () => void;
-  /** Only in the Windows application. */ notices?: Notices;
-}
+export const newerWord = ({ version }: Update): string => T(`更新到 ${version}`, `Update to ${version}`);
 export const waitsFor = (n: number): string => T(`${n} 件事等你`, `${n} waiting for you`);
 const keys = (key: string) => (/^Mac/.test(navigator.platform) ? `⌘${key}` : `Ctrl ${key}`);
 const icon = (name: IconName) => <Icon name={name} />;
 
 export function projectEntries(w: Ways): (Entry | "-" | false)[] {
   const apart = T("在新窗口打开", "Open in a new window");
-  return [...w.projects.map((p): Entry => ({ id: p.id, label: p.name, icon: icon("folder"), on: p.id === w.here, onPick: () => w.choose(p.id),
+  return [...w.projects.map((p) => (p.id === w.here ? { ...p, waits: 0 } : p)).map((p): Entry => ({ id: p.id, label: p.name, icon: icon("folder"), on: p.id === w.here, onPick: () => w.choose(p.id),
     hint: (p.open || p.waits > 0) && <>{p.open && T("已在另一个窗口打开", "Open in another window")}{p.open && p.waits > 0 && " · "}{p.waits > 0 && <span className="turn">{waitsFor(p.waits)}</span>}</>, end: p.waits > 0 && <State is="you" />,
-    more: w.apart && !p.open && p.id !== w.here ? { label: `${apart}${T("：", ": ")}${p.name}`, icon: icon("window"), onPick: () => w.apart!(p.id) } : undefined })), !PHONE && "-",
-    !PHONE && { id: "+", label: T("打开项目", "Open a project"), icon: icon("open"), onPick: w.openProject }, w.shelf ? { id: "shelf", label: T("已归档的项目", "Archived projects"), icon: icon("archive"), onPick: w.shelf } : false];
+    more: w.apart && !p.open && p.id !== w.here ? { label: `${apart}${T("：", ": ")}${p.name}`, icon: icon("window"), onPick: () => w.apart!(p.id) } : undefined })), !PHONE && w.projects.length > 0 && "-",
+    !PHONE && { id: "+", label: T("打开项目", "Open a project"), icon: icon("open"), onPick: w.openProject }];
 }
-export const moreEntries = (w: Ways): (Entry | "-" | false)[] => [
-  { id: "lang", label: lang === "zh" ? "English" : "中文", icon: icon("words"), onPick: () => setLang(lang === "zh" ? "en" : "zh") },
-  !PHONE && { id: "report", label: T("反馈问题", "Report a problem"), icon: icon("report"), onPick: w.report },
-  !PHONE && { id: "classic", label: T("旧版界面", "Classic view"), hint: T("自动化和其余设置", "Automation and other settings"), icon: icon("classic"), onPick: () => { location.href = "/index.html"; } },
-];
-export const settings = ({ notices }: Ways) => <><div className="appearance"><small>{T("外观", "Appearance")}</small><ThemeChoice /></div>{notices && <div className="appearance"><NoticeSwitch {...notices} /></div>}</>;
+/** On a phone, where these have no page. */
+export const moreEntries = (): Entry[] => [{ id: "lang", label: lang === "zh" ? "English" : "中文", icon: icon("words"), onPick: () => setLang(lang === "zh" ? "en" : "zh") }];
+export const Appearance = () => <div className="appearance"><small>{T("外观", "Appearance")}</small><ThemeChoice /></div>;
 
 /** Beside the name of the project: something waits in another one. */
 export const Elsewhere = ({ n }: { n: number }) => { const word = T(`别的项目有 ${n} 件事等你`, `${n} waiting for you in other projects`); return <span className="else" title={word}><State is="you" word={word} /></span>; };
 
-/** `files`: the list of files in the place of the conversations; `popup`: the same beside the folded sidebar. */
+/** The name of the project, and where there is none what to do about it. */
+export const projectName = (w: Ways, name: string | undefined): string => name ?? (w.projects.length ? T("选一个项目", "Choose a project") : T("还没有项目", "No projects yet"));
+
+/** `name`: of the project, where one is open. `files`: the list of files in the place of the conversations; `popup`: the same beside the folded sidebar. */
 export function Side({ ways, name, elsewhere, shut, turning, setShut, fresh, onNew, need, files, popup, children }: {
-  ways: Ways; name: string; elsewhere: number; shut: boolean; /** On its way to being folded or not: what is in it fades. */ turning: boolean; setShut: (shut: boolean) => void; fresh: boolean; onNew: () => void; need: { text: string; go: () => void } | null; children: ReactNode;
+  ways: Ways; name?: string; elsewhere: number; shut: boolean; /** On its way to being folded or not: what is in it fades. */ turning: boolean; setShut: (shut: boolean) => void; fresh: boolean; onNew: () => void; need: { text: string; go: () => void } | null; children: ReactNode;
   files: { tree: () => ReactNode; close: () => void } | null; popup: (() => ReactNode) | null;
 }) {
   const item = (face: ReactNode, text: string, pick: (() => void) | undefined, more?: ReactNode, on = false) => {
@@ -119,19 +114,22 @@ export function Side({ ways, name, elsewhere, shut, turning, setShut, fresh, onN
   };
   const fold = shut ? T("展开侧栏", "Show the sidebar") : T("收起侧栏", "Fold the sidebar");
   return <nav id="side" className={`${shut ? "shut" : ""} ${turning ? "turning" : ""}`} aria-label={T("主导航", "Main navigation")}>
-    <div className="crown"><Menu onOpen={ways.look} trigger={<button type="button" className="nav proj" aria-label={T("换项目", "Change the project")}><Logo /><span>{name}</span>{elsewhere > 0 && <Elsewhere n={elsewhere} />}<Icon name="updown" size={14} /></button>} entries={projectEntries(ways)} />
+    <div className="crown"><Menu onOpen={ways.look} trigger={<button type="button" className="nav proj" aria-label={T("换项目", "Change the project")}><Logo /><span>{projectName(ways, name)}</span>{elsewhere > 0 && <Elsewhere n={elsewhere} />}<Icon name="updown" size={14} /></button>} entries={projectEntries(ways)} />
       <Tip text={`${fold}  Ctrl B`} side="right"><button type="button" className="ghost only" aria-label={fold} onClick={() => setShut(!shut)}><Icon name="side" /></button></Tip></div>
-    {item(icon("pen"), T("新对话", "New conversation"), onNew, undefined, fresh)}
-    {item(icon("search"), T("搜索", "Search"), ways.search, <kbd>{keys("K")}</kbd>)}
+    {name !== undefined && item(icon("pen"), T("新对话", "New conversation"), onNew, undefined, fresh)}
+    {ways.search && item(icon("search"), T("搜索", "Search"), ways.search, <kbd>{keys("K")}</kbd>)}
     {need && item(<State is="you" />, need.text, need.go)}
     {files && !shut ? <><h2 className="with">{T("文件", "Files")}<Tip text={T("回到对话", "Back to the conversations")} side="right"><button type="button" className="ghost only" aria-label={T("回到对话", "Back to the conversations")} onClick={files.close}><Icon name="close" size={14} /></button></Tip></h2>
       <div className="talks">{files.tree()}</div></>
-      : <><h2>{T("对话", "Conversations")}</h2><div className="talks">{!shut && children}</div></>}
+      : <>{name !== undefined && <h2>{T("对话", "Conversations")}</h2>}<div className="talks">{!shut && children}</div></>}
+    {item(icon("board"), T("项目", "Projects"), ways.toProjects, undefined, ways.at === "projects")}
     {shut && popup ? <Opens plain className="nav" side="right" label={T("文件", "Files")} face={icon("folder")}>{popup}</Opens> : ways.files && item(icon("folder"), T("文件", "Files"), ways.files, undefined, files !== null)}
-    {ways.memory && item(icon("notes"), T("记忆", "Memory"), ways.memory.open, ways.memory.asks > 0 && <><time>{ways.memory.asks}</time><State is="you" size={14} word={waitsFor(ways.memory.asks)} /></>, ways.memory.on)}
-    {ways.skills && item(icon("skills"), T("技能", "Skills"), ways.skills.open, undefined, ways.skills.on)}
-    {item(icon("machine"), T("电脑", "Computers"), ways.machines, <time>{T(`${ways.online} 台`, `${ways.online}`)}</time>)}
-    {!PHONE && item(icon("link"), T("连接", "Connections"), ways.connections)}
-    <Menu trigger={<button type="button" className="nav" aria-label={T("设置", "Settings")}>{icon("gear")}<span>{T("设置", "Settings")}</span></button>} onOpen={ways.notices?.look} entries={moreEntries(ways)} below={settings(ways)} />
+    {ways.memory && item(icon("notes"), T("记忆", "Memory"), ways.memory.open, ways.memory.asks > 0 && <><time>{ways.memory.asks}</time><State is="you" size={14} word={waitsFor(ways.memory.asks)} /></>, ways.at === "memory")}
+    {ways.skills && item(icon("skills"), T("技能", "Skills"), ways.skills, undefined, ways.at === "skills")}
+    {item(icon("machine"), T("电脑", "Computers"), ways.computers, <time>{T(`${ways.online} 台`, `${ways.online}`)}</time>, ways.at === "computers")}
+    {item(icon("link"), T("连接", "Connections"), () => ways.connections(), undefined, ways.at === "connections")}
+    {item(icon("gear"), T("设置", "Settings"), ways.settings, undefined, ways.at === "settings")}
+    {ways.update && !ways.update.quiet && <div className="conv">{item(icon("get"), newerWord(ways.update), ways.update.open)}
+      {!shut && <Tip text={T("这个版本不再提醒", "Do not show this version again")} side="right"><button type="button" className="ghost only more" aria-label={T("这个版本不再提醒", "Do not show this version again")} onClick={ways.update.hide}><Icon name="close" size={14} /></button></Tip>}</div>}
   </nav>;
 }

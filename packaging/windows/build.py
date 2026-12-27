@@ -59,10 +59,10 @@ def run(*command: object, cwd: Path = ROOT, env: dict[str, str] | None = None) -
     subprocess.run([str(part) for part in command], cwd=cwd, env=env, check=True)
 
 
-def fetch(cache: Path) -> dict[str, Path]:
+def fetch(cache: Path, wanted_files: dict[str, tuple[str, str]] = FETCH) -> dict[str, Path]:
     cache.mkdir(parents=True, exist_ok=True)
     files = {}
-    for name, (address, wanted) in FETCH.items():
+    for name, (address, wanted) in wanted_files.items():
         path = files[name] = cache / f"{wanted[:12]}-{name}"
         if not path.is_file():
             print("fetching", name, flush=True)
@@ -82,6 +82,13 @@ def without(folder: Path, patterns: list[str]) -> None:
             shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink(missing_ok=True)
 
 
+def precompile(folder: Path, stage: Path) -> None:
+    # Compiled now, or the first start takes 20 seconds. Not checked against the sources' times, which unpacking changes.
+    if not compileall.compile_dir(folder, quiet=2, workers=0, stripdir=str(stage), force=True,
+                                  invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH):
+        print("some files of the packages are not Python 3.12 (templates); they are left as they are")
+
+
 def lay_out_python(stage: Path, archive: Path, wheel: Path) -> None:
     with tarfile.open(archive) as tar:
         tar.extractall(stage, filter="data")  # holds one folder, `python`
@@ -93,10 +100,7 @@ def lay_out_python(stage: Path, archive: Path, wheel: Path) -> None:
         note.unlink()  # says where on this machine the wheel lay
     (stage / "python/Lib/EXTERNALLY-MANAGED").unlink(missing_ok=True)
     without(stage / "python", LEFT_OUT["python"])
-    # Compiled now, or the first start takes 20 seconds. Not checked against the sources' times, which unpacking changes.
-    if not compileall.compile_dir(stage / "python/Lib", quiet=2, workers=0, stripdir=str(stage), force=True,
-                                  invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH):
-        print("some files of the packages are not Python 3.12 (templates); they are left as they are")
+    precompile(stage / "python/Lib", stage)
 
 
 def lay_out_git(stage: Path, small: Path, full: Path) -> None:
@@ -113,7 +117,14 @@ def lay_out_git(stage: Path, small: Path, full: Path) -> None:
     settings.write_text(re.sub(r"(?ms)^\[(credential|include)\]\n(?:[ \t]+[^\n]*\n)*", "", text), encoding="utf-8", newline="\n")
 
 
-def build_shell(cache: Path, version: str) -> Path:
+def lay_out_wsl(stage: Path, wheel: Path) -> None:
+    """What `ma_core/desktop_wsl.py` puts into a WSL distribution when BrainSwat is to run there."""
+    (stage / "wsl").mkdir()
+    shutil.copy(wheel, stage / "wsl")
+    shutil.copy(ROOT / "install.sh", stage / "wsl")
+
+
+def build_shell(cache: Path, version: str, target: str = TARGET, program: str = "brainswat.exe", *options: str) -> Path:
     """The window program. No path of this machine may end up in it: Tauri writes the source folder into it, so it is
     built from a copy in the system's temporary folder."""
     home = os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo")
@@ -123,12 +134,12 @@ def build_shell(cache: Path, version: str) -> Path:
         **os.environ, "CARGO_TARGET_DIR": str(out), "CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER": "x86_64-w64-mingw32-clang",
         "RUSTFLAGS": " ".join(f"--remap-path-prefix={old}={new}" for old, new in (
             (Path.home(), "/home"), (ROOT, "/brainswat"), (out, "/target"), (rust, "/rust"), (home, "/cargo"))),
-        "TAURI_CONFIG": json.dumps({"version": re.sub(r"(?<=\d)(a|b|rc)(\d+)$", r"-\1\2", version)}),
+        "TAURI_CONFIG": json.dumps({"version": re.sub(r"(?<=\d)(a|b|rc)(\d+)(\.dev\d+)?$", r"-\1\2\3", version)}),
     }
     with tempfile.TemporaryDirectory(prefix="brainswat-") as place:
         source = shutil.copytree(ROOT / "desktop", Path(place) / "desktop", ignore=shutil.ignore_patterns("target", "gen"))
-        run("cargo", "build", "--release", "--locked", "--target", TARGET, cwd=source, env=env)
-    return out / TARGET / "release/brainswat.exe"
+        run("cargo", "build", "--release", "--locked", "--target", target, *options, cwd=source, env=env)
+    return out / target / "release" / program
 
 
 def licences(stage: Path) -> None:
@@ -144,7 +155,7 @@ def licences(stage: Path) -> None:
 def check(stage: Path) -> None:
     """What must be there, and that nothing says on which machine or for whom it was built."""
     for name in ("BrainSwat.exe", "BrainSwat.png", "WebView2Loader.dll", "python/pythonw.exe", "git/cmd/git.exe", f"git/{HTTP_BACKEND}",
-                 "python/Lib/site-packages/ma_studio/static/app/index.html", "python/Lib/site-packages/win32/win32job.pyd"):
+                 "wsl/install.sh", "python/Lib/site-packages/ma_studio/static/app/index.html", "python/Lib/site-packages/win32/win32job.pyd"):
         if not (stage / name).is_file():
             sys.exit(f"missing: {name}")
     private = {text.encode() for text in (str(Path.home()), str(ROOT), str(stage)) if len(text) > 3}
@@ -162,6 +173,20 @@ def write_list(stage: Path) -> None:
     (stage / "files.txt").write_text("".join(f"{line}\r\n" for line in lines), encoding="ascii", newline="")
 
 
+def the_wheel(built_before: Path | None, out: Path, version: str) -> Path:
+    wheel = built_before
+    if wheel is None:
+        run("npm", "ci", "--no-audit", "--no-fund", cwd=ROOT / "app")
+        run("npm", "run", "build", cwd=ROOT / "app")
+        # setuptools adds to what an earlier build left there, so files that are gone would come along
+        shutil.rmtree(ROOT / "build" / "lib", ignore_errors=True)
+        run("uv", "build", "--wheel", "-q", "--out-dir", out)
+        wheel = out / f"brainswat-{version}-py3-none-any.whl"
+    if f"-{version}-" not in wheel.name:
+        sys.exit(f"{wheel.name} is not version {version}")
+    return wheel.resolve()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
@@ -176,16 +201,7 @@ def main() -> None:
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     files = fetch(args.cache.resolve())
-    wheel = args.wheel
-    if wheel is None:
-        run("npm", "ci", "--no-audit", "--no-fund", cwd=ROOT / "app")
-        run("npm", "run", "build", cwd=ROOT / "app")
-        # setuptools adds to what an earlier build left there, so files that are gone would come along
-        shutil.rmtree(ROOT / "build" / "lib", ignore_errors=True)
-        run("uv", "build", "--wheel", "-q", "--out-dir", out)
-        wheel = out / f"brainswat-{version}-py3-none-any.whl"
-    if f"-{version}-" not in wheel.name:
-        sys.exit(f"{wheel.name} is not version {version}")
+    wheel = the_wheel(args.wheel, out, version)
     shell = (args.shell or build_shell(args.cache.resolve(), version)).resolve()
 
     stage = out / f"windows-{version}"
@@ -195,8 +211,9 @@ def main() -> None:
         shutil.rmtree(stage)
     stage.mkdir()
     (stage / "files.txt").touch()
-    lay_out_python(stage, files["python.tar.gz"], wheel.resolve())
+    lay_out_python(stage, files["python.tar.gz"], wheel)
     lay_out_git(stage, files["mingit.zip"], files["git.tar.bz2"])
+    lay_out_wsl(stage, wheel)
     shutil.copy(shell, stage / "BrainSwat.exe")
     shutil.copy(shell.with_name("WebView2Loader.dll"), stage)
     shutil.copy(ROOT / "desktop/icons/icon.png", stage / "BrainSwat.png")  # the icon on its notifications

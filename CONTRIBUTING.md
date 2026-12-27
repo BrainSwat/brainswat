@@ -1,10 +1,62 @@
 # Contributing to BrainSwat
 
-This page is for anyone sending a change to BrainSwat for the first time: a developer, or a coding agent (Codex, Gemini CLI, Claude Code or another) that a developer pointed at this repository. It covers how to set up, which tests to run, which rules a change must not break, and what a pull request needs to contain. If you are looking for something to work on, see [docs/good-first-tasks.md](docs/good-first-tasks.md) for self-contained starter tasks. How the system works is in [docs/architecture.md](docs/architecture.md).
+For anyone who wants to change BrainSwat: a person, or a coding agent that a person pointed here. English and Chinese are both fine, in issues, pull requests and comments.
+
+**Welcome without asking:** corrections, better words in the documentation, a test for something that is not covered, and [the good first tasks](docs/good-first-tasks.md), which need no paid account. Just as useful is a report from a computer we do not have: the [roadmap](docs/en/roadmap.md#before-the-first-full-release) lists what nobody has tried yet, macOS first of all.
+
+**Please open an issue first** for a new feature, a new dependency, a change to the messages between the parts (`src/ma_core/schemas/`) or to sign-in and permissions. The roadmap also says [what we do not plan](docs/en/roadmap.md#what-we-do-not-plan).
+
+Everybody here keeps to the [code of conduct](CODE_OF_CONDUCT.md).
+
+## From a clone to a passing test
+
+You need [git](https://git-scm.com/downloads) 2.25 or later and [uv](https://docs.astral.sh/uv/getting-started/installation/), which fetches Python 3.12 if you do not have it. The lines are the same in a Linux or macOS terminal and in PowerShell:
+
+```bash
+git clone https://github.com/BrainSwat/brainswat.git
+cd brainswat
+uv venv --python 3.12
+uv pip install -e ".[dev]"
+uv run --no-sync python -m pytest -p no:cacheprovider -q tests/test_core_and_network.py
+```
+
+The last line ends with about 20 passed tests after a few seconds. Now see BrainSwat work, without an account and without a model: two example agents do three small tasks, and one of them fails its check first.
+
+```bash
+uv run --no-sync bswat demo --no-browser --exit-when-done
+```
+
+Without the two options it stays open and shows its page, which needs the built workbench (see below).
+
+**Your own Python instead of uv** works too, from version 3.12 on:
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+```
+
+On Windows that is `py -3.12 -m venv .venv` and `.venv\Scripts\Activate.ps1`. PowerShell refuses to run such a script by default; `Set-ExecutionPolicy -Scope Process RemoteSigned` allows it for that window.
+
+**Which way was tried.** The lines with uv were run in a fresh clone in December 2026, on Linux (WSL2) and on Windows 10 in PowerShell. Nobody has tried them on macOS yet, nor the lines with your own Python. CI runs the fast tests on Linux and Windows for every pull request, and builds the workbench on Linux.
+
+**Working on the web interface** also needs Node.js 20.19 or later, or 22.12 or later. A clone does not contain the built workbench, so BrainSwat shows the classic view until you build it:
+
+```bash
+cd app
+npm ci
+npm run build
+```
+
+`npm run dev` shows your changes at once. It talks to a server that already runs, `http://127.0.0.1:8443` unless you set `BSWAT_URL`. Start one with a data directory outside the clone:
+
+```bash
+uv run --no-sync bswat serve --port 8443 --data-dir ~/bswat-dev
+```
 
 ## The words used here
 
-The full glossary is [docs/09-concepts.md](docs/09-concepts.md) (Chinese). These are enough to read this page:
+These are enough to read this page. The rest is in the [glossary](docs/en/reference/glossary.md), and [docs/architecture.md](docs/architecture.md) explains in ten minutes how the parts work together.
 
 - **Broker**: the central server. It schedules tasks, stores all runtime state in SQLite, and hosts the Git gateway and the web interface.
 - **Worker**: the daemon on each machine (a *node*) that claims tasks, prepares a git worktree for each one, runs verification and pushes the task branch.
@@ -13,80 +65,29 @@ The full glossary is [docs/09-concepts.md](docs/09-concepts.md) (Chinese). These
 - **Brain**: an agent in the role of planning a run, dispatching its tasks and reviewing the results. It talks to the Broker over MCP. The interface calls it the **orchestrator**, and a run a **batch**.
 - **Workbench**: the web interface everyone starts with (`app/`, served at `/app/`). **Studio**, or the classic view, is the older one (`src/ma_studio/static/`, served at `/index.html`). The person using either is the **operator**.
 
-## Set up
-
-You need Python 3.12 (the version CI uses; `pyproject.toml` requires 3.12 or later) and git 2.25 or later. Node.js is needed only for the web interfaces: to build and test the workbench in `app/` (Node 20.19 or later, or 22.12 or later; CI builds with 22), and for the Python tests that execute Studio's browser scripts, which are skipped when no `node` is on the `PATH`.
-
-Create a virtual environment anywhere, inside or outside the clone (the example uses `.venv` in the clone), and install the project in editable mode with the `dev` extra, which adds pytest and pytest-xdist:
-
-```bash
-git clone <repository URL>
-cd brainswat
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[dev]"
-```
-
-On Windows, create the environment with `py -3.12 -m venv .venv` and activate it in PowerShell with `.venv\Scripts\Activate.ps1`; the install line is the same. A `.venv/` directory inside the clone is ignored by git, and so is the `src/brainswat.egg-info/` directory that the editable install creates.
-
-After this, `bswat` and the other commands run your checkout, and no `PYTHONPATH` is needed. Two quick ways to see it work, neither of which uses an agent subscription:
-
-```bash
-bswat demo                                            # one task through the whole loop with the mock executor; Ctrl-C to stop
-bswat serve --port 8443 --data-dir /tmp/bswat-data    # Broker, web interface and a local Worker in one process
-```
-
-A fresh clone does not contain the built workbench, so `/` shows the classic view. To get the workbench, build it once: `cd app && npm ci && npm run build`.
-
-Keep the data directory outside the repository; on Windows, replace `/tmp/bswat-data` with a path of your own. Because an editable install imports from `src/`, running `bswat` writes `__pycache__` directories there (git ignores them); run `export PYTHONDONTWRITEBYTECODE=1` once in your shell if you want none.
-
-### What is tested where
-
-The commands on this page were run on Linux (WSL2) with Python 3.12 and git 2.25. The Windows and PowerShell forms were written from the platform's conventions and have not been run by the author of this page; if one is wrong, please correct it. CI (`.github/workflows/ci.yml`) runs the fast test set on Ubuntu and Windows for every pull request, and on Ubuntu it also tests and builds the workbench, builds the wheel and runs the smoke test against the installed package. The workflow also defines macOS jobs, but they are set to run only on a manual trigger or when the repository is public, and the project does not yet treat macOS as tested: expect rough edges there, and a report of what failed is a useful contribution.
-
 ## Running the tests
 
-All commands run from the repository root with the virtual environment active.
+The commands are written for an activated environment. Without one, put `uv run --no-sync` in front. Set this once in your terminal, so that Python leaves no `__pycache__` folders behind:
 
 ```bash
-# Fast set: everything except the tests marked `slow`. Run this while you work.
-PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider -q -m "not slow"
-
-# The same in parallel (pytest-xdist). CI runs this, with MA_TEST_TIMING=1 (see below).
-PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider -q -m "not slow" -n auto
-
-# Full suite, serial and parallel. Run it once before you open a pull request.
-PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider -q
-PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider -q -n auto
-
-# One file while you iterate.
-PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider -q tests/test_invariants.py
+export PYTHONDONTWRITEBYTECODE=1        # PowerShell: $env:PYTHONDONTWRITEBYTECODE = "1"
 ```
 
-In PowerShell, set the variable first with `$env:PYTHONDONTWRITEBYTECODE = "1"` and then run the `python -m pytest ...` part.
+| When | Command |
+| --- | --- |
+| While you work: the file that concerns your change | `python -m pytest -p no:cacheprovider -q tests/test_docs_links.py` |
+| Before you open a pull request: everything but the slow tests, in parallel | `python -m pytest -p no:cacheprovider -q -m "not slow" -n auto` |
+| After a change to scheduling, git or the Worker: everything | `python -m pytest -p no:cacheprovider -q -n auto` |
+| Any change in `app/`; only the build checks the types | `npm test` and `npm run build`, in `app/` |
+| Only documentation | `git diff --check` and `python -m pytest -p no:cacheprovider -q tests/test_docs_links.py tests/test_docs_cli.py` |
 
-**No caches in the repository.** `PYTHONDONTWRITEBYTECODE=1` stops Python from writing `__pycache__` directories and `-p no:cacheprovider` stops pytest from writing `.pytest_cache`. The project's convention is that a test run leaves the working tree exactly as it found it; please use both every time.
+Some tests make commits: git has to know a name and an e-mail address (`git config --global user.name` and `user.email`).
 
-**What `slow` means.** The marker is registered in `pyproject.toml` and is about run time only: a `slow` test boots a real server process or drives a whole dispatch, execute, verify and merge loop. It says nothing about importance, and all tests must pass. Tests in `tests/test_invariants.py` are never marked `slow` or `timing`.
-
-**What `timing` means.** Such a test passes only when a real process answers within a time limit, so a busy machine can fail it without a defect. These tests are skipped unless `MA_TEST_TIMING=1` is set, which CI does. Prefer a test that does not depend on time over adding the mark.
-
-**Skipped tests.** Some tests are skipped by default: Windows-only checks on other systems (and the reverse), tests that need Node.js or a real agent CLI, and the test below that needs an external Broker.
-
-**The workbench has tests of its own**, beside the source as `app/src/*.test.ts` (Vitest). Any change in `app/` needs both of these, run in `app/`; only the build checks the types:
-
-```bash
-npm test
-npm run build
-```
-
-**The smoke test.** `tests/test_serve_process_smoke.py` starts the real `bswat serve` process and sends a task through the whole loop. By default it uses the mock executor and costs nothing:
-
-```bash
-PYTHONDONTWRITEBYTECODE=1 python -m pytest -p no:cacheprovider -q tests/test_serve_process_smoke.py
-```
-
-Setting `MA_SMOKE_EXECUTOR=codex` (or `agy`) makes the same test run one small task with that real, signed-in CLI. That spends quota or money on your own account, so it is opt-in: run it only when your change touches that executor's adapter and you mean to. Nobody is expected to run it for an ordinary pull request, and CI never does.
+- **A test run leaves the clone as it found it.** That is what the variable and `-p no:cacheprovider` are for.
+- **`slow`** marks a test that boots a real server or drives a whole batch. It is about time, not importance: all tests must pass. Tests in `tests/test_invariants.py` never carry it.
+- **`timing`** marks a test that passes only when a real process answers within a time limit. They are skipped unless `MA_TEST_TIMING=1` is set, as CI does. Prefer a test that does not depend on time.
+- **Skipped by default** are also checks for the other operating system, and tests that need Node.js or a real agent.
+- **The smoke test**, `tests/test_serve_process_smoke.py`, starts the real server and sends tasks through the whole loop, free of charge. `MA_SMOKE_EXECUTOR=codex` (or `agy`) uses that real agent instead **and spends your quota**; nobody expects that for an ordinary pull request.
 
 ## Tests for your change
 
@@ -123,8 +124,8 @@ These come from [docs/01 §4](docs/01-architecture-overview.md) (Chinese). No ch
 | `src/ma_network/` | Tailscale split-tunnel checks and ACL generator |
 | `src/ma_studio/` | The canvas on the server: models, the compilers that turn it into a policy and into instructions for agents, setting up a team. `static/` is the classic view (Studio) |
 | `app/` | The workbench: React, TypeScript, Vite. Its tests are beside the source. The build goes to `src/ma_studio/static/app/`, which is not checked in |
-| `desktop/` | The window program of the Windows application (Rust, Tauri). Its decisions are made in `src/ma_core/desktop.py` |
-| `packaging/windows/` | Builds the Windows installer |
+| `desktop/` | The window program of the Windows and macOS applications (Rust, Tauri). Its decisions are made in `src/ma_core/desktop.py` |
+| `packaging/` | Builds the Windows installer and the macOS disk image |
 | `configs/` | Example configuration files |
 | `tests/` | The Python tests; those of the canvas and the classic view are in `tests/studio/` |
 
@@ -145,17 +146,13 @@ The Python packages keep the older `ma_` prefix, the MCP server is still named `
 
 Branch from `main`, and never commit to `main` directly. Keep one pull request to one purpose; an unrelated refactor or reformatting belongs in its own pull request.
 
-The description should say:
+The form asks for three things:
 
 - **What changed and why**, in a few sentences.
-- **How you verified it**: the exact commands you ran, the platform, and their results (the pytest summary line and exit code are enough). Say plainly which checks you could not run.
-- **Any user-visible change.** If a flow, command or option that users see has changed, update the page that describes it in both `docs/en/` and `docs/zh/` (and both READMEs if they mention it) in the same pull request; the two languages have the same files and structure. If you cannot write the Chinese, say so in the pull request.
+- **How you checked it**: the commands you ran, on which system, and the last line of each. Say plainly what you could not run.
+- **What people who use BrainSwat will notice.** If they see something different, the page that describes it changes in the same pull request; see [Documentation](#documentation).
 
-A change that touches only documentation needs just this check, which catches whitespace errors and leftover conflict markers:
-
-```bash
-git diff --check
-```
+CI then runs the fast tests on Linux and Windows. A maintainer reads the change and may ask for something different. This is a very small team, so it can take a few days.
 
 **Commit messages.** The history uses a short subject line in plain English that says what the change does, often starting with the area or file it concerns and a colon, for example `README: note the push to origin, narrow the network and status claims` or `CI: 30-minute limit for the test jobs, git identity in the install smoke`. Conventional Commits prefixes (`feat:`, `fix:`) are not used. Add a body when the reason is not obvious from the subject.
 
@@ -169,19 +166,23 @@ Everything above applies to you unchanged. In addition:
 - **When you are blocked, say so.** If the task conflicts with the code, an invariant or this page, stop and describe the conflict with concrete options instead of guessing.
 - **Do not spend money without being asked.** The real-CLI smoke test and anything else that calls a paid model is run only when the person you work for asks for it.
 
-This file is the common source of rules for every agent. `CLAUDE.md`, where present, holds one maintainer's machine-specific notes; where it and this file differ on a general rule, follow this file. There is intentionally no `AGENTS.md` or `GEMINI.md` at the repository root for now, because BrainSwat itself delivers per-task instructions to the agents it drives through those file names; if your tool looks for one of them, read this file instead.
+This file is the common source of rules for every agent. `CLAUDE.md`, where present, holds one maintainer's machine-specific notes; where it and this file differ on a general rule, follow this file. There is no `AGENTS.md` or `GEMINI.md` in the root on purpose: BrainSwat hands instructions to its own agents through files of those names. If your tool looks for one of them, read this file instead.
 
-## Docs and language
+## Documentation
 
-Start with [docs/architecture.md](docs/architecture.md): how the system works today, and where to look in the code. If your change makes something in it false, correct it in the same pull request.
+[docs/README.md](docs/README.md) is the index. `docs/en/` and `docs/zh/` have the same files and say the same. If you cannot write one of the two languages, say so in the pull request and we add it.
 
-The user guides in `docs/en/` and `docs/zh/` mirror each other. The numbered documents directly under `docs/` are in Chinese; 01 to 07 are the early design, kept as background. `docs/ROADMAP.md`, also in Chinese, tracks progress and known issues. Contributions in English are welcome, including issues, pull requests, comments and new docs; nobody needs to write Chinese to contribute. Two more documents are worth knowing early:
+- Write short sentences and plain words, use the names of the [glossary](docs/en/reference/glossary.md), and quote buttons exactly as they are on the page.
+- Say only what is true today, and say what has not been tried.
+- A guide begins with what the reader gets and needs, and ends with where to go next. A new page goes into both indexes.
+- `tests/test_docs_links.py` finds dead links and pages missing from the index. `tests/test_docs_cli.py` compares [Commands and options](docs/en/reference/cli.md) with what `--help` says.
+- If your change makes something in [docs/architecture.md](docs/architecture.md) false, correct it there.
+- The [feature book](docs/en/reference/features.md) has a fixed ID for every feature. Change it only on purpose.
 
-- [docs/09-concepts.md](docs/09-concepts.md) is the agreed glossary. Use its names in code, UI text and docs.
-- [docs/en/reference/features.md](docs/en/reference/features.md) and [docs/zh/reference/features.md](docs/zh/reference/features.md) are the feature book: the user-facing feature set with stable feature IDs, identical in both files. Change it only on purpose, and change both files together.
+The numbered files directly under `docs/` are working papers in Chinese. 01 to 07 are the early design, kept as background; [09-concepts.md](docs/09-concepts.md) decides how things are called. Nobody needs Chinese to contribute.
 
 ## Questions, security and licence
 
-Ask questions and report problems in [Issues](https://github.com/BrainSwat/brainswat-beta/issues). Report a security problem privately, as [SECURITY.md](SECURITY.md) describes.
+Where to ask is in [SUPPORT.md](.github/SUPPORT.md). Report a security problem privately, as [SECURITY.md](SECURITY.md) describes.
 
 BrainSwat is licensed under [Apache-2.0](LICENSE). Under section 5 of that licence, a contribution you intentionally submit for inclusion is under the same licence unless you explicitly state otherwise. No separate contributor agreement is asked for today.

@@ -32,11 +32,12 @@ from typing import Any
 
 from ma_core.config import utc_now_iso
 from ma_git.integration_merger import accept_and_merge_branch, advance_branch, delete_branch
+from ma_git.uncommitted import taken_commits
 
 from ma_broker.scheduling.common import TERMINAL_TASK_STATUSES, PolicyViolationError, StateConflictError
 from ma_broker.scheduling.lifecycle import OPEN_RUN_STATUSES
 from ma_broker.scheduling.merge_checks import (
-    DEFAULT_COMMAND_TIMEOUT_SEC, DEFAULT_PREPARE_TIMEOUT_SEC, MERGE_CHECK_GRACE_SEC, stage_branch_for,
+    DEFAULT_COMMAND_TIMEOUT_SEC, DEFAULT_PREPARE_TIMEOUT_SEC, MERGE_CHECK_GRACE_SEC, stage_branch_for, failed_checks,
 )
 
 SCOPE_PATHS_MAX = 50  # task-spec.schema.json: scope.paths maxItems
@@ -74,17 +75,18 @@ class BaselineSyncMixin:
     def baseline_counts(self, project_id: str, baseline: str | None) -> dict[str, int | None]:
         """`behind`: commits of the baseline the integration branch lacks; `ahead`: commits of the integration branch
         the baseline lacks (what Deliver would bring there): none when both hold the same files, as after somebody
-        squashed a result into the baseline. None when git cannot tell."""
+        squashed a result into the baseline, and none when all of it is the user's own changes that came along when the
+        project was opened. None when git cannot tell."""
         project = self.get_project(project_id)
         integration = project["integration_commit"] if project else None
         if not integration or not baseline:
             return {"behind": None, "ahead": None}
         trees = self._bare_git(project_id, "rev-parse", f"{baseline}^{{tree}}", f"{integration}^{{tree}}").stdout.split()
         same = len(trees) == 2 and trees[0] == trees[1]
-        return {
-            "behind": self._count_commits(project_id, f"{integration}..{baseline}"),
-            "ahead": 0 if same else self._count_commits(project_id, f"{baseline}..{integration}"),
-        }
+        ahead = 0 if same else self._count_commits(project_id, f"{baseline}..{integration}")
+        if ahead and ahead == len(taken_commits(self.config.bare_repos_dir / f"{project_id}.git", baseline, integration)):
+            ahead = 0
+        return {"behind": self._count_commits(project_id, f"{integration}..{baseline}"), "ahead": ahead}
 
     def _changed_files(self, project_id: str, base: str, commit: str) -> tuple[list[str], int]:
         """Files `commit` changed since `base`, and how many lines (for the conflict task's diff-size limit)."""
@@ -337,10 +339,7 @@ class BaselineSyncMixin:
         project_id = row["project_id"]
         bare = self.config.bare_repos_dir / f"{project_id}.git"
         checks = list(result.get("checks") or [])
-        failed = [
-            {"name": c.get("name"), "exit_code": c.get("exit_code"), "detail": str(c.get("detail") or "")[-300:]}
-            for c in checks if not c.get("passed") and c.get("exit_code", 0) is not None
-        ]
+        failed = failed_checks(checks)
         now = utc_now_iso()
 
         def close(status: str, outcome: dict[str, Any], summary: str, severity: str = "WARN", verified: int = 0) -> None:

@@ -1,6 +1,6 @@
-import { useRead } from "./api";
 import { T } from "./i18n";
 import { Command } from "./ui";
+import { useRead } from "./query";
 
 /** How the server was started; `instance` where the Windows application did it, which answers this computer only. */
 export interface Started { instance: string | null; port: number; data_dir: string }

@@ -1,183 +1,206 @@
-import { useEffect, useRef, useState } from "react";
-import { ApiError, api, pause, q } from "./api";
-import { Connections, GitHub, RepoPicker, type useGitHub } from "./Connect";
-import { Folders, type Listing } from "./Folders";
-import { T } from "./i18n";
-import { ChooseFolder, useArrived } from "./OpenFolder";
-import type { Arrived } from "./arrived";
-import { canOpen, isAddress, newKey, openingLine, rowProblem, withFound, type Row } from "./placeText";
-import type { CheckedPlace, ImportJob } from "./types";
+// The places code comes from, while a project is opened or changed: finding one, and what each of them is. Nothing is done by choosing.
+import { Combobox } from "@base-ui/react/combobox";
+import { keepPreviousData, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { Check, ChevronsUpDown, FolderGit2, FolderOpen, GitBranch, Link2, Lock, Search } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { GitAccounts, GitHub, useGitHub, type Repos } from "./Connect";
+import { Folders } from "./Folders";
+import { ChooseFolder } from "./OpenFolder";
+import { State } from "./State";
+import { api, operation, q } from "./api";
+import { Segments, Select } from "./controls";
+import { SHELL } from "./frame";
+import { T, clock, shortClock } from "./i18n";
+import { canOpen, foldersOf, innerLeft, isAddress, list, openingLine, previewed, repoName, rowProblem, sourceOf, type Found, type Preview, type Row } from "./placeText";
+import { get, readNow, useSnapshot } from "./query";
+import { size } from "./sizes";
+import type { CheckedPlace, ImportJob, MachineNode } from "./types";
 import { Icon } from "./ui";
-import { Select } from "./controls";
 
-const inside = (folder: string, name: string) => { const sep = folder.includes("\\") ? "\\" : "/"; return folder.replace(/[\\/]$/, "") + sep + name.replaceAll("/", sep); };
-/** What a folder is called, for a project opened from the repositories in it. */
-const lastPart = (place: string) => place.replace(/[\\/]+$/, "").split(/[\\/:]/).pop()!.replace(/\.git$/, "");
+/* ---------------- what a place is ---------------- */
 
-/** The opening as the server sees it; a connection lost for a moment does not end the waiting. */
-async function stateOf(jobId: string): Promise<ImportJob> {
-  for (let tries = 0; ; tries += 1) {
-    try { return (await api<{ job: ImportJob }>(`/api/live/source-imports/${q(jobId)}`)).job; } catch (err) {
-      if (err instanceof ApiError || tries > 9) throw err;
-      await pause(2000);
-    }
-  }
+type Asked = Pick<Row, "place" | "branch" | "recorded" | "node"> & { /** Part of a branch's name. */ find?: string; /** Changed in this project, which has it already. */ within?: string };
+const ask = async ({ place, branch, recorded, find, within }: Asked, signal: AbortSignal): Promise<CheckedPlace> =>
+  (await api<{ places: CheckedPlace[] }>("/api/live/source-imports/check", "POST", { places: [{ place, branch, recorded, find }], project_id: within }, signal)).places[0]!;
+const askNode = async (node: string, path: string): Promise<CheckedPlace> => {
+  const { diag_id } = await api<{ diag_id: string }>(`/api/live/nodes/${q(node)}/import-preview`, "POST", { path });
+  return previewed(path, node, (await operation(diag_id)).preview as Preview);
+};
+/** A folder here may change while it is looked at, so it is read again; a host or another computer is asked once, unless it said no. */
+export const placeQuery = (row: Asked) => queryOptions({
+  queryKey: ["place", row.place, row.branch, row.recorded, row.node, row.find, row.within],
+  queryFn: ({ signal }) => (row.node ? askNode(row.node, row.place) : ask(row, signal)),
+  staleTime: ({ state }) => ((row.node || isAddress(row.place)) && !state.data?.error ? 600_000 : 2000), retry: false,
+});
+const unread = (row: Row, err: Error): CheckedPlace => ({ place: row.place, kind: null, folder: "", branch: null, warnings: [], error: err.message });
+
+let made = 0;
+export const newRow = (place: string, more: Partial<Row> = {}): Row => ({ key: ++made, place, bring: true, ...more });
+
+/** What was chosen and what the server says of it. `ok`: it can be opened as it is. `within`: the project it is added to, and
+    the folders that has. */
+export function useChosen(rows: Row[], within?: { id: string; folders: string[] }) {
+  const before = useRef(new Map<number, CheckedPlace>()); // shown until the answer for the other branch is there
+  const asked = useQueries({ queries: rows.map((row) => placeQuery({ ...row, within: within?.id })) });
+  const found: Found[] = rows.map((row, i) => {
+    const now = asked[i]!.data ?? (asked[i]!.error ? unread(row, asked[i]!.error) : undefined);
+    if (now) before.current.set(row.key, now);
+    return now ?? before.current.get(row.key);
+  });
+  const reading = asked.map((one) => one.isPending);
+  const beside = within?.folders ?? null, folders = foldersOf(rows, found, beside);
+  return { found, reading, folders, beside, again: (at: number) => void asked[at]?.refetch(), ok: !reading.includes(true) && canOpen(rows, found, folders, beside), sources: rows.flatMap((row, i) => (found[i] ? [sourceOf(row, found[i], folders[i]!)] : [])) };
+}
+export type Chosen = ReturnType<typeof useChosen>;
+
+/** The value once it has stayed the same for a moment. */
+function useSettled(value: string, ms: number): string {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => { const timer = setTimeout(() => setSettled(value), ms); return () => clearTimeout(timer); }, [value, ms]);
+  return settled;
 }
 
-function PlaceRow({ row, problem, line, repositories, disabled, onName, onBranch, onPlace, onSplit, onRemove, onLogin }: {
-  row: Row; problem: string | null; line: ReturnType<typeof openingLine>; repositories: string[]; disabled: boolean; onName: (name: string) => void;
-  onBranch: (branch: string) => void; onPlace: (place: string) => void; onSplit: () => void; onRemove: () => void; onLogin: () => void;
+type OneBranch = { name: string; date: string | null };
+/** A branch of a place, found by a part of its name. Of very many the server sends some and is asked for the rest. */
+export function Branch({ row, found, reading, disabled, label, onPick }: { row: Asked; found: CheckedPlace; reading: boolean; disabled: boolean; label: string; onPick: (branch: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const sent = found.branches ?? [], count = found.branch_count ?? sent.length, more = count > sent.length;
+  const find = useSettled(text.trim(), 300);
+  const asked = useQuery({ ...placeQuery({ ...row, find }), enabled: open && more && find !== "", placeholderData: keepPreviousData });
+  const items = useMemo(() => [...new Map<string, OneBranch>([...sent, ...(find ? asked.data?.branches ?? [] : [])].map((b) => [b.name, b])).values()], [sent, find, asked.data]);
+  const now = row.branch ?? found.branch ?? "";
+  const looks = more && text.trim() !== "" && (find !== text.trim() || asked.isFetching);
+  return <Combobox.Root items={items} value={items.find((b) => b.name === now) ?? null} itemToStringLabel={(b: OneBranch) => b.name} isItemEqualToValue={(a: OneBranch, b: OneBranch) => a.name === b.name} autoHighlight disabled={disabled}
+    onValueChange={(b: OneBranch | null) => { if (b && b.name !== now) onPick(b.name); }} open={open} onOpenChange={setOpen} inputValue={text} onInputValueChange={(value, { reason }) => setText(reason === "input-change" ? value : "")}>
+    <Combobox.Trigger className="select onbranch" aria-label={label} title={now}><GitBranch size={14} aria-hidden /><span className="now">{now || T("选分支", "Choose a branch")}</span>{reading ? <State is="run" at={3} size={14} word={T("正在看这个分支", "Looking at this branch")} /> : <ChevronsUpDown className="chev" size={14} />}</Combobox.Trigger>
+    <Combobox.Portal><Combobox.Positioner className="pos" sideOffset={6} align="end" collisionPadding={8}><Combobox.Popup className="pop branches" aria-label={label}>
+      <label className="find1"><Search size={14} aria-hidden /><Combobox.Input placeholder={T(`在 ${count} 个分支里找`, `Find in ${count} branches`)} aria-label={T("找分支", "Find a branch")} /></label>
+      <Combobox.Empty className="none">{looks ? "" : T("没有这样的分支", "No branch like that")}</Combobox.Empty>
+      <Combobox.List className="list">{(b: OneBranch) => <Combobox.Item key={b.name} value={b} className="item"><span className="grow">{b.name}</span>
+        {b.name === found.checked_out ? <small>{T("现在检出的", "Checked out")}</small> : b.name === found.default_branch && <small>{T("默认", "Default")}</small>}{b.date && <time title={clock(b.date)}>{shortClock(b.date)}</time>}<Combobox.ItemIndicator className="tickmark"><Check size={14} /></Combobox.ItemIndicator></Combobox.Item>}</Combobox.List>
+      <Combobox.Status className="none">{looks ? T("正在找…", "Looking…") : more && !text.trim() ? T(`先列出 ${sent.length} 个，写名字的一部分能找到其他的`, `${sent.length} are listed; type a part of a name to find the others`) : ""}</Combobox.Status>
+    </Combobox.Popup></Combobox.Positioner></Combobox.Portal></Combobox.Root>;
+}
+
+const Pic = ({ found, place }: { found: Found; place: string }) => (repoName(found?.url ?? place) || found?.kind === "git_dir" ? <FolderGit2 size={16} aria-hidden /> : isAddress(place) ? <Link2 size={16} aria-hidden /> : <FolderOpen size={16} aria-hidden />);
+export const Hint = ({ children, act, quiet }: { children: ReactNode; act?: ReactNode; quiet?: boolean }) => <div className={`hint1 ${quiet ? "quiet" : ""}`}><Icon name={quiet ? "file" : "warn"} size={14} /><span>{children}</span>{act}</div>;
+/** The first three, and how many there are. */
+export const some = (all: string[], n = all.length) => list(all.slice(0, 3)) + (n > 3 ? T(` 等 ${n} 个`, ` and ${n - 3} more`) : "");
+
+/** The changes nobody has committed: whether they come along, and what never does. */
+function Loose({ is: { count, names, available, reason, left_out: out }, bring, disabled, onBring }: { is: NonNullable<CheckedPlace["uncommitted"]>; bring: boolean; disabled: boolean; onBring: (bring: boolean) => void }) {
+  return <>
+    {available ? <label className="o loose1"><input type="checkbox" checked={bring} disabled={disabled} onChange={(e) => onBring(e.target.checked)} /><span>{T(`带上 ${count} 处没提交的改动`, `Bring the ${count} uncommitted ${count === 1 ? "change" : "changes"}`)}<small>{some(names, count)}</small></span></label>
+      : <Hint>{T(`${count} 处没提交的改动不会带进来。`, `Uncommitted changes will not come along (${count}). `)}{reason}</Hint>}
+    {out.key_count > 0 && <Hint quiet>{T("像密钥的文件留在原处：", "What looks like a key stays where it is: ")}{some(out.keys, out.key_count)}</Hint>}
+    {out.filtered_count > 0 && <Hint quiet>{T("由 Git LFS 之类处理的文件留在原处：", "Files that go through Git LFS or the like stay where they are: ")}{some(out.filtered, out.filtered_count)}</Hint>}</>;
+}
+
+type Inner = NonNullable<CheckedPlace["repositories"]>;
+/** Repositories inside. In a repository they are only named, so they can be opened beside it; a folder is read with all that is in
+    it, so they take its place. */
+function Inside({ found, inner, onInner }: { found: CheckedPlace; inner: Inner; onInner: (inner: Inner, instead: boolean) => void }) {
+  const names = <b>{some(inner.map((one) => one.name))}</b>;
+  if (found.kind === "folder") return <Hint act={<button type="button" onClick={() => onInner(inner, true)}>{T("各自保留历史", "Keep their history")}</button>}>{T("里面有 Git 仓库：", "It holds Git repositories: ")}{names}{T("。当成一个文件夹打开，它们的提交历史不会带过来", ". Opened as one folder, their history does not come along")}</Hint>;
+  if (inner.length > 3) return <Hint act={<button type="button" onClick={() => onInner(inner, false)}>{T("都一起打开", "Open them all too")}</button>}>{T("里面的 ", "Repositories of their own inside will not come along: ")}{names}{T(" 是另外的仓库，不会跟着进来", "")}</Hint>;
+  return inner.map((one) => <Hint key={one.path} act={<button type="button" onClick={() => onInner([one], false)}>{T("一起打开", "Open it too")}{one.branch && <small>{one.branch}</small>}</button>}>{T("里面的 ", "")}<b>{one.name}</b>{T(" 是另一个仓库，不会跟着进来", " inside is a repository of its own and will not come along")}</Hint>);
+}
+
+/** `alone`: the only place, so its files lie at the top and need no folder's name. `onGoTo`: where a project that has it already can be gone to instead. */
+function PlaceRow({ row, at, chosen, alone, problem, line, disabled, onChange, onRemove, onFix, onLogin, onInner, onGoTo }: {
+  row: Row; at: number; chosen: Chosen; alone: boolean; problem: string | null; line: ReturnType<typeof openingLine>; disabled: boolean; onChange: (next: Partial<Row>) => void; onRemove: () => void;
+  onFix: () => void; onLogin: () => void; onInner: (inner: Inner, instead: boolean) => void; onGoTo?: (project: NonNullable<CheckedPlace["open_in"]>[number]) => void;
 }) {
-  const [place, setPlace] = useState(row.place);
-  const { found } = row;
-  const at = found?.url ?? found?.path ?? row.place;
-  const wrong = Boolean(found?.error) || line?.tone === "bad"; // the place itself: it can be corrected and looked at again
-  const branch = found?.branch ?? "";
-  const branches = found?.branches?.includes(branch) ? found.branches : [branch, ...(found?.branches ?? [])];
-  return <li>
-    <div className="titled"><Icon name={found?.kind === "folder" ? "folder" : "branch"} />
-      <input type="text" value={row.folder} disabled={disabled || !found} spellCheck={false} onChange={(e) => onName(e.target.value)}
-        aria-label={T(`${at} 在项目里的文件夹名`, `Folder name in the project for ${at}`)} title={T("在项目里的文件夹名", "Folder name in the project")} />
-      <button type="button" className="ghost" disabled={disabled} onClick={onRemove} aria-label={T(`去掉 ${row.folder || at}`, `Remove ${row.folder || at}`)} title={T("去掉", "Remove")}><Icon name="close" /></button></div>
-    {wrong && !disabled ? <form className="fix" onSubmit={(e) => { e.preventDefault(); if (place.trim()) onPlace(place.trim()); }}>
-      <input type="text" value={place} onChange={(e) => setPlace(e.target.value)} aria-label={T("在哪里", "Where it is")} /><button>{T("再看一次", "Check again")}</button></form>
-      : <p className="h at">{at}</p>}
-    {branches.length > 1 ? <label className="h">{T("分支", "Branch")}<Select value={branch} disabled={disabled} onChange={(e) => onBranch(e.target.value)}>{branches.map((b) => <option key={b}>{b}</option>)}</Select></label>
-      : !wrong && branch && <p className="h">{T(`分支 ${branch}`, `Branch ${branch}`)}</p>}
-    {found?.warnings.map((text) => <div key={text} className="st wait"><i /><span>{text}</span></div>)}
-    {!found && <div className="st run"><i /><span>{T("正在看…", "Looking…")}</span></div>}
-    {problem && <p className="err" role="alert">{problem}</p>}
-    {line && (line.tone === "bad" ? <p className="err" role="alert">{line.text}</p> : <div className={`st ${line.tone}`}><i /><span>{line.text}</span></div>)}
-    {wrong && !disabled && isAddress(row.place) && <p className="h">{T("私有仓库？", "A private repository? ")}<button type="button" className="link" onClick={onLogin}>{T("连接 GitHub 或保存访问令牌", "Connect GitHub or save an access token")}</button></p>}
-    {repositories.length > 0 && !disabled && <div className="split">{!found?.repositories && <p className="h">{T(`里面有 ${repositories.length} 个 Git 仓库。作为一个文件夹打开，它们的提交历史不会带过来。`, `It holds ${repositories.length} Git ${repositories.length === 1 ? "repository" : "repositories"}. Opened as one folder, their commit history does not come along.`)}</p>}
-      <div className="acts"><button type="button" onClick={onSplit}>{T("各自保留历史（推荐）", "Keep each one's history (recommended)")}</button></div></div>}
+  const found = chosen.found[at], reading = chosen.reading[at]!, folder = chosen.folders[at]!;
+  const place = found?.url ?? found?.path ?? row.place;
+  const name = (alone ? found?.folder : folder) || place.split(/[\\/]/).filter(Boolean).pop()!;
+  const inner = found && !disabled ? innerLeft(found, chosen.found) : [];
+  const known = onGoTo && found?.open_in?.[0];
+  const { seen } = (found ?? {}) as { seen?: Preview };
+  return <li className={problem ? "bad" : ""}>
+    <div className="pk"><span className="mark place"><Pic found={found} place={row.place} /></span>
+      <span className="what">{alone || disabled || !found || found.error ? <b>{name}</b> : <input type="text" value={folder} spellCheck={false} onChange={(e) => onChange({ folder: e.target.value })} title={T("在项目里的文件夹名", "Folder name in the project")} aria-label={T(`${place} 在项目里的文件夹名`, `Folder name in the project for ${place}`)} />}
+        <small title={place}>{repoName(place) ?? place}{row.node && T(` · 在 ${row.node} 上`, ` · on ${row.node}`)}{seen && ` · ${size(seen.total_bytes)}`}</small></span>
+      {line ? <span className="stands"><State is={line.is} />{line.is !== "bad" && <small>{line.text}</small>}</span>
+        : !found ? <span className="stands"><State is="run" at={3} /><small role="status">{T("正在看…", "Looking…")}</small></span>
+          : !found.error && found.kind !== "folder" && (row.node ? <span className="stands"><GitBranch size={14} aria-hidden /><small>{found.branch}</small></span>
+            : <Branch row={row} found={found} reading={reading} disabled={disabled} label={T(`${name} 用哪个分支`, `Branch of ${name}`)} onPick={(branch) => onChange({ branch })} />)}
+      {!disabled && <button type="button" className="ghost only" onClick={onRemove} aria-label={T(`去掉 ${name}`, `Remove ${name}`)} title={T("去掉", "Remove")}><Icon name="close" size={14} /></button>}</div>
+    {(problem || line?.is === "bad") && <p className="err" role="alert">{problem ?? line!.text}</p>}
+    {found?.error && !disabled && <div className="acts"><button type="button" onClick={onFix}>{T("改一下", "Correct it")}</button><button type="button" disabled={reading} onClick={() => chosen.again(at)}>{T("再看一次", "Look again")}</button>
+      {isAddress(row.place) && <button type="button" onClick={onLogin}>{T("连接账号", "Connect an account")}</button>}</div>}
+    {found && !found.error && !disabled && <>
+      {known && <Hint act={<button type="button" onClick={() => onGoTo!(known)}>{known.archived ? T(`放回 ${known.name}`, `Put ${known.name} back`) : T(`回到 ${known.name}`, `Go to ${known.name}`)}</button>}>
+        {known.archived ? T("已经在归档的 ", "Open already, in the archived project ") : T("已经在 ", "Open already, in ")}<b>{known.name}</b>{T(" 里打开过", "")}</Hint>}
+      {found.uncommitted && <Loose is={found.uncommitted} bring={row.bring} disabled={disabled} onBring={(bring) => onChange({ bring })} />}
+      {found.warnings.map((text) => <Hint key={text}>{text}</Hint>)}
+      {inner.length > 0 && <Inside found={found} inner={inner} onInner={onInner} />}</>}
   </li>;
 }
 
-/** Open one project from several places: each becomes a folder of its own, side by side. */
-export function SeveralPlaces({ start, name: proposed, dialog, github, elsewhere, onMade, onBack }: {
-  start: string[]; name?: string; dialog: boolean; github: ReturnType<typeof useGitHub>; elsewhere: boolean; onMade: (projectId: string) => Promise<void>; onBack: (place: string) => void;
+/* ---------------- finding one ---------------- */
+
+/** `node`: on another computer. */
+interface Finding { from: "folder" | "github" | "url"; text: string; node: string }
+/** What was chosen, and what is typed, so that a place that was wrong can be corrected. */
+export interface Picked { rows: Row[]; finding: Finding }
+export const NONE: Picked = { rows: [], finding: { from: "folder", text: "", node: "" } };
+
+/** The repositories the login reaches, to tick. */
+function Mine({ installUrl, has, onAdd, onRemove }: { installUrl: string | null; has: (place: string) => boolean; onAdd: (place: string) => void; onRemove: (place: string) => void }) {
+  const [find, setFind] = useState("");
+  const { data, error, refetch } = useQuery({ queryKey: ["github", "repositories"], queryFn: get<Repos>("/api/live/github/repositories"), staleTime: 60_000 });
+  if (error) return <div><p className="err">{error.message}</p><div className="acts"><button type="button" onClick={() => void refetch()}>{T("再试一次", "Try again")}</button></div></div>;
+  if (!data) return <p className="h">{T("正在读取仓库…", "Reading your repositories…")}</p>;
+  const all = data.installations.flatMap((i) => i.repositories), word = find.trim().toLowerCase();
+  const shown = all.filter((r) => r.full_name.toLowerCase().includes(word));
+  const cut = data.truncated || data.installations.some((i) => i.truncated);
+  return <><label className="find1"><Search size={14} aria-hidden /><input type="text" value={find} autoFocus onChange={(e) => setFind(e.target.value)} placeholder={T("找仓库", "Find a repository")} aria-label={T("找仓库", "Find a repository")} /></label>
+    {shown.length > 0 && <div className="repos1">{shown.map((r) => { const on = has(r.clone_url); return <button type="button" key={r.full_name} aria-pressed={on} onClick={() => (on ? onRemove : onAdd)(r.clone_url)}><FolderGit2 size={16} aria-hidden /><b>{r.full_name}</b>
+      {r.private && <Lock size={12} role="img" aria-label={T("私有", "Private")} />}<small>{!r.can_push && T("只读", "Read only")}</small><i className="tick">{on && <Icon name="check" size={12} />}</i></button>; })}</div>}
+    {(cut || !shown.length) && <p className="h">{!all.length ? T("这个登录还看不到仓库。", "This login reaches no repository yet. ") : cut ? T("仓库太多，没有全部列出；没列出的用 Git 地址打开。", "Not all are listed; open the others by their Git address. ") : T("没有这样的仓库。", "No repository like that. ")}
+      {installUrl && <a href={installUrl} target="_blank" rel="noreferrer">{T("在 GitHub 上选它能看到哪些", "Choose on GitHub which ones it reaches")}</a>}</p>}</>;
+}
+
+/** Where the code is. `others`: computers that could hand over a folder of theirs. */
+function FindPlace({ finding, set, dialog, github, others, has, onAdd, onRemove }: {
+  finding: Finding; set: (next: Partial<Finding>) => void; dialog: boolean; github: ReturnType<typeof useGitHub>; others: MachineNode[]; has: (place: string) => boolean; onAdd: (place: string, node?: string) => void; onRemove: (place: string) => void;
 }) {
-  const [rows, setRows] = useState<Row[]>([]);
-  const [holds, setHolds] = useState<Record<number, string[]>>({}); // the repositories found inside a folder, by row
-  const [name, setName] = useState(proposed ?? "");
-  const [named, setNamed] = useState(Boolean(proposed));
-  const [adding, setAdding] = useState(start.length < 2);
-  const [from, setFrom] = useState<"here" | "github">("here");
-  const [text, setText] = useState("");
   const [browsing, setBrowsing] = useState(false);
-  const [job, setJob] = useState<ImportJob | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [links, setLinks] = useState<number | null>(null); // the row a login is being set up for
-  const [since, setSince] = useState(0);
-  const next = useRef(1);
-  const attempt = useRef(0);
-  const sending = useRef({ what: "", key: "" }); // a click whose answer was lost asks for the same opening again
-  useEffect(() => { if (!busy) { setSince(0); return; } const timer = setInterval(() => setSince((n) => n + 1), 1000); return () => clearInterval(timer); }, [busy]);
+  const { from, text } = finding, node = others.find((n) => n.node_id === finding.node);
+  const typed = text.trim().replace(/^"(.*)"$/, "$1"), start = isAddress(typed) ? "" : typed;
+  const system = node?.host_os ?? navigator.userAgent, example = /win/i.test(system) ? "D:\\code\\shop" : /mac/i.test(system) ? "/Users/me/code/shop" : "/home/me/code/shop";
+  const add = (place: string) => { if (!place) return; onAdd(place, isAddress(place) ? undefined : node?.node_id); set({ text: "" }); setBrowsing(false); };
+  const field = (icon: ReactNode, hint: string, label: string) => <form className="find1" onSubmit={(e) => { e.preventDefault(); add(typed); }}>{icon}<input key={from + (node?.node_id ?? "")} type="text" autoFocus={from === "url" || node !== undefined} value={text} spellCheck={false} onChange={(e) => set({ text: e.target.value })} placeholder={hint} aria-label={label} />{typed && <button>{T("加上", "Add")}</button>}</form>;
+  return <><Segments label={T("从哪里", "From where")} value={from} onPick={(next) => { set({ from: next, text: "" }); setBrowsing(false); }} options={[{ value: "folder", name: T("文件夹", "Folder") }, { value: "github", name: "GitHub" }, { value: "url", name: T("Git 地址", "Git address") }]} />
+    {from === "github" && (github.status?.enabled && github.status.state === "connected" ? <Mine installUrl={github.status.install_url} has={has} onAdd={onAdd} onRemove={onRemove} /> : <div><GitHub {...github} /></div>)}
+    {from === "folder" && <>
+      {others.length > 0 && <label className="onwhich">{T("在哪台电脑上", "On which computer")}<Select value={node?.node_id ?? ""} onChange={(e) => { set({ node: e.target.value }); setBrowsing(false); }}><option value="">{T("这台电脑", "This computer")}</option>{others.map((n) => <option key={n.node_id}>{n.node_id}</option>)}</Select></label>}
+      {!node && (browsing ? <Folders start={start} label={T("加上这个文件夹", "Add this folder")} onClose={() => setBrowsing(false)} onPick={add} /> : <ChooseFolder dialog={dialog} main={false} start={start} onBrowse={() => setBrowsing(true)} onPick={add}
+        big={<><FolderOpen size={24} strokeWidth={1.5} aria-hidden /><b>{T("选文件夹", "Choose a folder")}</b>{SHELL && <small>{T("也可以拖进来", "or drop it here")}</small>}</>} />)}
+      {!browsing && field(<FolderOpen size={14} aria-hidden />, example, node ? T(`${node.node_id} 上的完整路径`, `Full path on ${node.node_id}`) : T("或者写完整路径", "Or its full path"))}</>}
+    {from === "url" && field(<Link2 size={14} aria-hidden />, "https://gitlab.example.com/team/app.git", T("Git 地址", "Git address"))}</>;
+}
 
-  const change = (key: number, patch: Partial<Row>) => { setJob(null); setError(""); setRows((now) => now.map((row) => (row.key === key ? { ...row, ...patch } : row))); };
-  const look = async (asked: { key: number; place: string; branch?: string }[]) => {
-    let answers: CheckedPlace[];
-    try {
-      answers = (await api<{ places: CheckedPlace[] }>("/api/live/source-imports/check", "POST", { places: asked.map(({ place, branch }) => ({ place, ...(branch ? { branch } : {}) })) })).places;
-    } catch (err) {
-      answers = asked.map(({ place }) => ({ place, kind: null, folder: "", branch: null, warnings: [], error: (err as Error).message }));
-    }
-    const found = new Map(asked.flatMap(({ key }, i) => (answers[i] ? [[key, answers[i]] as const] : [])));
-    setRows((now) => withFound(now, found));
-    for (const [key, at] of found) if (at.repositories) setHolds((now) => ({ ...now, [key]: at.repositories!.map((name) => inside(at.path ?? at.place, name)) }));
-    else if (at.kind === "folder" || (!at.kind && !isAddress(at.place))) {
-      api<Listing>(`/api/live/folders?path=${q(at.path ?? at.place)}`).then((l) => setHolds((now) => ({ ...now, [key]: l.folders.filter((f) => f.git).map((f) => inside(l.path, f.name)) })), () => undefined);
-    }
-  };
-  const add = (places: string[]) => {
-    const fresh = places.map((place) => ({ key: next.current++, place, folder: "", named: false, found: null }));
-    setJob(null); setError(""); setText(""); setBrowsing(false);
-    setRows((now) => [...now, ...fresh]);
-    if (rows.length + fresh.length > 1) setAdding(false);
-    void look(fresh);
-  };
-  const begun = useRef(false);
-  useEffect(() => { if (!begun.current) { begun.current = true; if (start.length) add(start); } }, []);
-  useArrived((paths) => { // dropped on the window: more places
-    if (busy) setError(T("正在打开，好了以后再放一次。", "The project is being opened. Try again when that is done."));
-    else void api<Arrived>("/api/live/folders/arrived", "POST", { paths }).then((now) => add(now.folders), (err: Error) => setError(err.message));
-  });
-  const again = (key: number, place: string, branch?: string) => { change(key, { place, found: null }); setHolds((now) => ({ ...now, [key]: [] })); void look([{ key, place, branch }]); };
-  const remove = (row: Row) => {
-    const left = rows.filter((other) => other !== row);
-    if (left.length === 1 && rows.length === 2 && left[0]!.found && !left[0]!.found.error) { onBack(left[0]!.place); return; } // one place: opened the simple way
-    setJob(null); setError(""); setRows(left);
-    if (left.length < 2) setAdding(true);
-  };
-  const split = (row: Row) => {
-    if (!named) { setName(lastPart(row.place)); setNamed(true); }
-    setRows((now) => now.filter((other) => other !== row));
-    add(holds[row.key]!);
-  };
-  // Until it is typed, the project is called what its first folder is called.
-  const title = named ? name : rows.find((row) => row.folder)?.folder ?? "";
-
-  const open = async () => {
-    const turn = ++attempt.current;
-    const body = { name: title.trim(), sources: rows.map(({ place, folder, found }) => ({ place, folder, ...(found?.branch ? { branch: found.branch } : {}) })) };
-    const what = JSON.stringify(body);
-    if (sending.current.what !== what) sending.current = { what, key: newKey() };
-    setBusy(true); setError(""); setJob(null); setAdding(false);
-    try {
-      let now = (await api<{ job: ImportJob }>("/api/live/source-imports", "POST", { ...body, idempotency_key: sending.current.key })).job;
-      while (now.status !== "DONE" && now.status !== "FAILED") {
-        if (turn === attempt.current) setJob(now);
-        await pause(1000);
-        now = await stateOf(now.job_id);
-      }
-      if (turn !== attempt.current) { // given up meanwhile: the project does not stay in the list
-        if (now.project_id) await api(`/api/live/projects/${q(now.project_id)}/archive`, "POST", { archived: true }).catch(() => undefined);
-        return;
-      }
-      sending.current = { what: "", key: "" };
-      setJob(now);
-      if (now.status === "DONE") return await onMade(now.project_id!);
-      setError(now.message || T("项目没有打开，什么都没有留下。", "The project was not opened, and nothing of it was kept."));
-    } catch (err) {
-      if (turn === attempt.current) { setJob(null); setError((err as Error).message); }
-    } finally { if (turn === attempt.current) setBusy(false); }
-  };
-  const giveUp = () => { attempt.current += 1; sending.current = { what: "", key: "" }; setBusy(false); setJob(null); };
-  const failed = job?.status === "FAILED";
-  const connected = github.status?.enabled && github.status.state === "connected";
-
-  return <div className="start">
-    <b>{T("几个地方，一个项目", "Several places, one project")}</b>
-    <p className="h">{T("Agent 能同时看到所有地方，每个地方在项目里是一个文件夹。原来的文件不会被改动，交付时才会送回去。", "Agents see all places side by side, each in a folder of its own. Your files stay untouched until you deliver.")}</p>
-    {rows.length > 0 && <ul className="places">{rows.map((row) => <PlaceRow key={row.key} row={row} problem={rowProblem(row, rows)} line={job && openingLine(job, row.folder)} repositories={holds[row.key] ?? []} disabled={busy}
-      onName={(folder) => change(row.key, { folder, named: true })} onBranch={(branch) => again(row.key, row.place, branch)} onPlace={(place) => again(row.key, place)}
-      onSplit={() => split(row)} onRemove={() => remove(row)} onLogin={() => setLinks(row.key)} />)}</ul>}
-    {!busy && (adding ? <div className="adder">
-      <label htmlFor="another">{rows.length ? T("还有哪里？", "Where is the next one?") : T("第一个地方在哪里？", "Where is the first one?")}</label>
-      <div className="seg" role="group" aria-label={T("从哪里打开", "Open from")}>
-        <button type="button" aria-pressed={from === "here"} onClick={() => setFrom("here")}>{T("本机或 Git 地址", "Here or a Git address")}</button>
-        <button type="button" aria-pressed={from === "github"} onClick={() => { setFrom("github"); setBrowsing(false); }}>GitHub</button></div>
-      {from === "github" ? connected ? <RepoPicker installUrl={github.status!.install_url} onPick={(repo) => add([repo.clone_url])} /> : <GitHub {...github} />
-        : browsing ? <Folders start={isAddress(text) ? "" : text.trim()} label={T("加上这个文件夹", "Add this folder")} onClose={() => setBrowsing(false)} onPick={(path) => add([path])} />
-          : <form onSubmit={(e) => { e.preventDefault(); const place = text.trim().replace(/^"(.*)"$/, "$1"); if (place) add([place]); }}><input id="another" type="text" autoFocus value={text} onChange={(e) => setText(e.target.value)} />
-            <p className="h">{T("这台电脑上的文件夹，或者 Git 地址。", "A folder on this computer, or a Git address.")}{elsewhere && T("别的电脑上的文件夹只能单独打开。", " A folder on another computer can only be opened on its own.")}</p>
-            <ChooseFolder dialog={dialog} main={false} start={isAddress(text) ? "" : text.trim()} onBrowse={() => setBrowsing(true)} onPick={(path) => add([path])} />
-            <div className="acts"><button disabled={!text.trim()}>{T("加上", "Add")}</button></div></form>}
-    </div> : <button type="button" className="btn pick" onClick={() => setAdding(true)}><Icon name="plus" />{T("再加一个地方", "Add another place")}</button>)}
-    <form className="finish" onSubmit={(e) => { e.preventDefault(); if (canOpen(rows) && title.trim() && !busy) void open(); }}>
-      {rows.length > 1 && <label>{T("项目名", "Project name")}<input type="text" value={title} maxLength={80} disabled={busy} onChange={(e) => { setNamed(true); setName(e.target.value); }} /></label>}
-      {busy && <><div className="st run"><i /><span>{T("正在打开…", "Opening…")}{since >= 3 && ` ${since} ${T("秒", "s")}`}</span></div>
-        {since >= 15 && <p className="h">{T("大的仓库要几分钟。", "A large repository takes minutes.")}</p>}</>}
-      {error && <p className="err" role="alert">{error}</p>}
-      {failed && job.sources.some((source) => source.state === "FAILED") && <p className="h">{T("改好或去掉上面标出的地方，再试一次。", "Fix or remove the place marked above, then try again.")}</p>}
-      {rows.length > 1 && !busy && !failed && <p className="h">{T("打开以后暂时不能再加地方，请一次加全。", "A place cannot be added to an open project yet, so add them all now.")}</p>}
-      {/* keyed: the same element, turned into the submit button while it is clicked, would open the project again */}
-      <div className="acts">{busy ? <button key="stop" type="button" onClick={giveUp}>{T("不等了", "Stop waiting")}</button> : <>
-        <button className="pri" disabled={!canOpen(rows) || !title.trim()}>{failed ? T("再试一次", "Try again") : T("打开项目", "Open project")}</button>
-        <button type="button" className="ghost" onClick={() => onBack(rows[0]?.place ?? "")}>{T("只打开一个地方", "Open just one place")}</button></>}</div>
-    </form>
-    {links !== null && <Connections onClose={() => { const row = rows.find((r) => r.key === links); setLinks(null); void github.read(); if (row) again(row.key, row.place); }} />}
-  </div>;
+/** Finding places, and the list of those that were found. `others`: as in `FindPlace`. `busy`: they are being opened, `job` tells how
+    far each is. `onInstead`: the repositories inside take the place of the folder around them. `has`: it is in the project already. */
+export function Picking({ picked, change, chosen, others = [], busy = false, job, note, has = () => false, onInstead, onGoTo }: {
+  picked: Picked; change: (next: (now: Picked) => Picked) => void; chosen: Chosen; others?: MachineNode[]; busy?: boolean; job?: ImportJob; note?: ReactNode; has?: (place: string) => boolean;
+  onInstead?: () => void; onGoTo?: (project: NonNullable<CheckedPlace["open_in"]>[number]) => void;
+}) {
+  const github = useGitHub(), dialog = useSnapshot()?.folder_dialog === true;
+  const [login, setLogin] = useState(false);
+  const { rows, finding } = picked;
+  const set = (next: Partial<Finding>) => change((now) => ({ ...now, finding: { ...now.finding, ...next } }));
+  const drop = (gone: (r: Row) => boolean) => change((now) => ({ ...now, rows: now.rows.filter((r) => !gone(r)) }));
+  const add = (place: string, node?: string) => { if (!rows.some((r) => r.place === place && r.node === node)) change((now) => ({ ...now, rows: [...now.rows, newRow(place, { node })] })); };
+  return <>
+    {!busy && <FindPlace finding={finding} set={set} dialog={dialog} github={github} others={others} has={(place) => has(place) || rows.some((r) => r.place === place)} onAdd={add} onRemove={(place) => drop((r) => r.place === place)} />}
+    {note}
+    {rows.length > 0 && <ul className="picked">{rows.map((r, i) => <PlaceRow key={r.key} row={r} at={i} chosen={chosen} alone={rows.length === 1 && !chosen.beside} disabled={busy} problem={busy ? null : rowProblem(i, rows, chosen.found, chosen.folders, chosen.beside)} line={job ? openingLine(job, chosen.folders[i]!) : null}
+      onChange={(next) => change((now) => ({ ...now, rows: now.rows.map((x) => (x.key === r.key ? { ...x, ...next } : x)) }))} onRemove={() => drop((x) => x.key === r.key)} onLogin={() => setLogin(true)} onGoTo={onGoTo}
+      onFix={() => { drop((x) => x.key === r.key); set({ from: isAddress(r.place) ? "url" : "folder", text: r.place, node: r.node ?? "" }); }}
+      onInner={(inner, instead) => { if (instead) onInstead?.(); change((now) => { const more = inner.map((one) => newRow(one.path, { branch: one.branch ?? undefined, recorded: one.recorded ?? undefined })); return { ...now, rows: now.rows.flatMap((x) => (x.key !== r.key ? [x] : instead ? more : [x, ...more])) }; }); }} />)}</ul>}
+    {login && <GitAccounts onClose={() => { setLogin(false); void github.read(); void readNow(["github"]); void readNow(["place"]); }} />}</>;
 }

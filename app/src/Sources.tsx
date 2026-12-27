@@ -1,32 +1,25 @@
 import { useEffect, useState } from "react";
 import type { Desk } from "./Actions";
-import { api, q, useRead } from "./api";
-import { Connections } from "./Connect";
-import { T, lang } from "./i18n";
+import { api, q } from "./api";
+import { GitAccounts } from "./Connect";
+import { ProjectCode } from "./ProjectCode";
+import { T } from "./i18n";
 import { blockedThere, goesTo, placeOf, whyThere } from "./placeText";
 import type { Project, PullRequestSettings, Source, Sources as Answer } from "./types";
 import { Icon, useAct, useSay } from "./ui";
+import { readNow, useRead } from "./query";
 
 const urlOf = (projectId: string) => `/api/live/projects/${q(projectId)}/sources`;
 
-/** What delivery does was changed on a card: whoever shows it reads it again. */
-export const deliverySettings = new EventTarget();
+/** What delivery does was changed: whoever shows it reads it again. */
+export const readDelivery = (projectId: string) => Promise.all([readNow(["read", urlOf(projectId)]), readNow(["delivery", projectId])]);
 
 /** The places a project's code comes from when there are several; [] for one place, null while that is not known. */
 export function usePlaces(projectId: string | null): Source[] | null {
-  const [seen, setSeen] = useState<{ projectId: string; places: Source[] } | null>(null);
-  useEffect(() => {
-    if (!projectId) return;
-    let here = true;
-    let again: ReturnType<typeof setTimeout> | undefined;
-    const read = () => void api<Answer>(urlOf(projectId)).then((a) => { if (here) setSeen({ projectId, places: a.several ? a.sources : [] }); },
-      () => { if (here) { setSeen((now) => (now?.projectId === projectId ? now : { projectId, places: [] })); clearTimeout(again); again = setTimeout(read, 5000); } });
-    read();
-    deliverySettings.addEventListener("change", read);
-    return () => { here = false; clearTimeout(again); deliverySettings.removeEventListener("change", read); };
-  }, [projectId, lang]);
-  return seen && seen.projectId === projectId ? seen.places : null;
+  const { data, error } = useRead<Answer>(projectId && urlOf(projectId), (now) => !now && 5000);
+  return data ? (data.several ? data.sources : NONE) : error ? NONE : null;
 }
+const NONE: Source[] = [];
 
 /** Where the code is, for a project without a folder of its own on record. */
 export function PlaceLines({ projectId, shown }: { projectId: string; shown?: string }) {
@@ -81,7 +74,6 @@ function PullRequests({ source, pr, several, url, onSaved }: { source: Source; p
   return <><form onSubmit={(e) => { e.preventDefault(); if (!wrong) void act(async () => {
     await api(`${url}/${q(source.source_id)}/github-pr`, "PUT", settingsBody(pr, enabled, auto, repository));
     await onSaved();
-    deliverySettings.dispatchEvent(new Event("change"));
     say(T("已保存", "Saved"));
   }); }}>
     <label className="o"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /><span>{T("开 Pull Request", "Open pull requests")}
@@ -97,30 +89,23 @@ function PullRequests({ source, pr, several, url, onSaved }: { source: Source; p
     </>}
     {changed && <div className="acts"><button disabled={busy || wrong}>{T("保存", "Save")}</button></div>}
   </form>
-    {links && <Connections onClose={() => { setLinks(false); void onSaved(); deliverySettings.dispatchEvent(new Event("change")); }} />}</>;
+    {links && <GitAccounts onClose={() => { setLinks(false); void onSaved(); }} />}</>;
 }
 
-/** Where the code comes from, what delivery does with each place, and its pull-request settings. */
+/** Where the code comes from and what can be changed about that; then what delivery does with each place, and its pull-request settings. */
 export function SourceList({ project, desk }: { project: Project; desk: Desk }) {
   const url = urlOf(project.project_id);
-  const { data, error, read } = useRead<Answer>(url);
-  if (error) return <><h4>{T("代码来源", "Where the code comes from")}</h4><p className="err">{error}</p></>;
-  if (!data) return null;
-  const { several, sources } = data;
-  return <>
-    <h4>{several ? T(`代码来自 ${sources.length} 个地方`, `The code comes from ${sources.length} places`) : T("代码来源", "Where the code comes from")}</h4>
-    {several && <p className="h">{T("Agent 能同时看到它们，每个地方是一个文件夹。原来的文件在交付之前不会动。", "Agents see them side by side, each in its own folder. The originals stay untouched until you deliver.")}</p>}
-    {sources.map((s) => {
+  const { data, error } = useRead<Answer>(url);
+  return <><h4>{T("代码", "Code")}</h4><ProjectCode projectId={project.project_id} />
+    <h4>{T("交付到哪里", "Where it is delivered")}</h4>
+    {error && <p className="err">{error}</p>}
+    {data?.sources.map((s) => {
       const why = whyThere(s.delivery);
-      const place = placeOf(s);
       return <div className="rule source" key={s.source_id}>
-        <div className="titled"><Icon name={s.kind === "folder" ? "folder" : "branch"} /><b>{s.folder ?? project.name}</b></div>
-        <small>{place || T("代码是推送进来的", "The code was pushed here")}{s.branch && ` · ${s.branch}`}</small>
+        {data.several && <div className="titled"><Icon name={s.kind === "folder" ? "folder" : "branch"} /><b>{s.folder}</b></div>}
         <div className={`st ${blockedThere(s.delivery) ? "wait" : s.delivery.kind ? "ok" : ""}`}><i /><span>{goesTo(s.delivery, s.node_id)}{why && <small>{why}</small>}</span></div>
         {s.pull_request && <details><summary>{T("Pull Request 设置", "Pull request settings")}</summary>
-          <PullRequests source={s} pr={s.pull_request} several={several} url={url} onSaved={() => Promise.all([read(), desk.refresh()])} /></details>}
+          <PullRequests source={s} pr={s.pull_request} several={data.several} url={url} onSaved={() => Promise.all([readDelivery(project.project_id), desk.refresh()])} /></details>}
       </div>;
-    })}
-    <p className="h">{T("已经打开的项目暂时不能再加地方。要合在一起用，请用所有这些地方新开一个项目。", "An open project cannot take another place yet. To use more together, open a new project from all of them.")}</p>
-  </>;
+    })}</>;
 }

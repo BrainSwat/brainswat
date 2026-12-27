@@ -20,6 +20,7 @@ from threading import Lock
 from time import monotonic
 from typing import Any
 
+from ma_core.env_commands import ENV_COMMAND_CAPABILITY
 from ma_core.instruction_files import INSTRUCTIONS_CLEANUP_CAPABILITY
 from ma_core.messages import english, msg
 from ma_core.permission_levels import PERMISSION_CAPABILITY
@@ -312,10 +313,10 @@ def find_program(name: str) -> str | None:
     if not own or not ours:
         return own or ours
     if name == "dsh":
-        return own if _launcher_mentions(own, "@deepseek-ai") and not dsh_node_problem(own) else ours
+        return own if launcher_mentions(own, "@deepseek-ai") and not dsh_node_problem(own) else ours
     from ma_worker import workbuddy
 
-    return own if _launcher_mentions(own, "@tencent-ai") and not workbuddy.problem(own) else ours
+    return own if launcher_mentions(own, "@tencent-ai") and not workbuddy.problem(own) else ours
 
 
 def node_range(wanted: str) -> list[tuple[bool, list[int]]]:
@@ -578,10 +579,15 @@ def verification_programs_digest(programs: list[str]) -> str:
 # plain folder). `brain.instructions_cleanup`: the `remove_instructions` diagnostic. `brain.code_copy`: a managed Brain
 # turn starts with a copy of its projects' integration commits. `brain.turn_stop`: it ends a running planner turn when
 # the operator stops it (F86). `brain.turn_files`: a planner turn gets the files the operator added (F84).
+# `worker.parallel_install`: it installs several agents at once (B209).
+# `code.transfers`: it waits for a turn's code as long as data comes, says how far it is, and fetches it ahead (B212).
+# `task.other_branch`: of a task that merges another branch in, it limits only what the executor wrote (F100).
+# `env.command_text`: `read_env_command` finds the text of a command on an environment in the local log (F101).
 WORKER_CAPABILITIES: tuple[str, ...] = (
     "verification.direct_exec", "worker.self_upgrade", "project.prepare_commands", "worker.upgrade_when_idle",
-    "node.baseline_sync", "brain.review_fetch", "brain.code_copy", "brain.turn_stop", "brain.turn_files", "task.model_choice",
-    SKILLS_CAPABILITY, INSTRUCTIONS_CLEANUP_CAPABILITY, PERMISSION_CAPABILITY,
+    "node.baseline_sync", "worker.parallel_install", "brain.review_fetch", "brain.code_copy", "brain.turn_stop",
+    "brain.turn_files", "task.model_choice", "code.transfers", "task.other_branch",
+    SKILLS_CAPABILITY, INSTRUCTIONS_CLEANUP_CAPABILITY, PERMISSION_CAPABILITY, ENV_COMMAND_CAPABILITY,
 )
 
 
@@ -718,7 +724,7 @@ _LAUNCHER_SCAN_LIMIT = 256 * 1024 * 1024
 _launcher_marks: dict[tuple[str, str, int, int], bool] = {}
 
 
-def _launcher_mentions(path: str, marker: str) -> bool:
+def launcher_mentions(path: str, marker: str) -> bool:
     """Whether a launcher's resolved path, or the program or shim itself, names `marker` (read, never run)."""
     try:
         real = os.path.realpath(path)
@@ -754,7 +760,7 @@ def _workbuddy_tool() -> dict[str, Any]:
     from ma_worker.cli_install import cli_support
 
     path = find_program(workbuddy.CLI)
-    ours = bool(path) and _launcher_mentions(path, "@tencent-ai")
+    ours = bool(path) and launcher_mentions(path, "@tencent-ai")
     if ours or (path and workbuddy.desktop_copy(path)):
         problem = workbuddy.problem(path)
         detail = english(problem) if problem else f"Found at {path}"
@@ -865,7 +871,7 @@ def discover_host_tools(*, include_mock: bool | None = None) -> list[dict[str, A
     # `dsh` is also an older distributed shell: only the launcher of the npm package counts. Its recommended ID is not
     # `local-dsh-1`, which an agent added through ACP before 0.6.0 may have.
     dsh_path = find_program("dsh")
-    dsh_found = bool(dsh_path) and _launcher_mentions(dsh_path, "@deepseek-ai")
+    dsh_found = bool(dsh_path) and launcher_mentions(dsh_path, "@deepseek-ai")
     dsh_problem = dsh_node_problem(dsh_path) if dsh_found else None
     tools.append(
         {
@@ -921,7 +927,7 @@ def discover_host_tools(*, include_mock: bool | None = None) -> list[dict[str, A
                 found_bin = name
                 break
         trusted = bool(found_path) and (
-            (found_bin in spec["distinct"]) or _launcher_mentions(found_path, spec["marker"])
+            (found_bin in spec["distinct"]) or launcher_mentions(found_path, spec["marker"])
         )
         tools.append(
             {

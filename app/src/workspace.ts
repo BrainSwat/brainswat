@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, followEvents, q } from "./api";
-import { lang } from "./i18n";
-import { paced, readings } from "./paced";
-import { keep } from "./same";
-import { whileSeen } from "./sight";
+import { queryOptions, useQueries, type UseQueryResult } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { heed } from "./activity";
+import { ApiError, api, followEvents, q } from "./api";
+import { paced } from "./paced";
+import { get, lastEvent, nodesQuery, readNow, readSoon, snapshotQuery } from "./query";
 import { report, stepOf } from "./steps";
+import { FROM_NOW } from "./stream";
 import type { Brain, Conversation, InboxItem, MachineNode, Snapshot, StudioState } from "./types";
 
 export interface Workspace {
@@ -29,84 +30,73 @@ export function openOn(opened: Opened, projectId: string, conversations: Convers
   return { ...opened, [projectId]: going?.conversation_id ?? null };
 }
 
-const POLL_MS = 10_000; // the event stream is what makes the page live; this covers what sends no event (quota, health)
+/** The project that was shown last may be gone. */
+const noProject = (err: unknown): { items: InboxItem[] } => { if (!(err instanceof ApiError) || err.status !== 404) throw err; return { items: [] }; };
+const inboxQuery = (projectId: string | null) => queryOptions({
+  queryKey: ["inbox", projectId],
+  queryFn: async (at) => (projectId === null ? [] : (await get<{ items: InboxItem[] }>(`/api/live/inbox?project_id=${q(projectId)}`)(at).catch(noProject)).items),
+});
+const brainsQuery = queryOptions({ queryKey: ["brains"], queryFn: (at) => get<{ brains: Brain[] }>("/api/live/brains")(at).then((now) => now.brains) });
+export const stateQuery = queryOptions({ queryKey: ["state"], queryFn: get<StudioState>("/api/state") });
+
+/** The event stream is what makes the page live; the rounds cover what sends no event (quota, health). Coming back into sight
+ *  reads everything, for out of sight nothing is read whatever is told. */
+const LIVE = { staleTime: 0, refetchInterval: 10_000, refetchOnWindowFocus: "always" } as const;
+export const workspaceQueries = (of: string | null) => [
+  { ...snapshotQuery(of), ...LIVE }, { ...inboxQuery(of), ...LIVE }, { ...brainsQuery, ...LIVE }, { ...stateQuery, ...LIVE }, { ...nodesQuery, ...LIVE },
+] as const;
 /** A step of an agent or a planner comes every second while work goes on. It changes neither the canvases nor the computers, which
- *  are half of what a reading asks for: those are read after every other event, in every round and after the operator's own clicks. */
+ *  are half of what there is to read: those are read after every other event, in every round and after the operator's own clicks. */
 const STEPS = ["task.progress", "brain.steps"];
+/** Reads it all again, or what a step can have changed, and waits until it is there. */
+export const readWorkspace = (of: string | null, step = false): Promise<void> =>
+  Promise.all(workspaceQueries(of).slice(0, step ? 3 : 5).map((one) => readNow(one.queryKey))).then(() => undefined);
 
-/** Most of the answers is lists that no part of this page uses: neither held nor compared. */
-const without = (part: object | null, unused: string) => part && Reflect.deleteProperty(part, unused);
+type Answers = [UseQueryResult<Snapshot>, UseQueryResult<InboxItem[]>, UseQueryResult<Brain[]>, UseQueryResult<StudioState>, UseQueryResult<MachineNode[]>];
+interface Shown { ws: Workspace | null; failed: string | null; /** Grows with every reading: the chat reads its feed again. */ tick: number }
+/** The five answers as one, for a window that came to its project just now. What is there stays until all that is being read has
+ *  come: a card is never drawn without the agent that the next answer brings, and why something failed does not come and go. */
+export function together(since = Date.now()): (answers: Answers) => Shown {
+  let shown: Shown = { ws: null, failed: null, tick: 0 };
+  return (answers) => {
+    if ((shown.ws || shown.failed) && answers.some((one) => one.isFetching)) return shown;
+    const [snap, inbox, brains, state, nodes] = answers;
+    const failed = answers.find((one) => one.error)?.error?.message ?? null, tick = snap.dataUpdatedAt;
+    // What was read before the window came here may have changed unheard.
+    if (!snap.data || !inbox.data || !brains.data || !state.data || !nodes.data || answers.some((one) => one.dataUpdatedAt < since)) return (shown = { ws: null, failed, tick });
+    const tasks = new Map((snap.data.snapshot?.runs ?? []).flatMap((r) => r.tasks).map((t) => [t.task_id, t]));
+    const items = inbox.data.map((i) => ({ ...i, permission: i.permission ?? tasks.get(i.task_id ?? "")?.permission }));
+    return (shown = { ws: { snap: snap.data, inbox: items, brains: brains.data, state: state.data, nodes: nodes.data }, failed, tick });
+  };
+}
 
-/** `likely`: the project the window will probably show. It is read before the page knows that it exists, and then not again. */
-export function useWorkspace(projectId: string | null, likely: string | null) {
-  const [ws, setWs] = useState<Workspace | null>(null);
-  const [error, setError] = useState<string | null>(null);
+/** `of`: the project of the window, or before that is known the one it will probably be; null for none. */
+export function useWorkspace(of: string | null) {
+  const combine = useMemo(() => together(), [of]);
+  const { ws, failed, tick } = useQueries({ queries: workspaceQueries(of), combine });
   const [linked, setLinked] = useState(true);
-  const [tick, setTick] = useState(0); // grows with every refresh: the chat reads its feed again
-  const latest = useRef(0);
-  const seq = useRef(0);
-  const whole = useRef(readings()).current;
-  const first = useRef(likely).current;
-  const of = projectId ?? first;
-  const wanted = useRef(of);
-  wanted.current = of;
+  const refresh = useCallback(() => readWorkspace(of), [of]);
+  useEffect(() => { void refresh(); }, [refresh]);
 
-  const read = useCallback(async (step: boolean) => {
-    if (wanted.current !== of) return; // asked for by something that was begun in the project before: this one's answer must not be replaced
-    const turn = ++latest.current;
-    const all = whole.begin(step);
-    try {
-      const [snap, inbox, brains, state, nodes] = await Promise.all([
-        api<Snapshot>(`/api/live/snapshot${of ? `?project_id=${q(of)}` : ""}`),
-        of ? api<{ items: InboxItem[] }>(`/api/live/inbox?project_id=${q(of)}`).catch(noProject) : { items: [] },
-        api<{ brains: Brain[] }>("/api/live/brains"),
-        all ? api<StudioState>("/api/state") : null,
-        all ? api<{ nodes: MachineNode[] }>("/api/live/nodes") : null,
-      ]);
-      if (turn !== latest.current) return; // a newer answer is on its way
-      if (all) whole.due(false);
-      if (!snap.projects.some((p) => p.project_id === of)) snap.project_id = null;
-      const tasks = new Map((snap.snapshot?.runs ?? []).flatMap((r) => r.tasks).map((t) => [t.task_id, t]));
-      const items = inbox.items.map((i) => ({ ...i, permission: i.permission ?? tasks.get(i.task_id ?? "")?.permission }));
-      seq.current = snap.snapshot?.last_event_seq ?? 0;
-      without(snap, "worker_nodes"); without(snap.snapshot, "recent_events"); nodes?.nodes.forEach((node) => without(node, "recent_diagnostics"));
-      setWs((old) => keep(old, { snap, inbox: items, brains: brains.brains, state: state ?? old!.state, nodes: nodes?.nodes ?? old!.nodes }));
-      setError(null);
-      setTick((n) => n + 1);
-    } catch (err) {
-      whole.due(true);
-      if (turn === latest.current) setError((err as Error).message);
-    } finally {
-      whole.end(all);
-    }
-  }, [of, lang]);
-  const refresh = useCallback(() => read(false), [read]);
-
+  const ready = ws !== null && ws.snap.project_id === of;
   useEffect(() => {
-    setWs((old) => (old && old.snap.project_id !== of ? null : old));
-    whole.due(true);
-    void refresh();
-    return whileSeen(() => void refresh(), POLL_MS);
-  }, [refresh, of]);
-
-  const ready = ws !== null && ws.snap.project_id === projectId;
-  useEffect(() => {
-    if (!projectId || !ready) return;
+    if (!ready) return;
     let step = true; // whether only steps were told since the last reading
-    const soon = paced(() => { const only = step; step = true; return read(only); });
-    const stop = followEvents(projectId, seq.current, (sent, late) => {
+    const soon = paced(() => { const only = step; step = true; return readWorkspace(of, only); });
+    const stop = followEvents(of, lastEvent.get(of) ?? FROM_NOW, (sent, late) => {
+      if (heed(sent)) return;
+      if (!of && STEPS.includes(sent?.event ?? "")) return; // the list of projects shows no steps
       const said = stepOf(sent?.data);
       if (said) report(said, late);
-      if (!STEPS.includes(sent?.event ?? "")) step = false;
-      if (!document.hidden) soon.ask(); // out of sight nothing is read; coming back reads everything
+      if (!STEPS.includes(sent?.event ?? "")) { step = false; readSoon(["tailnet"]); readSoon(["projects"]); }
+      if (sent?.event === "project.changed") void readNow(); // its name or its places: that shows in many parts of the page
+      if (!document.hidden) soon.ask();
     }, setLinked);
     return () => { stop(); soon.stop(); };
-  }, [projectId, ready, read]);
+  }, [of, ready]);
 
-  return { ws, error, linked, refresh, tick };
+  return { ws, error: failed, linked, refresh, tick };
 }
-/** The project that was shown last may be gone. */
-const noProject = (err: unknown): { items: InboxItem[] } => { if ((err as { status?: number }).status !== 404) throw err; return { items: [] }; };
 
 export { canvasOf, entityOf } from "./links";
 

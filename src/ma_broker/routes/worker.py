@@ -268,7 +268,7 @@ def register_worker(
             return sched.acquire_env_lock(
                 hold_id=str(payload.get("hold_id") or ""), env_id=str(payload.get("env_id") or ""),
                 mode=str(payload.get("mode") or "shared"), task_id=str(payload["task_id"]),
-                lease_id=str(payload["lease_id"]),
+                lease_id=str(payload["lease_id"]), about=payload.get("about"),
             )
         except PolicyViolationError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -280,7 +280,9 @@ def register_worker(
     @app.post("/api/v1/worker/env-locks/heartbeat")
     async def worker_env_lock_heartbeat(payload: dict[str, Any]) -> dict[str, Any]:
         _env_lock_caller(payload)
-        return sched.heartbeat_env_lock(hold_id=str(payload.get("hold_id") or ""), lease_id=str(payload["lease_id"]))
+        return sched.heartbeat_env_lock(
+            hold_id=str(payload.get("hold_id") or ""), lease_id=str(payload["lease_id"]), files=payload.get("files"),
+        )
 
     @app.post("/api/v1/worker/env-locks/release")
     async def worker_env_lock_release(payload: dict[str, Any]) -> dict[str, Any]:
@@ -289,9 +291,12 @@ def register_worker(
         except HTTPException as exc:
             if exc.status_code != 409:
                 raise
-            # The task lease already ended: its rows are reclaimed with it, so there is nothing left to release.
+            # The task lease already ended, and its rows with it: nothing is left to release, and the pages learn of it now.
+            sched.reap_env_locks()
             return {"released": False}
-        return sched.release_env_lock(hold_id=str(payload.get("hold_id") or ""), lease_id=str(payload["lease_id"]))
+        return sched.release_env_lock(
+            hold_id=str(payload.get("hold_id") or ""), lease_id=str(payload["lease_id"]), ended=payload.get("ended"),
+        )
 
     # A check or a command on an Env that another computer connects to, for the `ma-env` of a task. Beside the lock's
     # routes, since the caller is known the same way: by the token of its task lease, whatever the network mode. Neither

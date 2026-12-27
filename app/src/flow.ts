@@ -1,6 +1,6 @@
 // Where a task, an agent, a line of the canvas and the whole batch stand, and what changed between two readings of the
 // Broker. No words, no React and no requests here; how each state looks and what it is called is in `stages.ts`.
-import type { Brain, InboxItem, Run, Snapshot, Task, Usage } from "./types";
+import type { Brain, EnvCommand, InboxItem, Run, Snapshot, Task, Usage } from "./types";
 
 export const RUNNING = ["LEASED", "RUNNING", "MERGE_VERIFYING"];
 export const OPEN_RUN = ["PLANNING", "ACTIVE", "PAUSED_CIRCUIT_OPEN", "PAUSED_ENVIRONMENT", "VERIFYING"];
@@ -16,7 +16,7 @@ export const stepsOf = (task: Task): readonly Step[] => (mergesNothing(task) ? S
 export type Is =
   | "approval" | "deps" | "queued" | "again" | "permission" | "quota" | "balance" | "offline" | "busy" // not started
   | "taken" | "work" | "env" | "quiet" | "check" | "handin" | "review" | "merge" // under way
-  | "merged" | "kept" | "asks" | "conflict" | "failed" | "gone" | "undone"; // ended, or stopped
+  | "merged" | "kept" | "asks" | "conflict" | "clash" | "failed" | "gone" | "undone"; // ended, or stopped
 /** `you` waits for the operator, `hold` for something that comes by itself (a reset, a machine, a lock). */
 export type Mood = "rest" | "hold" | "run" | "review" | "you" | "bad" | "ok";
 /** `step` is the index in `STEPS`: -1 before the first, 5 after the last. `mine`: the operator can settle it now. */
@@ -49,7 +49,7 @@ export function phase(task: Task, inbox: InboxItem[] = []): Phase {
     case "MERGE_VERIFYING": return say("merge", 4, "run");
     case "ACCEPTED": return say(mergesNothing(task) ? "kept" : "merged", 5, "ok");
     case "NEEDS_DECISION": return say("asks", stoppedAt, mine ? "you" : "review");
-    case "MERGE_CONFLICT": return say("conflict", 4, "bad");
+    case "MERGE_CONFLICT": return say(task.fails_together ? "clash" : "conflict", 4, "bad"); // `clash`: alone it passed
     case "FAILED_EXHAUSTED": return say("failed", stoppedAt, "bad");
     default: return say(isUndone(task) ? "undone" : "gone", -1, "rest");
   }
@@ -109,7 +109,8 @@ export function isReviewed(task: Task, brain: Brain | undefined, projectId: stri
   return planning(brain, projectId) === "review" && task.status === "IN_REVIEW" && Date.parse(task.updated_at) <= Date.parse(brain!.turn!.started_at) + 1000;
 }
 
-export type Flow = "rest" | "hold" | "work" | "check" | "merge" | "review" | "reviewing" | "you" | "bad";
+/** `code`: the project's code is on its way to the agent's computer. */
+export type Flow = "rest" | "hold" | "code" | "work" | "check" | "merge" | "review" | "reviewing" | "you" | "bad";
 /** The state of a line and how many tasks are in it. `back`: it goes from the line's target to its source. */
 export interface LineState { is: Flow; n: number; back?: boolean }
 const REST: LineState = { is: "rest", n: 0 };
@@ -153,11 +154,10 @@ export function otherLine(agentId: string, projectId: string | undefined, snap: 
   return projectId && snap.snapshot?.working_elsewhere?.[agentId]?.includes(projectId) ? { is: "work", n: 1 } : REST;
 }
 
-/** From an agent to an environment: only while a command of its task runs there, or waits for its turn. */
-export function envLine(agentId: string, envId: string, locks: Snapshot["env_locks"]): LineState {
-  const count = (list?: { agent_id?: string }[]) => (list ?? []).filter((x) => x.agent_id === agentId).length;
-  const [holds, waits] = [count(locks?.[envId]?.holders), count(locks?.[envId]?.waiting)];
-  return holds ? { is: "work", n: holds } : waits ? { is: "hold", n: waits } : REST;
+/** From an agent to an environment: whether a command of its tasks runs there, failed there, or waits for its turn. */
+export function envLine(agentId: string, envId: string, commands: EnvCommand[]): LineState {
+  const its = commands.filter((c) => c.agent_id === agentId && c.env_id === envId);
+  return first(["work", its.filter((c) => c.state === "running")], ["bad", its.filter((c) => c.stands)], ["hold", its.filter((c) => c.state === "waiting")]);
 }
 
 export interface Batch {

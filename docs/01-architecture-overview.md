@@ -2,7 +2,7 @@
 
 > **这是早期的设计文档，留作背景。** 现在的结构见 [architecture.md](architecture.md)（英文）；与代码不一致的地方以代码为准。
 
-> 本文档定义**远端 Claude Code CLI（总设计师与调度大脑）**与**本机 Windows Codex / AGY（多执行器与本地构建验证节点）**之间的全自动无人值守多 Agent 协作架构。整套方案保持**实现语言无关**，以清晰边界、强契约协议和可验证门禁为核心设计原则。
+> 本文档定义**远端 Claude Code CLI（总设计师与调度大脑）** 与 **本机 Windows Codex / AGY（多执行器与本地构建验证节点）** 之间的全自动无人值守多 Agent 协作架构。整套方案保持**实现语言无关**，以清晰边界、强契约协议和可验证门禁为核心设计原则。
 
 > 下文与现在的实现不同的地方：
 >
@@ -32,7 +32,7 @@
 
 ## 2. 逻辑拓扑与双端组件边界
 
-整套系统按**控制面（Control Plane）**、**数据/代码面（Code & Memory Plane）**与**执行面（Execution Plane）**三层解耦，部署在两台通过 Tailscale 私网互联的 PC 上：
+整套系统按**控制面（Control Plane）**、**数据/代码面（Code & Memory Plane）** 与 **执行面（Execution Plane）** 三层解耦，部署在两台通过 Tailscale 私网互联的 PC 上：
 
 ```mermaid
 flowchart LR

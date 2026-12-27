@@ -134,7 +134,7 @@ def _base64(text: str) -> str:
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
-def _wslpath(way: str, path: str) -> str:
+def wslpath(way: str, path: str) -> str:
     """`-w`: as Windows names it; `-u`: as this Linux does. "" when the other side cannot reach it."""
     try:
         done = subprocess.run(["wslpath", way, path], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
@@ -153,7 +153,7 @@ class _Shown:
         self.kind, program = found
         self.owner = owner
         if self.kind == "wsl" and start:
-            start = _wslpath("-w", start)
+            start = wslpath("-w", start)
         self.out, self.err = tempfile.TemporaryFile(), tempfile.TemporaryFile()  # nobody reads while it is open
         options: dict[str, Any] = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
         self.process = subprocess.Popen(
@@ -168,7 +168,7 @@ class _Shown:
             texts.append(stream.read())
             stream.close()
         path = chosen(self.kind, self.process.returncode, *texts)
-        if path and self.kind == "wsl" and not (path := _wslpath("-u", there := path)):
+        if path and self.kind == "wsl" and not (path := wslpath("-u", there := path)):
             raise DialogFailed(there)
         return path
 

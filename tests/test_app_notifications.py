@@ -67,6 +67,7 @@ class App:
 @pytest.fixture
 async def app(tmp_path, monkeypatch, anyio_backend):
     monkeypatch.setenv(desktop.INSTANCE_ENV, "ours")
+    monkeypatch.setattr(live_app, "MAC", False)
     monkeypatch.setattr(live_app, "windows_shows_none", lambda: False)  # not what this computer's Windows is set to
     it = App(tmp_path)
     it.work()
@@ -123,6 +124,13 @@ async def test_a_finished_batch_is_told_once(app):
     assert app.told() is None
 
 
+async def test_a_server_in_wsl_hears_from_the_program_that_windows_shows_none(app, monkeypatch):
+    monkeypatch.setattr(live_app, "NEWS_WAIT_SEC", 0.01)
+    for blocked in (True, False):
+        await app.client.post(NEWS, json={"instance": "ours", "blocked": blocked})
+        assert (await app.client.get(SWITCH)).json()["notifications"]["blocked"] is blocked
+
+
 async def test_switched_off_nothing_is_told_and_switched_on_it_starts_from_what_waits_then(app, monkeypatch):
     app.told()
     assert (await app.client.get(SWITCH)).json() == {"notifications": {"on": True, "blocked": False}}
@@ -136,6 +144,11 @@ async def test_switched_off_nothing_is_told_and_switched_on_it_starts_from_what_
     app.wait_for_operator("shop", "t2")
     await app.client.post(SWITCH, json={"on": True})
     assert app.told()["title"].endswith("Task t2"), "switched on twice loses nothing"
+
+
+async def test_on_macos_there_is_nothing_to_switch_because_the_program_there_shows_none(app, monkeypatch):
+    monkeypatch.setattr(live_app, "MAC", True)
+    assert (await app.client.get(SWITCH)).json() == {"notifications": None}
 
 
 async def test_the_language_is_the_one_of_the_page(app):
@@ -182,7 +195,7 @@ async def test_the_question_waits_until_there_is_something(app, monkeypatch):
     assert (await asked).json()["news"]["project"] == "shop"
     assert not app.sched._subscribers
     monkeypatch.setattr(live_app, "NEWS_WAIT_SEC", 0.05)
-    assert (await app.client.post(NEWS, json={"instance": "ours"})).json() == {"news": None}
+    assert (await app.client.post(NEWS, json={"instance": "ours"})).json()["news"] is None
 
 
 async def test_another_application_gets_nothing_and_a_server_of_none_has_no_switch(app, monkeypatch):
@@ -202,5 +215,5 @@ async def test_a_question_nobody_waits_for_any_more_uses_nothing_up(app, monkeyp
         return True
 
     monkeypatch.setattr("starlette.requests.Request.is_disconnected", gone)
-    assert (await app.client.post(NEWS, json={"instance": "ours"})).json() == {"news": None}
+    assert (await app.client.post(NEWS, json={"instance": "ours"})).json()["news"] is None
     assert app.told() is not None

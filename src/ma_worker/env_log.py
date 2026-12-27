@@ -2,7 +2,8 @@
 
 Every `exec_on_env`, `upload_to_env`, `sync_dir_to_env` and `download_from_env` call writes a record on the machine
 running `ma-env`, under `<policy_file.parent>/logs/env-commands/`, one file per `ma-env` process. Secrets are
-redacted before any truncation; command stdout/stderr and file contents are never recorded.
+redacted before any truncation; command stdout/stderr and file contents are never recorded. The operator reads one record
+at a time in the workbench (`command_text`): it is sent when they open it, and the server does not keep it.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import Any
 
 from ma_core.config import utc_now_iso
 from ma_core.secret_files import open_secret_file, protect_secret_acl
-from ma_core.security import redact_secrets
+from ma_core.security import hide_secrets, redact_secrets
 from ma_worker.env_lock import ENV_LOCK_CONTEXT_VAR
 
 LOG_SUBDIR = Path("logs") / "env-commands"
@@ -223,3 +224,31 @@ def write_env_log(
         return file_path
     except Exception:
         return None
+
+
+def command_text(log_dir: Path | None, call_id: str, task_id: str) -> dict[str, str] | None:
+    """What one call of a task ran, and why it did not work where that is known, with secrets hidden once more; None when
+    the log does not have it (any more)."""
+    if log_dir is None or not call_id or not log_dir.is_dir():
+        return None
+    found: dict[str, Any] = {}
+    named = f"-{_safe_name_part(task_id, 'no-task')}"
+    for path in sorted((p for p in log_dir.glob("*.jsonl") if named in p.name), reverse=True):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:  # deleted meanwhile, to stay within the size
+            continue
+        for line in lines:
+            if call_id not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and entry.get("call_id") == call_id and entry.get("task_id") == task_id:
+                found.update(entry)  # the record of its end adds to that of its start
+        if found:
+            break
+    ways = [str(found[key]) for key in ("local_path", "remote_path") if found.get(key)]
+    text = str(found.get("command") or " \u2192 ".join(reversed(ways) if found.get("op") == "download" else ways))
+    return {"text": hide_secrets(text), "error": hide_secrets(str(found.get("error") or ""))} if text else None

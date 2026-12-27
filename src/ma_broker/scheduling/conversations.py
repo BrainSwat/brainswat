@@ -30,6 +30,7 @@ from ma_broker.scheduling.common import (
 )
 from ma_broker.scheduling.lifecycle import OPEN_RUN_STATUSES
 from ma_broker.scheduling.plan_growth import plan_growth
+from ma_broker.scheduling.questions import answers_shown
 from ma_broker.scheduling.recovery import AMENDMENT_HEADING
 from ma_broker.scheduling.task_undo import HELPER_PREFIX
 from ma_broker.scheduling.turn_stop import TURN_STOPPED
@@ -213,11 +214,12 @@ class ConversationsMixin:
         events = [*taken, self._conversation_event(
             conn, PLANNER_CHANGED, row["project_id"], conversation_id, brain_id, {"previous_brain_id": before},
         )]
+        held = self._take_held_in_tx(conn, before, conversation_id)
         unread = conn.execute(
             "SELECT m.* FROM events e JOIN brain_messages m ON m.message_id = json_extract(e.event_json, '$.payload.message_id')"
-            " WHERE e.project_id = ? AND e.event_type = 'brain.message' AND e.seq > (SELECT turn_seq FROM brains WHERE brain_id = ?)"
-            " AND m.conversation_id = ? AND m.brain_id = ? ORDER BY e.seq",
-            (row["project_id"], before, conversation_id, before),
+            " WHERE e.project_id = ? AND e.event_type = 'brain.message' AND (e.seq > (SELECT turn_seq FROM brains WHERE brain_id = ?)"
+            f" OR e.seq IN ({', '.join('?' for _ in held)})) AND m.conversation_id = ? AND m.brain_id = ? ORDER BY e.seq",
+            (row["project_id"], before, *held, conversation_id, before),
         ).fetchall()
         for message in unread:
             conn.execute("UPDATE brain_messages SET brain_id = ? WHERE message_id = ?", (brain_id, message["message_id"]))
@@ -373,15 +375,18 @@ class ConversationsMixin:
     def archive_done_conversations(self, project_id: str) -> dict[str, Any]:
         """U39: archive a project's finished conversations with their runs, earlier runs included.
 
-        One with an unread Brain reply stays listed, so archiving hides nothing the operator has not read; one that
-        started a run meanwhile is skipped.
+        One with an unread Brain reply or an open question stays listed, so archiving hides nothing the operator has
+        not read or answered; one that started a run meanwhile is skipped.
         """
         archived: list[str] = []
         unread: list[str] = []
+        asking = {row["conversation_id"] for row in self.storage.query_all(
+            "SELECT conversation_id FROM brain_messages WHERE project_id = ? AND question_state = 'open'", (project_id,),
+        )}
         for view in self.list_conversations(project_id):
             if view["state"] != "done":
                 continue
-            if view["unread"]:
+            if view["unread"] or view["conversation_id"] in asking:
                 unread.append(view["conversation_id"])
                 continue
             try:
@@ -401,13 +406,8 @@ class ConversationsMixin:
         stores the message: a refusal of either changes nothing.
         """
         row = self._writable_conversation(conversation_id)
-        open_run = self.storage.query_one(
-            f"SELECT run_id FROM runs WHERE conversation_id = ? AND status IN ({', '.join('?' for _ in OPEN_RUN_STATUSES)})"
-            " ORDER BY started_at DESC LIMIT 1",
-            (conversation_id, *OPEN_RUN_STATUSES),
-        )
         message = self.post_operator_message(
-            brain_id or row["brain_id"], row["project_id"], text, run_id=open_run["run_id"] if open_run else None,
+            brain_id or row["brain_id"], row["project_id"], text, run_id=self._open_run_of(conversation_id),
             conversation_id=conversation_id, change_planner=brain_id is not None, file_ids=file_ids,
         )
         if not text.strip() and file_ids:
@@ -419,6 +419,14 @@ class ConversationsMixin:
                     (_title_from(text), conversation_id, DEFAULT_TITLE),
                 )
         return message
+
+    def _open_run_of(self, conversation_id: str) -> str | None:
+        row = self.storage.query_one(
+            f"SELECT run_id FROM runs WHERE conversation_id = ? AND status IN ({', '.join('?' for _ in OPEN_RUN_STATUSES)})"
+            " ORDER BY started_at DESC LIMIT 1",
+            (conversation_id, *OPEN_RUN_STATUSES),
+        )
+        return row["run_id"] if row else None
 
     def start_conversation_run(
         self, conversation_id: str, *, goal: str = "", title: str | None = None, autonomy: str | None = None,
@@ -497,12 +505,8 @@ class ConversationsMixin:
         if not commands and not allow_empty_verification:
             raise ValueError(tr("dispatch.direct_no_checks"))
 
-        open_run = self.storage.query_one(
-            f"SELECT run_id FROM runs WHERE conversation_id = ? AND status IN ({', '.join('?' for _ in OPEN_RUN_STATUSES)})"
-            " ORDER BY started_at DESC LIMIT 1",
-            (conversation_id, *OPEN_RUN_STATUSES),
-        )
-        run_id = open_run["run_id"] if open_run else f"run-{digest[12:22]}"
+        open_run = self._open_run_of(conversation_id)
+        run_id = open_run or f"run-{digest[12:22]}"
         title = _title_from(text)
         spec = {
             "schema_version": "1.0", "project_id": project_id, "run_id": run_id, "task_id": task_id,
@@ -848,6 +852,9 @@ class ConversationsMixin:
               AND NOT EXISTS (
                   SELECT 1 FROM events WHERE events.run_id = runs.run_id AND events.event_type = 'run.planning_requested'
               )
+              AND NOT EXISTS (  -- F91: it waits for the operator's answer, and the turn after that plans it
+                  SELECT 1 FROM brain_messages q WHERE q.conversation_id = runs.conversation_id AND q.question_state = 'open'
+              )
             """,
             (conversation_id, brain_id, *OPEN_RUN_STATUSES),
         ).fetchall()
@@ -1057,6 +1064,9 @@ class ConversationsMixin:
         run_ids = sorted({e["run_id"] for e in events if e.get("run_id")})
         messages = self._rows_by("brain_messages", "message_id", message_ids)
         files = self._files_of_messages(message_ids)
+        asked = self._rows_by("brain_messages", "message_id", [  # F91: the question sets these messages answered
+            m["in_reply_to"] for m in messages.values() if m["direction"] == "to_brain" and m["in_reply_to"]
+        ])
         tasks = self._rows_by("tasks", "task_id", task_ids)
         runs = self._rows_by("runs", "run_id", run_ids)
         started = self._rows_by(
@@ -1087,7 +1097,13 @@ class ConversationsMixin:
                 card = {**base, "kind": "operator_message" if event_type == "brain.message" else "brain_reply",
                         "message_id": message["message_id"], "text": message_text(message["text"]),  # whole: 4,000 characters at most
                         **({"attached": files[message["message_id"]]} if message["message_id"] in files else {})}
-                if event_type == "brain.reply":
+                if event_type == "brain.message":
+                    if (questions := asked.get(message["in_reply_to"])) and questions["answers_json"]:
+                        card["answers_to"] = questions["message_id"]
+                        card["answers"] = answers_shown(
+                            self.storage.loads(questions["questions_json"])["items"], self.storage.loads(questions["answers_json"]),
+                        )
+                else:
                     card["brain_id"] = message["brain_id"]  # who said it: the conversation may have changed hands
                     card.update(in_reply_to=message["in_reply_to"], notify_only=bool(message["notify_only"]))
                     if message.get("kind") == "turn_reply":
@@ -1095,6 +1111,9 @@ class ConversationsMixin:
                         card["turn"] = shown_turn_steps(self.storage.loads(message.get("steps_json"), None)) or {
                             "steps": [], "count": 0, "after_reply": False,
                         }
+                    if message.get("questions_json"):  # `text` says the same in plain words; `state.questions`: what became of it
+                        questions = self.storage.loads(message["questions_json"])
+                        card.update(intro=questions["intro"], questions=questions["items"])
                     if message.get("proposal_json"):
                         run_id = (started.get(message["message_id"]) or {}).get("run_id")
                         card["proposal"] = {
@@ -1164,6 +1183,11 @@ class ConversationsMixin:
                     card["failed_checks"] = [
                         str(check["name"])[:80] for check in ((payload.get("digest") or {}).get("checks") or [])
                         if check.get("name") and not check.get("passed") and not check.get("skipped")
+                    ]
+                elif event_type == "task.merge_conflict" and payload.get("kind") == "post_merge_verification":
+                    card["kind"] = "fails_together"
+                    card["failed_checks"] = [
+                        str(check.get("name"))[:80] for check in (payload.get("failed_checks") or [])[:5] if isinstance(check, dict)
                     ]
                 elif event_type == "task.permission_granted":
                     card["level"] = payload.get("level")
@@ -1255,6 +1279,8 @@ class ConversationsMixin:
                 "turn_stop": self.turn_stop_view(brain["lease_holder"]) if turn_here else None,
                 # F55: that turn's latest steps as its Worker reports them (none from a Worker older than F55).
                 "steps": shown_turn_steps(self.storage.loads(brain["turn_steps_json"], None)) if turn_here else None,
+                # B212: the project's code, when what was said here waits for it.
+                "code": self.code_wait_view(brain["brain_id"], view["conversation_id"]),
             } if brain else None,
             "run": None, "awaiting_approval": [], "in_review": [], "needs_decision": [], "running": [],
             # The agents the Brain may dispatch to now: what the operator can choose from for this conversation.
@@ -1267,6 +1293,7 @@ class ConversationsMixin:
                 if not view["allowed_agents"] or agent in view["allowed_agents"]
             ] if not view["read_only"] and not view["archived_at"] else [],
         }
+        state["questions"] = {} if view["legacy"] else self.question_states(view["conversation_id"])
         # F45: whether finished runs can become GitHub pull requests, and where each run's request stands now. Cards
         # are never fetched twice, so the run-end card's button reads this.
         # F67: a project created from a git address on another host has nowhere to open one; the card says so.

@@ -1,7 +1,7 @@
 // What an agent may do: the mark on its card, the choice in its settings, and the choice when it gets a task.
 import { useEffect, useState, type ReactNode } from "react";
 import type { Desk } from "./Actions";
-import { api, q, useRead } from "./api";
+import { api, q } from "./api";
 import { Dial } from "./Dial";
 import { T } from "./i18n";
 import { edgeOf, link } from "./links";
@@ -10,6 +10,7 @@ import type { AgentPermission, Entity, Level, Worker } from "./types";
 import { Dialog, Icon, useAct, useSay } from "./ui";
 import { Select, Opens } from "./controls";
 import { editState } from "./workspace";
+import { useRead } from "./query";
 
 const DRAW: Record<Level, ReactNode> = {
   read: <><path d="M1.8 8S4.100 4.200 8 4.200 14.200 8 14.200 8 11.900 11.800 8 11.800 1.800 8 1.800 8z" /><circle cx="8" cy="8" r="1.7" /></>,

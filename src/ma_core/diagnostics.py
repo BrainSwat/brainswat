@@ -25,7 +25,8 @@ from ma_core import version
 from ma_core.config import BrokerConfig
 from ma_core.security import redact_secrets, redact_url_tokens
 
-NEW_ISSUE_URL = "https://github.com/BrainSwat/brainswat-beta/issues/new"
+NEW_ISSUE_URL = f"https://github.com/{version.REPOSITORY}/issues/new"
+DOCS_URL = f"https://github.com/{version.REPOSITORY}/blob/main/docs/"  # README.md, zh/README.md
 LOG_TAIL_BYTES = 512 * 1024
 MAX_FAILURES = 30
 README = """BrainSwat diagnostics
@@ -51,6 +52,7 @@ def about() -> dict[str, Any]:
         "system": f"{system} {platform.release()} {platform.machine()}".strip(),
         "python": platform.python_version(),
         "new_issue_url": NEW_ISSUE_URL,
+        "docs_url": DOCS_URL,
     }
 
 
@@ -126,7 +128,7 @@ def _log_tail(path: Path) -> str:
 
 
 def build_bundle(data_dir: Path) -> bytes:
-    system: dict[str, Any] = {key: value for key, value in about().items() if key != "new_issue_url"}
+    system: dict[str, Any] = {key: value for key, value in about().items() if not key.endswith("_url")}
     failures: list[dict[str, Any]] = []
     database = data_dir / "broker.db"
     if database.exists():
@@ -138,10 +140,12 @@ def build_bundle(data_dir: Path) -> bytes:
                 failures = _failures(conn)
         except (sqlite3.Error, ValueError) as exc:
             system["database_error"] = f"{type(exc).__name__}: {exc}"
-    secrets, home = _known_secrets(data_dir), str(Path.home())
+    secrets = _known_secrets(data_dir)
+    # However it is written: JSON and Python double the "\" of Windows, and Git writes "/" there.
+    home = re.compile(r"[\\/]+".join(map(re.escape, re.split(r"[\\/]+", str(Path.home())))), re.IGNORECASE)
 
     def clean(text: str) -> str:
-        text = redact_url_tokens(redact_secrets(text, secrets)).replace(home, "~")
+        text = home.sub("~", redact_url_tokens(redact_secrets(text, secrets)))
         return re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "[EMAIL]", text)
 
     out = io.BytesIO()

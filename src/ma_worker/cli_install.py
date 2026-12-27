@@ -18,6 +18,7 @@ from ma_worker.discovery import (
     dsh_node_problem,
     dsh_node_range,
     find_program,
+    launcher_mentions,
     node_fits,
     node_range,
 )
@@ -170,6 +171,11 @@ def cli_support(cli: str) -> dict[str, bool | str]:
     }
 
 
+def through_npm(kind: str, cli: str) -> bool:
+    """Whether this goes through npm. Such installations share npm's folders and one Node.js, so they go one at a time."""
+    return cli in _INSTALL_DOCS and command_text(_host_command(kind, cli)).startswith("npm ")
+
+
 def _get_node(report: private_node.Report) -> str:
     """Have a private Node.js for the agents. Returns why there is none, for the summary."""
     try:
@@ -243,6 +249,11 @@ def run_cli_install(
         return False, f"failed: {error}", tail
     if not after:
         return False, f"installed_not_on_path: restart Worker or add {binary} to PATH", tail
+    if cli in NPM_AGENTS and not launcher_mentions(after, NPM_AGENTS[cli].split("/")[0]):
+        return False, f"other_program: {after} is another program with this name", tail  # it stands first on PATH
+    if cli in NPM_AGENTS and (problem := (dsh_node_problem if cli == "dsh" else workbuddy.problem)(after)):
+        # The list of programs asks the same: it would go on saying that this cannot run.
+        return False, f"missing_prerequisite: {english(problem)}", tail
     if not new or (before == after and not old):
         return False, "failed: could not verify CLI version change", tail
     if before != after:  # there was none, or one that could not run on this computer's Node.js

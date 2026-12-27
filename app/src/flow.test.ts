@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { agentNow, asksBack, batch, changes, envLine, inStep, isReviewed, newlyAsked, otherLine, phase, planning, plannerLine, projectLine, worksFor } from "./flow";
-import type { Brain, InboxItem, Run, Snapshot, Task } from "./types";
+import type { Brain, EnvCommand, InboxItem, Run, Snapshot, Task } from "./types";
 
 const task = (id: string, status: string, more: Partial<Task> = {}): Task => ({
   task_id: id, run_id: "r", title: id, status, target_agent: "x", attempt_no: 1, updated_at: "2026-12-24T10:00:00Z", dispatcher: "p", ...more,
@@ -50,7 +50,8 @@ describe("where a task stands", () => {
     expect(phase(task("a", "FAILED_EXHAUSTED", { verification: report("FAILED_VERIFICATION") }))).toMatchObject({ is: "failed", step: 2, mood: "bad" });
     expect(phase(task("a", "FAILED_EXHAUSTED", { verification: report("FAILED_EXECUTOR") })).step).toBe(1);
     expect(phase(task("a", "NEEDS_DECISION", { verification: report("BLOCKED_NEEDS_DECISION") })).step).toBe(1);
-    expect(phase(task("a", "MERGE_CONFLICT", { verification: report("SUCCESS") })).step).toBe(4);
+    expect(phase(task("a", "MERGE_CONFLICT", { verification: report("SUCCESS") }))).toMatchObject({ is: "conflict", step: 4 });
+    expect(phase(task("a", "MERGE_CONFLICT", { verification: report("SUCCESS"), fails_together: ["tests"] }))).toMatchObject({ is: "clash", step: 4, mood: "bad" });
   });
   it("never calls an exploration or a read-only task merged", () => {
     expect(phase(task("a", "ACCEPTED")).is).toBe("merged");
@@ -134,10 +135,12 @@ describe("lines", () => {
     const other = { ...planner(), brain_id: "q" } as Brain;
     expect(plannerLine(other, "x", "shop", [run([task("a", "IN_REVIEW")])], []).is).toBe("rest");
   });
-  it("an environment's line runs only while its lock is held", () => {
-    expect(envLine("x", "e", undefined).is).toBe("rest");
-    expect(envLine("x", "e", { e: { holders: [{ agent_id: "x" }], waiting: [] } })).toEqual({ is: "work", n: 1 });
-    expect(envLine("x", "e", { e: { holders: [{ agent_id: "y" }], waiting: [{ agent_id: "x" }] } }).is).toBe("hold");
+  it("an environment's line shows what the agent runs there, then what failed, then what waits", () => {
+    const [runs, failed, waits, over] = [{ state: "running" }, { state: "failed", stands: true }, { state: "waiting" }, { state: "failed" }].map((c) => ({ agent_id: "x", env_id: "e", ...c }) as EnvCommand);
+    const is = (...commands: (EnvCommand | undefined)[]) => envLine("x", "e", commands as EnvCommand[]);
+    expect([is(), is(over), is(waits), is(waits, failed), is(failed, runs, waits)].map((line) => line.is)).toEqual(["rest", "rest", "hold", "bad", "work"]);
+    expect(envLine("y", "e", [runs!]).is + envLine("x", "f", [runs!]).is).toBe("restrest");
+    expect(is(runs, runs).n).toBe(2);
   });
   it("an agent on two projects: at rest here, at work on the line to the other one, and it says for whom", () => {
     const snap = { projects: [{ project_id: "blog", name: "Blog" }], snapshot: { working_elsewhere: { x: ["blog", "gone"] } } } as unknown as Snapshot;

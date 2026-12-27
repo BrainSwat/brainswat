@@ -382,6 +382,28 @@ async def test_two_deliveries_in_a_row_go_to_the_same_branch_and_pull_request(wo
     assert git(places["api"], "rev-parse", "main") == world.sched.source_item(PID, world.ids["api"])["taken_commit"]
 
 
+async def test_after_a_place_got_another_branch_only_the_new_work_goes_there_and_the_rest_as_before(world):
+    places = three(world)
+    git(places["tools"], "branch", "release")
+    world.work("First task", CHANGE)
+    await world.deliver("k1")
+    first = world.branch(places["tools"]), world.branch(places["api"])
+    world.work("Second task", {"tools/new.py": "given up\n", "docs/new.md": "docs, again\n", "api/more.py": "more\n"})
+    await world.sched.change_places(PID, {"change": "branch", "source_id": world.ids["tools"], "branch": "release", "discard": True})
+    world.work("Third task", {"tools/third.py": "third\n"})
+    plan = world.plan()
+    assert plan["available"] and not plan["details"].get("warnings"), plan
+    view = await world.deliver("k2")
+    assert (view["status"], states(view)) == ("DELIVERED", {"api": "DONE", "tools": "DONE", "docs": "DONE"}), view
+    assert world.branch(places["tools"]) == first[0]  # what waits there still does; the new work has a branch of its own
+    made = world.branch(places["tools"], f"{HEAD}-2")
+    assert git(places["tools"], "diff", "--name-only", "release", made) == "third.py"
+    assert git(places["tools"], "merge-base", "release", made) == git(places["tools"], "rev-parse", "release")
+    assert "given up" not in git(places["tools"], "log", "-p", made)
+    git(places["api"], "merge-base", "--is-ancestor", first[1], world.branch(places["api"]))  # the same pull request goes on
+    assert len(world.hub.pulls) == 1 and (places["docs"] / "new.md").read_text(encoding="utf-8") == "docs, again\n"
+
+
 @pytest.mark.parametrize("how", ["merge", "squash"])
 async def test_after_the_pull_request_was_merged_and_synced_only_newer_work_is_left(world, how):
     places = three(world)

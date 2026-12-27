@@ -26,13 +26,54 @@ _lang: contextvars.ContextVar[str] = contextvars.ContextVar("bswat_lang", defaul
 
 # key: (Chinese, English). Placeholders use str.format names and must be the same in both languages.
 MESSAGES: dict[str, tuple[str, str]] = {
+    # --- New versions (ma_core/serve_routes/live_updates.py) ---
+    "updates.none": ("没有可以装的新版本", "There is no newer version to install"),
+    "updates.no_program": (
+        "BrainSwat 的窗口程序没有回应。在屏幕右下角右键点它的图标，从菜单里更新。",
+        "The BrainSwat program did not answer. Right-click its icon at the bottom right of the screen and update from the menu.",
+    ),
+    # --- The example project (ma_core/serve_routes/live_example.py) ---
+    "example.failed": ("示例没能建好：{reason}", "The example could not be made: {reason}"),
+    # --- Taking over the data of a BrainSwat used from the command line (ma_core/takeover.py) ---
+    "takeover.in_use": (
+        "命令行版还在运行。先停掉它：在它的终端窗口里按 Ctrl+C，然后再试。",
+        "The BrainSwat from the command line is still running. Stop it first with Ctrl+C in its terminal window, then try again.",
+    ),
+    "takeover.not_stopped": ("命令行版没有停下来，请稍后再试", "The BrainSwat from the command line did not stop; try again shortly"),
+    "takeover.newer": (
+        "那边的数据是更新的版本 {version} 写的。先把这个程序更新到同样新的版本。",
+        "That data was written by the newer version {version}. Update this program to at least that version first.",
+    ),
+    "takeover.no_room": ("磁盘空间不够：需要约 {needed} MB，只剩 {free} MB", "Not enough disk space: it takes about {needed} MB, and {free} MB are free"),
+    "takeover.broken": ("那边的数据库坏了，没有接管：{reason}", "The database there is damaged, so nothing was taken over: {reason}"),
+    "takeover.failed": ("没能接管，这里什么都没变：{reason}", "Nothing was taken over and nothing changed here: {reason}"),
+    "takeover.not_placed": (
+        "复制好了，但没能换上，这里还是原来的样子：{reason}",
+        "The copy was made but could not be put in place, so everything here is as it was: {reason}",
+    ),
+    "takeover.not_empty": (
+        "接管会换掉这里的全部数据，所以只在还没有项目、也没连别的电脑时能用",
+        "Taking over replaces all data here, so it works only while there is no project and no other computer yet",
+    ),
+    "takeover.not_found": ("那个文件夹里没有命令行版的数据了", "The data of the command line version is no longer in that folder"),
     # --- Automatic team (ma_core/serve_routes/live_team.py) ---
     "team.no_node": ("本机的 Worker 还没有就绪，请稍后再试", "This machine's Worker is not ready yet; try again shortly"),
     "team.no_agents": (
         "这台电脑上没有可用的 Agent。请先安装并登录至少一个：Claude Code、Codex、AGY 或 DeepSeek Harness",
         "This computer has no usable Agent. Install and sign in to at least one: Claude Code, Codex, AGY or DeepSeek Harness",
     ),
+    "project.not_registered": (
+        "项目「{project}」还没有登记。先建好项目并导入代码，再开始",
+        "Project '{project}' is not registered. Add a registered project card to the canvas, or create one and import its "
+        "code, before starting a run.",
+    ),
+    "project.no_code": (
+        "项目「{project}」的代码还没有到齐，等它导入完再试", "The code of project '{project}' is not here yet; try again when its import is done",
+    ),
     "team.busy": ("正在为这个项目组队", "A team is already being set up for this project"),
+    "team.none_yet": ("先组建好这个项目的团队，再让别的电脑上的 Agent 加入", "Set up this project's team first; an Agent on another computer can join it then"),
+    "team.node_offline": ("{node} 不在线。等它连上来再试", "{node} is offline. Try again once it is back"),
+    "team.agent_at": ("{agent}（{node}）", "{agent} ({node})"),
     "team.agents_offline": (
         "等不到这些 Agent 上线：{agents}", "These Agents did not come online: {agents}",
     ),
@@ -94,6 +135,11 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "land.dirty": (
         "工作区 '{worktree}' 有未提交的改动，请先提交或暂存后再合入：{files}",
         "Worktree '{worktree}' has uncommitted changes; commit or stash them before landing: {files}",
+    ),
+    "land.edited_since": (
+        "打开项目以后，'{worktree}' 里这些文件又改过，交付会盖掉它们：{files}。什么都没有改。先提交它们，点「拿最新代码」，再交付",
+        "These files in '{worktree}' were edited again since the project was opened, and delivering would overwrite them: "
+        "{files}. Nothing was changed. Commit them, click \"Get the newest code\", then deliver again",
     ),
     "land.no_branch": ("源码仓库没有分支 '{branch}'", "The source repository has no branch '{branch}'"),
     "land.symbolic_ref": ("'{branch}' 是符号引用，不能合入", "'{branch}' is a symbolic ref and cannot be landed on"),
@@ -313,6 +359,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "项目 '{project_id}' 还有未结束的批次 '{run_id}'，请先取消它",
         "Project '{project_id}' still has open run '{run_id}'; cancel it first",
     ),
+    "project.no_name": ("项目名不能为空，最多 {max} 个字符。", "A project needs a name of at most {max} characters."),
+    "project.none_named": ("请写明是哪些项目。", "Name the projects."),
     "project.archived": (
         "项目 '{project_id}' 已归档；开始新工作前请先取消归档",
         "Project '{project_id}' is archived; unarchive it before starting new work",
@@ -447,6 +495,10 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "探索任务 '{base}' 的分支已被删除，无法再从它继续",
         "The branch of exploration '{base}' was deleted; it can no longer be continued",
     ),
+    "explore.base_given_up": (
+        "探索任务 '{base}' 是在项目已经不用的代码上做的（换了分支或位置），无法再从它继续",
+        "Exploration '{base}' was made on code the project no longer has (its branch or its places changed); it can no longer be continued",
+    ),
     "explore.delete_not_explore": ("任务 '{task_id}' 不是探索任务", "Task '{task_id}' is not an exploration"),
     "explore.delete_open": (
         "探索任务 '{task_id}' 现在是 {status}；它结束（接受、取消或失败）后才能删除分支",
@@ -455,6 +507,52 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "explore.delete_in_use": (
         "任务 '{other}' 正从探索 '{task_id}' 继续，它结束前不能删除这个分支",
         "Task '{other}' continues from exploration '{task_id}'; the branch cannot be deleted until it ends",
+    ),
+    # --- Other branches of a project's source (scheduling/source_branches.py); planners and operators read them.
+    "branches.run_base": (
+        "批次总是在集成分支 {integration} 上工作，不能改成 {branch}。要用另一个分支：先用 list_branches 取来，再在任务上写 "
+        "from_branch（从它开始）或 merge_branch（把它合并进来）。项目本身用哪个分支，由操作员在“项目”页上换。",
+        "A run always works on the integration branch {integration}, not on {branch}. To use another branch, bring it with "
+        "list_branches, then set from_branch (start there) or merge_branch (merge it in) on a task. Which branch the "
+        "project itself works on is changed by the operator, on the page “Projects”.",
+    ),
+    "branches.plain_folder": ("普通文件夹没有分支", "a plain folder has no branches"),
+    "branches.other_computer": (
+        "代码来自另一台电脑上的文件夹，那里的其他分支取不过来", "its code comes from a folder on another computer, whose other branches cannot be fetched",
+    ),
+    "branches.pushed": ("代码是推送进来的，没有可以取分支的来源", "its code was pushed here, so there is no source to fetch branches from"),
+    "branches.none_here": ("这里没有别的分支可用：{why}。", "There are no other branches to use here: {why}."),
+    "branches.which_place": (
+        "这个项目有几个来源，分支要连同文件夹一起写，像 <文件夹>:<分支>。文件夹有：{folders}。没有找到：{name}",
+        "This project has several places. Name the branch with its folder, as <folder>:<branch>. The folders are: {folders}. Not found: {name}",
+    ),
+    "branches.unknown": ("分支名不对：{name}", "This is not a branch name: {name}"),
+    "branches.own": (
+        "{name} 就是项目现在用的分支。它的新提交由操作员点“同步”带进来。",
+        "{name} is the branch the project works on already. Its new commits come in when the operator syncs the project.",
+    ),
+    "branches.not_fetched": (
+        "分支 {name} 还没有取过来。先调用 list_branches，把 bring 设为它。",
+        "Branch {name} was not fetched yet. Call list_branches with `bring` set to it first.",
+    ),
+    "branches.one_start": (
+        "任务 '{task_id}' 的 {field} 不能与 {other} 同时设置", "Task '{task_id}' cannot set {field} together with {other}",
+    ),
+    "branches.merge_writes": (
+        "任务 '{task_id}' 要合并一个分支，就必须能改代码（sandbox_mode workspace-write，且不是审阅、验证或调研）",
+        "Task '{task_id}' merges a branch in, so it must be able to change code (sandbox_mode workspace-write, and no REVIEW, VERIFY or RESEARCH)",
+    ),
+    "branches.unrelated": (
+        "分支 {name} 和项目现在的代码没有共同的历史，合并不了。可以用只读任务或探索任务（explore）来看它。",
+        "Branch {name} shares no history with the project's code, so it cannot be merged. A read-only task or an exploration can still start from it.",
+    ),
+    "branches.undone": (
+        "分支 {name} 合入过，后来被撤销了：再合并一次什么都带不来。操作员可以在当时那个任务上把它放回来。",
+        "Branch {name} was merged before and undone since, so merging it again would bring nothing. The operator can put it back on the task that merged it.",
+    ),
+    "branches.gone": (
+        "这个任务用的分支 {name} 来自项目已经不用的位置或分支设置，不能再试一次。需要的话重新取一次，再新建任务。",
+        "This task used branch {name} of a place the project no longer has as it was, so it cannot be tried again. Fetch the branch again if it is still wanted, and give out a new task.",
     ),
     "run.no_title": ("缺少批次标题", "Missing run title"),
     "run.no_project": ("请为这个批次选择项目（需要 project_id）", "Select a project for this run (project_id is required)"),
@@ -490,6 +588,14 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "files.own_session": (
         "规划者是你自己开的会话，文件送不过去；直接放进那个窗口",
         "The orchestrator is a session that you opened yourself, and files do not get there; put them into that window",
+    ),
+    "brain.no_code": (
+        "代码没有送到规划者的电脑：{reason} 你的消息留着，重新下载好就回答。",
+        "The code did not reach the orchestrator's computer: {reason} Your message is kept and is answered once the code is "
+        "downloaded again.",
+    ),
+    "brain.waits_for_import": (
+        "在等项目的代码，到了就开始", "Waiting for the project's code; it begins when that is here",
     ),
     "brain.turn_stopped": ("你让它停下了", "You stopped it"),
     "brain.file_missing": (
@@ -563,6 +669,16 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Task '{task_id}' cannot be accepted: its branch {branch} could not be read, so nothing shows that its changes lie "
         "inside the code sources. Retry the task",
     ),
+    # --- The planner's questions with choices (ma_broker/scheduling/questions.py) ---
+    "questions.not_found": ("这组问题不在这个对话里", "These questions are not in this conversation"),
+    "questions.incomplete": ("每个问题都要选一项，或者自己写", "Choose an option for every question, or write your own answer"),
+    "questions.only_one": ("这个问题只能选一项，或者自己写", "This question takes one option, or your own words"),
+    "questions.unknown_option": ("没有这个选项，请刷新页面再选", "There is no such option; reload the page and choose again"),
+    "questions.too_long": (
+        "写得太长了：一个回答最多 {limit} 个字，几个回答合起来也有上限。可以改成发一条消息",
+        "Too long: an answer takes at most {limit} characters, and all of them together have a limit too. You can send a "
+        "message instead",
+    ),
     # --- Notifications on the phone and in Windows (ma_broker/scheduling/operator_notify.py) ---
     "notify.title": ("BrainSwat：{count} 条新消息", "BrainSwat: {count} new"),
     "notify.more": ("还有 {count} 条，打开 Studio 查看", "{count} more in Studio"),
@@ -581,9 +697,11 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "notify.permission": ("等你同意权限：{subject}", "Waits for your permission: {subject}"),
     "notify.needs_decision": ("等你决定：{subject}", "Needs your decision: {subject}"),
     "notify.merge_conflict": ("合并冲突：{subject}", "Merge conflict: {subject}"),
+    "notify.fails_together": ("合到一起后检查没过：{subject}", "Checks fail once merged: {subject}"),
     "notify.failed_exhausted": ("任务失败，不再重试：{subject}", "Task failed, no retries left: {subject}"),
     "notify.run_paused": ("批次已暂停：{subject}", "Run paused: {subject}"),
     "notify.brain_message": ("Brain 给你发了消息：{subject}", "The Brain wrote to you: {subject}"),
+    "notify.question": ("规划者有问题要你选：{subject}", "The planner asks you to choose: {subject}"),
     "notify.brain_stalled": ("Brain 停住了，要你唤醒：{subject}", "The Brain stopped and needs waking: {subject}"),
     "notify.executor_paused": ("执行者已暂停：{subject}", "Agent paused: {subject}"),
     "notify.pr_failed": ("PR 没有开成：{subject}", "The pull request failed: {subject}"),
@@ -649,6 +767,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "skills.name_taken": ("这个项目里已经有叫 {name} 的技能了。先移除那一个。", "This project already has a skill called {name}. Remove that one first."),
     "skills.full": ("一个项目最多 {count} 个技能。", "A project can have at most {count} skills."),
     "skills.gone": ("这个技能已经不在了。", "This skill is gone."),
+    "skills.not_moved": ("没有移动成：{error}", "It could not be moved: {error}"),
+    "skills.place_taken": ("原来的地方已经有别的东西了：{path}。先把它移开，再放回来。", "Something else is at its old place now: {path}. Move that away first."),
     "skills.moved": ("原来的地方已经没有这个技能了。现在用的这一份不受影响。", "The skill is no longer where it came from. The copy in use is not affected."),
     "skills.not_here": (
         "这一轮没有带上勾选的技能：规划者在你自己的文件夹里工作，Codex 只能从那里读，BrainSwat 不往里面放东西。",
@@ -669,6 +789,10 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "sync.busy": ("项目 '{project_id}' 正在同步", "Project '{project_id}' is already syncing"),
     "sync.verifying": ("上一次同步的合并还在 Worker 上验收", "The last sync's merge is still being verified on a Worker"),
     "sync.dir_gone": ("'{path}' 处已经没有目录了", "There is no directory at '{path}' any more"),
+    # --- The note for every agent of a kind (ma_studio/agent_notes.py) ---
+    "agent_note.too_long": ("说明最多 {limit} 个字。", "A note has at most {limit} characters."),
+    "agent_note.characters": ("说明里有不能用的字符。", "The note has characters that cannot be used."),
+    "agent_note.unknown": ("这种 Agent 不能写说明。", "There is no note for this kind of agent."),
     # --- Where compiled instructions go (ma_studio/sync_engine.py) ---
     "sync.exec_file": (
         "每个任务开始时写入工作区的 {filename}（项目已提交同名文件时改经任务说明）",
@@ -693,6 +817,12 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "bswat serve runs on an isolated background desktop ({desktop}), so its windows cannot come to the front. "
         "Run `bswat serve --no-local-worker` in an ordinary PowerShell terminal on this machine instead.",
     ),
+    # --- The operator's list of environments (serve_routes/live_env_list.py) ---
+    "env.in_use": (
+        "任务「{task}」正在用它（共 {count} 个任务）。等它们做完，或先取消它们",
+        "The task “{task}” uses it now ({count} in all). Let them finish or cancel them first",
+    ),
+    "env.gone": ("这个环境已经不在列表里了", "This environment is no longer in the list"),
     "terminal.no_host": ("请先填写主机地址 / IP 再打开终端连接", "Fill in the host address or IP before opening a terminal"),
     "terminal.hidden_desktop": (
         "当前 bswat serve 运行在隔离后台桌面 ({desktop})，终端窗口无法弹到前台；"
@@ -700,6 +830,7 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "bswat serve runs on an isolated background desktop ({desktop}), so the terminal cannot come to the front. "
         "Run bswat serve in an ordinary PowerShell terminal on this machine, or run this yourself: {command}",
     ),
+    "terminal.by_hand": ("{reason}。可以自己在终端里运行：{command}", "{reason}. You can run this in a terminal yourself: {command}"),
     "terminal.started": ("已启动终端尝试连接：{command}", "Started a terminal to connect: {command}"),
     # --- A project's folder in the file manager (serve_routes/live_folder.py) ---
     "sign_in.elsewhere": (
@@ -793,8 +924,9 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "probe.env.ssh_ok": ("SSH 免密认证通过 ({via})", "SSH key authentication works ({via})"),
     "probe.env.no_ssh": ("这台电脑上没有 ssh 程序", "This computer has no ssh program"),
     "probe.env.login.denied": (
-        "能连上 {target}，但登录被拒绝：它不认这台电脑的密钥",
-        "{target} answers but refuses the login: it accepts none of this computer's keys",
+        "能连上 {target}，但登录被拒绝：它不认这台电脑的密钥。这里不会问密码，要用密钥登录；密钥有口令时，先把它加进 ssh-agent",
+        "{target} answers but refuses the login: it accepts none of this computer's keys. No password is asked for here: "
+        "sign in with a key, and add one with a passphrase to ssh-agent first",
     ),
     "probe.env.login.too_many_keys": (
         "能连上 {target}，但登录被拒绝：试过的密钥太多，请在 ~/.ssh/config 里指定用哪一把",
@@ -829,6 +961,21 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "probe.env.ssh_denied": ("⚠️ SSH 免密未通 ({target}: {error})", "⚠️ SSH key authentication failed ({target}: {error})"),
     "probe.env.ssh_error": ("⚠️ SSH 检测异常 ({error})", "⚠️ SSH check error ({error})"),
     "probe.env.unsupported": ("暂不支持的环境类型: {env_type}", "Unsupported environment type: {env_type}"),
+    # --- The text of a command on an environment, read when it is opened (scheduling/env_commands.py) ---
+    "env_command.unknown": ("这条记录已经不在了", "This record is gone"),
+    "env_command.offline": (
+        "命令原文在 {node} 上，那台电脑现在没有连接", "The command itself is on {node}, which is not connected now",
+    ),
+    "env_command.old_worker": (
+        "命令原文在 {node} 上。更新那台电脑上的 BrainSwat 后才能在这里看",
+        "The command itself is on {node}. Update BrainSwat there to see it here",
+    ),
+    "env_command.no_answer": (
+        "命令原文在 {node} 上，那台电脑没有回答，稍后再试", "The command itself is on {node}, which did not answer. Try again shortly",
+    ),
+    "env_command.gone": (
+        "那台电脑的命令记录里已经没有这一条", "The command log of that computer does not have it any more",
+    ),
     # --- Several code sources in one project (scheduling/source_items.py, serve_routes/live_sources.py) ---
     "folder.several": (
         "这个项目的代码来自几个地方，没有单独一个文件夹", "This project's code comes from several places, not one folder",
@@ -914,6 +1061,65 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "permission.stays_writable": (
         "这个任务要改代码，中途不能变成只看不改", "This task changes files; it cannot become one that only looks midway",
     ),
+    # --- Downloads and transfers that can be watched (scheduling/activities.py, ma_git/transfer.py) ---
+    "activity.gone": ("没有这一项了，它已经结束。", "This is not there any more; it is over."),
+    "activity.over": ("它已经结束了。", "It is over already."),
+    "activity.cannot_stop": ("这一项中途停不下来。", "This cannot be stopped midway."),
+    "activity.cannot_retry": ("这一项现在不能重新开始。", "This cannot be started again now."),
+    "transfer.interrupted": ("BrainSwat 中途停了，没有下载完。", "BrainSwat stopped before the download was complete."),
+    "transfer.stalled": ("连接断了：太久没有收到新的数据。", "The connection broke: no new data came for too long."),
+    "transfer.lost": ("和提供代码的电脑的连接断了。", "The connection to the computer that has the code was lost."),
+    "transfer.cancelled": ("已停止。", "It was stopped."),
+    "transfer.unreachable": ("连不上这个地址。请检查网络。", "The address cannot be reached. Check the network."),
+    "transfer.not_found": (
+        "这个地址没有仓库，或者现有的登录看不到它。", "There is no repository at this address, or the login you have cannot see it.",
+    ),
+    "transfer.branch_not_found": ("仓库里没有这个分支。", "The repository does not have this branch."),
+    "transfer.auth_required": (
+        "这个仓库要登录才能看，或者地址不对。", "This repository can only be seen with a login, or the address is wrong.",
+    ),
+    "transfer.auth_failed": (
+        "登录没有通过：令牌不对、过期了，或者没有这个仓库的权限。",
+        "The login was refused: the token is wrong, has expired, or has no access to this repository.",
+    ),
+    # What the Office preview says of an installation that ended (ma_core/office_preview.py)
+    "office.download_failed": ("下载没有完成：{detail}", "The download did not finish: {detail}"),
+    "office.bad_checksum": (
+        "下载的文件校验不一致，已删除。请重试。",
+        "The downloaded file did not match its checksum and was deleted. Try again.",
+    ),
+    "office.by_hand": (
+        "{what} 你也可以自己从 {page} 下载安装，BrainSwat 会找到它并直接使用。",
+        "{what} You can also get it from {page} yourself; BrainSwat finds it and uses it.",
+    ),
+    "office.disk_full": ("安装需要 {detail} GB 可用磁盘空间。", "Installing needs {detail} GB of free disk space."),
+    "office.found_unusable": (
+        "这台电脑上的 LibreOffice 转换不了文档（{detail}）。可以另外下载一份，只给 BrainSwat 用。",
+        "The LibreOffice on this computer cannot convert a document ({detail}). You can download one for BrainSwat alone.",
+    ),
+    "office.windows_busy": (
+        "Windows 正在安装别的程序，等它装完再试。", "Windows is installing another program. Try again when that is done.",
+    ),
+    "office.system_too_old": ("这个系统不能运行 LibreOffice：{detail}", "This system cannot run LibreOffice: {detail}"),
+    "office.not_found": ("没有适合这台电脑的版本可以下载。", "There is no build for this computer to download."),
+    "office.libraries_missing": (
+        "系统缺少 LibreOffice 需要的库，请用系统的包管理器安装后重试：{detail}",
+        "The system lacks libraries LibreOffice needs. Install them with the system's package manager and try again: {detail}",
+    ),
+    "office.packages_failed": (
+        "没能从系统的软件源下载需要的库：{detail}",
+        "Could not download the needed libraries from the system's package sources: {detail}",
+    ),
+    "office.not_converted": (
+        "装好后试转换一份文档，没有成功：{detail}",
+        "A test document could not be converted after installing: {detail}",
+    ),
+    "office.timeout": ("试转换一份文档超时，没有启用。", "Converting a test document took too long, so it was not put into use."),
+    "office.loads_links": (
+        "试转换时发现文档仍能请求外部地址，没有启用。",
+        "A test document could still reach an outside address, so it was not put into use.",
+    ),
+    "office.failed": ("安装没有完成：{detail}", "The installation did not finish: {detail}"),
     # --- Reading the places code comes from (scheduling/source_places.py, serve_routes/live_source_imports.py) ---
     "places.of_folder": ("{folder}：{reason}", "{folder}: {reason}"),
     "places.not_synced": ("什么都没有改。{reasons}", "Nothing was changed. {reasons}"),
@@ -921,6 +1127,55 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "places.stopped": ("BrainSwat 中途停了，请再打开一次。", "BrainSwat stopped in the middle. Open the project again."),
     "places.too_slow": ("用了太久，已停止。", "It took too long and was stopped."),
     "places.internal": ("出了意外的错误（{error}）。", "Something unexpected went wrong ({error})."),
+    "places.one_thing": ("一次只能改一样：分支，或者文件夹（地址）。", "Change one thing at a time: the branch, or the folder or address."),
+    "places.archived": ("项目已归档，先放回来再改。", "The project is archived. Put it back first."),
+    "places.no_code": ("项目里还没有代码。", "The project has no code yet."),
+    "places.not_here": (
+        "这个项目的代码不是从这台电脑的文件夹或 Git 地址打开的，不能在这里改它的位置。",
+        "This project's code was not opened from a folder on this computer or a Git address, so its places cannot be changed here.",
+    ),
+    "places.busy_work": ("项目还有没做完的工作，等它结束或停掉再改。", "Work on this project is not finished. Wait for it, or stop it first."),
+    "places.busy_planner": ("规划者正在回复，稍等再改。", "The planner is answering now. Try again in a moment."),
+    "places.busy_other": ("项目正在同步、检查或交付，稍等再改。", "The project is being synced, checked or delivered now. Try again in a moment."),
+    "places.undelivered": (
+        "这里有 {count} 个文件的改动还没有交付。先交付，或者明确放弃它们。",
+        "Changes to {count} files are not delivered there yet. Deliver them first, or say that you give them up.",
+    ),
+    "places.undelivered_unknown": (
+        "现在看不出这里有没有还没交付的改动。先交付，或者明确放弃它们。",
+        "It cannot be told whether changes are not delivered there yet. Deliver them first, or say that you give them up.",
+    ),
+    "places.refused": ("{reason}。", "{reason}."),
+    "places.folder_gone": (
+        "项目里有个地方的文件已经被全部删掉了，先处理它再改。",
+        "Every file of one of the project's places has been removed. Settle that first.",
+    ),
+    "places.moved_meanwhile": ("项目在这期间变了，什么都没有改。请再试一次。", "The project changed in the meantime, and nothing was done. Try again."),
+    "places.other_kind": (
+        "那里的种类不一样（Git 仓库、Git 地址、普通文件夹）。请把它作为新的位置加进来，再移除旧的。",
+        "It is another kind of place (Git repository, Git address, plain folder). Add it as a new place, then remove the old one.",
+    ),
+    "places.other_code": (
+        "那里的分支 {branch} 没有项目拿过的提交 {commit}，不是同一份代码。请把它作为新的位置加进来。",
+        "Branch {branch} there does not have commit {commit}, which the project took. It is not the same code. Add it as a new place.",
+    ),
+    "places.other_files": (
+        "那里的文件和项目上次拿到的不一样，看不出是不是同一个文件夹。请把它作为新的位置加进来。",
+        "The files there are not those the project last took, so it cannot be told whether it is the same folder. Add it as a new place.",
+    ),
+    "places.yours_left": (
+        "打开时一起带进来的、你没提交的改动，不在项目里了。你的文件夹没有动过。",
+        "Your uncommitted changes, which came along at the opening, are no longer in the project. Your folder was not touched.",
+    ),
+    "places.given_up": (
+        "这是在项目已经不用的代码上做的：项目换了分支或位置。接着用它会把放弃的改动带回来。",
+        "This was made on code the project no longer has, since its branch or its places changed. Going on with it would bring given-up changes back.",
+    ),
+    "places.nothing_to_undo": ("没有可以撤销的改动。", "There is no change to take back."),
+    "places.moved_on": (
+        "之后项目又变了，不能直接撤销。之前的代码保留在 {ref}。",
+        "The project has changed since, so this cannot be taken back. The code from before is kept as {ref}.",
+    ),
     "places.kept_moving": (
         "同步时项目一直在变，什么都没有改。请再试一次。", "The project kept changing during the sync. Nothing was changed; try again.",
     ),
@@ -933,6 +1188,7 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "places.key_used": (
         "这个 idempotency_key 已经用来打开过别的来源，请换一个。", "This idempotency_key was used to open other sources; take a new one.",
     ),
+    "places.not_failed": ("只能去掉没打开成的项目。", "Only an opening that failed can be taken away."),
     "places.no_job": ("没有这个打开任务，或者它的记录已经清掉了。", "There is no such job, or its record is gone."),
     "places.other_computer": (
         "现在只能把 BrainSwat 所在这台电脑上的文件夹和 Git 地址放在一起打开，别的电脑上的还不行。",
@@ -976,8 +1232,46 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "places.went_back": (
         "{branch} 分支退回到了更早的提交，项目里保留较新的代码。", "{branch} went back to an earlier commit; the project keeps the newer code.",
     ),
-    "places.uncommitted": (
-        "有 {count} 处改动还没提交，不会带进来。", "Changes that are not committed will not come along ({count}).",
+    "places.not_on_branch": (
+        "外层仓库记着它的提交 {commit}，{branch} 分支上没有这个提交。{others}",
+        "The repository around it records commit {commit} for it, which is not on {branch}. {others}",
+    ),
+    "places.is_on": ("这些分支上有：{branches}。", "It is on: {branches}."),
+    "places.open_already": (
+        "已经在项目「{projects}」里打开了。可以回到那个项目，也可以再打开一个。",
+        "It is open already, in “{projects}”. Go back to that project, or open it once more.",
+    ),
+    "uncommitted.other_branch": (
+        "这些改动在 {branch} 上，你选的是另一个分支，所以带不进来。",
+        "These changes are on {branch}, and you chose another branch, so they cannot come along.",
+    ),
+    "uncommitted.unmerged": (
+        "有还没解决的冲突（{names}），先解决再带进来。", "There are unresolved conflicts ({names}). Resolve them first, then they can come along.",
+    ),
+    "uncommitted.under_way": (
+        "有没做完的 {operation}，先做完或取消，再带进来。", "An unfinished {operation} is in the way. Finish or abort it first, then they can come along.",
+    ),
+    "uncommitted.too_big": (
+        "太多了：{files} 个文件，{megabytes} MB；最多 {max_files} 个文件、{max_megabytes} MB。先提交，或写进 .gitignore。",
+        "Too much: {files} files, {megabytes} MB; the limit is {max_files} files and {max_megabytes} MB. Commit them, or add them to .gitignore.",
+    ),
+    "uncommitted.not_taken": (
+        "还没提交的改动带不进来：{reason}", "The changes that are not committed cannot come along: {reason}",
+    ),
+    "uncommitted.moving": (
+        "读的时候文件夹还在变。请再试一次。（{detail}）", "The folder changed while it was read. Try again. ({detail})",
+    ),
+    "uncommitted.taken": (
+        "{count} 处还没提交的改动一起带进来了，单独成一个提交，只存在 BrainSwat 这边。",
+        "Changes that are not committed came along ({count}), as a commit of their own that only BrainSwat has.",
+    ),
+    "uncommitted.left": (
+        "这些文件留在原处：{names}。它们像密钥，或由 Git LFS 之类的过滤器处理。",
+        "These files stay where they are: {names}. They look like keys, or go through a filter such as Git LFS.",
+    ),
+    "uncommitted.only_left_out": (
+        "只有不能带进来的文件：像密钥的，或由 Git LFS 之类的过滤器处理的。",
+        "Only files that cannot come along: they look like keys, or go through a filter such as Git LFS.",
     ),
     "places.submodules": (
         "里面有 {count} 个子模块（{names}），它们的文件不会带进来。", "It has submodules ({count}: {names}); their files will not come along.",
@@ -991,8 +1285,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Its top .gitattributes defines [attr] macros, which do not work once it lies in a folder.",
     ),
     "places.nested": (
-        "里面有 {count} 个 Git 仓库（{names}）。它们的文件会一起带进来，但没有历史；想保留历史，就把每个仓库单独加进来。",
-        "It holds Git repositories ({count}: {names}). Their files come along without history; to keep it, add each repository as a place of its own.",
+        "里面有 {count} 个 Git 仓库（{names}）。它们的文件一起带进来了，但没有历史。",
+        "It holds Git repositories ({count}: {names}). Their files came along, without history.",
     ),
     "places.keys": (
         "里面有密钥文件（{names}）。它们会留在原处，不带进项目。",

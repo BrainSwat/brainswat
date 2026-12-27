@@ -5,11 +5,15 @@ verification command the project's own files name, and activates the planner. Co
 canvas is saved and published exactly like the operator's own edit. `/team/copy` takes another project's team over
 instead. Bringing agents online and connecting the
 planner takes seconds: that part is a background job, read with GET.
+
+B211: none of it waits for the project's code. What needs the code, or the project itself while it is still being opened
+(`PUT /api/live/source-imports/{job_id}/team`), is kept in `broker_meta` and done when the code is here.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import subprocess
 from collections.abc import Iterable
@@ -21,28 +25,34 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 
 from ma_broker.scheduler import BrokerScheduler, StateConflictError
 from ma_core.config import BrokerConfig
-from ma_core.messages import localize, msg, tr
+from ma_core.messages import current_lang, localize, msg, tr, use_lang
 from ma_core.serve_routes._support import (
     _publish_brain_instructions, _publish_canvas_policies, _require_registered_project, operator_task_language,
     planner_refusal, project_card_entity, queue_brain_activation,
 )
+from ma_core.serve_routes.live_source_imports import TEAM_WAITS_KEY, _load as import_job
 from ma_studio.auto_team import (
     PLANNER_CLI, TeamPlan, add_members, copy_team, governing_team, let_plan, offers, place_team, plan_team, stop_planning,
     suggest_verification,
 )
 from ma_studio.models import StudioStore
 from ma_studio.sync_engine import is_brain_agent
+from ma_worker.harness import fits_this_computer
 
 logger = logging.getLogger(__name__)
 AGENTS_ONLINE_TIMEOUT_SEC = 60.0
 PLANNER_TIMEOUT_SEC = 90.0
 POLL_SEC = 0.2
+# Test functions and classes that need no `unittest`, or a mention of pytest itself: unittest would not run these.
+_PYTEST_ONLY = r"^(async )?def test_|^class Test[A-Za-z0-9_]*(\(\))?:|^[[:space:]]*(import|from) pytest"
+_TEST_FILES = tuple(f":(glob){folder}{name}" for folder in ("", "tests/**/", "test/**/") for name in ("test_*.py", "*_test.py"))
 
 
 class SetUpTeamRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    agreed: list[str] = []  # agents that need the operator's agreement to join (`offers`), e.g. "opencode"
+    agreed: list[str] = []  # agents the operator lets join, by program: "opencode", "codex"
+    node_id: str | None = None  # the computer `agreed` is about; without it the Broker's own
     include_mock: StrictBool = False  # the built-in executor that calls no model: tests and demonstrations
 
 
@@ -50,6 +60,16 @@ class CopyTeamRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     from_project_id: str
+
+
+class ChooseTeamRequest(BaseModel):
+    """As `SetUpTeamRequest`, or, with a project to copy from, as `CopyTeamRequest`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agreed: list[str] = []
+    include_mock: StrictBool = False
+    from_project_id: str | None = None
 
 
 class PlannerRequest(BaseModel):
@@ -68,8 +88,14 @@ def read_project_files(repo: Path, commit: str, folder: str = "") -> dict[str, A
         )
         return done.stdout if done.returncode == 0 else None
 
-    names = set((git("ls-tree", "--name-only", "-z", f"{commit}:{folder}") or "").split("\0")) - {""}
-    return suggest_verification(lambda name: git("show", f"{commit}:{folder}/{name}" if folder else f"{commit}:{name}"), names)
+    tree = f"{commit}:{folder}" if folder else commit
+    names = set((git("ls-tree", "--name-only", "-z", tree) or "").split("\0")) - {""}
+
+    def pytest_files() -> list[str]:
+        found = git("grep", "-z", "-l", "-I", "-E", _PYTEST_ONLY, tree, "--", *_TEST_FILES) or ""
+        return [name[len(tree) + 1:] for name in found.split("\0") if name]  # after a `:`, or a `/` in newer versions
+
+    return suggest_verification(lambda name: git("show", f"{tree}/{name}" if folder else f"{tree}:{name}"), names, pytest_files)
 
 
 def suggest_source_checks(repo: Path, commit: str, folders: Iterable[str]) -> list[dict[str, Any]]:
@@ -102,10 +128,72 @@ def register_live_team_routes(
             if ex.get("executor_type") == "acp" and any(card["entity_id"] == ex["agent_id"] for card in canvas["cards"])
         )
         found = offers(node["discovered_tools"], agreed=joined) if node else []
+        present = [card["entity_id"] for card in canvas["cards"] if card["kind"] == "agent"] if canvas else []
+        # B211: a team can be set up before the code is here; the planner answers once it is.
+        more = {"offers": found, "present": present, "waits_for_code": not (sched.get_project(project_id) or {}).get("integration_commit")}
         if job is not None:
-            return {**localize(job), "offers": found}
-        return {"project_id": project_id, "stage": "ready" if canvas else "none", "canvas_id": canvas and canvas["id"],
-                "offers": found}
+            return {**localize(job), **more}
+        return {"project_id": project_id, "stage": "ready" if canvas else "none", "canvas_id": canvas and canvas["id"], **more}
+
+    def keep_waiting(waits: str, choice: dict[str, Any]) -> None:
+        """What is done when the code is here, also after a restart. `waits`: the project, or the job that opens one."""
+        with sched.storage.transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO broker_meta (key, value) VALUES (?, ?)", (TEAM_WAITS_KEY + waits, json.dumps(choice)),
+            )
+
+    def waiting_choice(waits: str) -> dict[str, Any] | None:
+        row = sched.storage.query_one("SELECT value FROM broker_meta WHERE key = ?", (TEAM_WAITS_KEY + waits,))
+        return json.loads(row["value"]) if row else None
+
+    async def go_on_with_code() -> None:
+        """Go on with every team that waited for code which is here now."""
+        for row in sched.storage.query_all("SELECT key FROM broker_meta WHERE key LIKE ?", (TEAM_WAITS_KEY + "%",)):
+            waits = row["key"].removeprefix(TEAM_WAITS_KEY)
+            job = import_job(sched, waits)
+            if job and job["status"] != "DONE":
+                continue
+            project = sched.get_project(job["project_id"] if job else waits)
+            if project and not project["integration_commit"]:
+                continue
+            choice = waiting_choice(waits)
+            with sched.storage.transaction() as conn:
+                taken = conn.execute("DELETE FROM broker_meta WHERE key = ?", (row["key"],)).rowcount
+            if project and choice is not None and taken:
+                try:
+                    await (set_up_as_chosen(project["project_id"], choice) if job else look_for_checks(project))
+                except Exception:  # the others go on
+                    logger.exception("Could not go on with the team of %s", project["project_id"])
+
+    async def look_for_checks(project: dict[str, Any]) -> None:
+        canvas = governing_team(store.get_state(), project["project_id"])
+        cards = [{"agent_id": card["entity_id"]} for card in (canvas or {}).get("cards", []) if card["kind"] == "agent"]
+        await find_verification(jobs.get(project["project_id"]) or {"members": cards}, project)
+
+    async def set_up_as_chosen(project_id: str, choice: dict[str, Any]) -> None:
+        team = choice["team"]
+        with use_lang(choice["lang"]):
+            try:
+                if team["from_project_id"]:
+                    await live_copy_team(project_id, CopyTeamRequest(from_project_id=team["from_project_id"]))
+                else:
+                    await live_set_up_team(project_id, SetUpTeamRequest(agreed=team["agreed"], include_mock=team["include_mock"]))
+            except HTTPException as exc:  # nobody waits for this answer: the page reads it from the team
+                detail = exc.detail["message"] if isinstance(exc.detail, dict) else exc.detail
+                jobs[project_id] = {
+                    "project_id": project_id, "stage": "failed", "canvas_id": None, "planner_id": None, "members": [],
+                    "verification": None, "error": detail,
+                }
+
+    def code_came(_project_id: str) -> None:
+        try:
+            task = asyncio.create_task(go_on_with_code())
+        except RuntimeError:  # not on the server's loop: whoever reads the team next does it
+            return
+        running.add(task)
+        task.add_done_callback(running.discard)
+
+    sched.code_listeners.append(code_came)
 
     def local_node() -> dict[str, Any] | None:
         daemon = getattr(app.state, "embedded_worker", None)
@@ -139,7 +227,8 @@ def register_live_team_routes(
             "members": [{key: member[key] for key in ("agent_id", "name", "executor_type")} for member in members],
             "verification": None, "error": None,
         }
-        task = asyncio.create_task(finish(job, planner, node["node_id"], app.state.embedded_worker.config.local_root))
+        home = app.state.embedded_worker.config.local_root / "brains" / planner["agent_id"] if planner else None
+        task = asyncio.create_task(finish(job, planner, node["node_id"], home))
         running.add(task)
         task.add_done_callback(running.discard)
         return job
@@ -215,7 +304,7 @@ def register_live_team_routes(
         _publish_brain_instructions(store.get_state(), sched)
         return None
 
-    async def finish(job: dict[str, Any], planner: dict[str, Any] | None, node_id: str, root: Path) -> None:
+    async def finish(job: dict[str, Any], planner: dict[str, Any] | None, node_id: str, home: Path | None) -> None:
         def fail(key: str, **params: Any) -> None:
             job.update(stage="failed", error=tr(key, **params), error_i18n=msg(key, **params))
 
@@ -226,9 +315,7 @@ def register_live_team_routes(
                 return
             if planner is not None:
                 job["stage"] = "connecting_planner"
-                reason = await connect_planner(
-                    job["project_id"], planner, node_id, root / "brains" / planner["agent_id"],
-                )
+                reason = await connect_planner(job["project_id"], planner, node_id, home)
                 if reason is not None:
                     fail("team.planner_failed", agent=planner["name"], reason=reason)
                     return
@@ -244,7 +331,7 @@ def register_live_team_routes(
         """Let an agent of the project's team plan, or make a planner a plain executor. A new planner is activated
         before this answers. A run stays with the planner that started it, so one with open runs cannot step back. One on
         another computer that steps back everywhere also loses its token (`sync_brain_projects`)."""
-        _require_registered_project(app, project_id)
+        _require_registered_project(app, project_id, code=False)
         if (jobs.get(project_id) or {}).get("stage") in ("starting_agents", "connecting_planner") or project_id in switching:
             raise HTTPException(status_code=409, detail=tr("team.busy"))
         state = store.get_state()
@@ -315,13 +402,37 @@ def register_live_team_routes(
         response.headers["Cache-Control"] = "no-store"
         if not sched.get_project(project_id):
             raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found")
+        await go_on_with_code()
         return view(project_id)
+
+    @app.get("/api/live/source-imports/{job_id}/team")
+    async def live_chosen_team(job_id: str, response: Response) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        if import_job(sched, job_id) is None:
+            raise HTTPException(status_code=404, detail=tr("places.no_job"))
+        node = local_node()
+        return {"choice": (waiting_choice(job_id) or {}).get("team"), "offers": offers(node["discovered_tools"], agreed=frozenset()) if node else []}
+
+    @app.put("/api/live/source-imports/{job_id}/team")
+    async def live_choose_team(job_id: str, body: ChooseTeamRequest) -> dict[str, Any]:
+        """B211: choose the team of a project that is still being opened. It is set up as soon as the project is there;
+        `POST /api/live/projects/{id}/team` and `.../team/copy` do the same for a project that exists."""
+        job = import_job(sched, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=tr("places.no_job"))
+        if body.from_project_id is not None and not sched.get_project(body.from_project_id):
+            raise HTTPException(status_code=404, detail=tr("team.copy_missing"))
+        team = body.model_dump()
+        keep_waiting(job_id, {"team": team, "lang": current_lang()})
+        await go_on_with_code()  # when it was opened in the meantime
+        return {"choice": team, "project_id": job["project_id"] if job["status"] == "DONE" else None}
 
     @app.post("/api/live/projects/{project_id}/team")
     async def live_set_up_team(project_id: str, body: SetUpTeamRequest | None = None) -> dict[str, Any]:
         """Set the team up. A project whose canvas already has an agent is left alone, except after a failed set-up,
-        which this finishes, and for an agent in `agreed`, which joins the others."""
-        _require_registered_project(app, project_id)
+        which this finishes, and for an agent in `agreed`, which joins the others. One of another computer (`node_id`)
+        can only join a team that is there."""
+        _require_registered_project(app, project_id, code=False)
         previous = jobs.get(project_id)
         if previous and previous["stage"] not in ("ready", "failed"):
             raise HTTPException(status_code=409, detail=tr("team.busy"))
@@ -332,6 +443,16 @@ def register_live_team_routes(
             return view(project_id)
 
         node = local_node()
+        here = body is None or body.node_id is None or (node is not None and node["node_id"] == body.node_id)
+        if not here:
+            if not joining:
+                raise HTTPException(status_code=409, detail=tr("team.none_yet"))
+            node = next((
+                node for node in sched.list_nodes_overview()
+                if node["node_id"] == body.node_id and node["node_status"] == "ONLINE"
+            ), None)
+            if node is None:
+                raise HTTPException(status_code=409, detail=tr("team.node_offline", node=body.node_id))
         if node is None:
             raise HTTPException(status_code=409, detail={"code": "no_node", "message": tr("team.no_node")})
         agreed = frozenset(body.agreed if body else ())
@@ -349,6 +470,8 @@ def register_live_team_routes(
             members = [m for m in plan.members if m["binary"] in agreed and m["agent_id"] not in present]
             if not members:
                 return view(project_id)
+            if not here:
+                members = [{**m, "name": tr("team.agent_at", agent=m["name"], node=node["node_id"])} for m in members]
         else:
             members = plan.members
         for member in members:
@@ -358,7 +481,9 @@ def register_live_team_routes(
         project = sched.get_project(project_id)
         if joining:
             canvas_id = existing["id"]
-            store.mutate(lambda draft: add_members(draft, canvas_id, project_id, members, node_id=node["node_id"]))
+            store.mutate(lambda draft: add_members(
+                draft, canvas_id, project_id, members, node_id=node["node_id"], here=here,
+            ))
             _publish_canvas_policies(store.get_state(), sched)
             start(project_id, canvas_id, plan, node, None, members)
             return view(project_id)
@@ -382,20 +507,27 @@ def register_live_team_routes(
     async def find_verification(job: dict[str, Any], project: dict[str, Any]) -> None:
         if project["config"].get("default_verification_commands"):
             return
+        if not project["integration_commit"]:  # looked for when the code is here
+            keep_waiting(project["project_id"], {})
+            return
         repo = cfg.bare_repos_dir / f"{project['project_id']}.git"
         folders = [item["folder"] for item in sched.source_items(project["project_id"])]
         if folders:
             checks = await asyncio.to_thread(suggest_source_checks, repo, project["integration_commit"], folders)
-            if checks:
-                job["verification"] = {"command": checks[0]["command"], "source": checks[0]["source"]}
-                job["source_checks"] = checks
-                sched.set_default_verification_commands(project["project_id"], [check["command"] for check in checks])
         else:
-            job["verification"] = found = await asyncio.to_thread(
-                read_project_files, repo, project["integration_commit"],
-            )
-            if found:
-                sched.set_default_verification_commands(project["project_id"], [found["command"]])
+            found = await asyncio.to_thread(read_project_files, repo, project["integration_commit"])
+            checks = [found] if found else []
+        node = local_node()
+        here = {ex["agent_id"] for ex in [*node["executors"], *node["configured_executors"]]} if node else set()
+        if any(member["agent_id"] in here for member in job["members"]):  # else it runs where nothing can be looked up
+            forms = [(check, fits_this_computer(check["command"], configured=not check["source"].endswith(".py"))) for check in checks]
+            job["check_missing"] = [check["command"]["cmd"] for check, form in forms if form is None]
+            checks = [{**check, "command": form} for check, form in forms if form]
+        if checks:
+            job["verification"] = {"command": checks[0]["command"], "source": checks[0]["source"]}
+            if folders:
+                job["source_checks"] = checks
+            sched.set_default_verification_commands(project["project_id"], [check["command"] for check in checks])
 
     @app.post("/api/live/projects/{project_id}/team/copy")
     async def live_copy_team(project_id: str, body: CopyTeamRequest) -> dict[str, Any]:
@@ -404,7 +536,7 @@ def register_live_team_routes(
 
         The check command is not copied: like the automatic team's, it comes from this project's own files.
         """
-        _require_registered_project(app, project_id)
+        _require_registered_project(app, project_id, code=False)
         source_id = body.from_project_id
         if source_id == project_id:
             raise HTTPException(status_code=400, detail=tr("team.copy_same"))

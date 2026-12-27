@@ -9,6 +9,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import sqlite3
 import sys
 from contextlib import asynccontextmanager
@@ -21,7 +22,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 
 from ma_broker.server import create_broker_app
-from ma_core import diagnostics
+from ma_core import diagnostics, takeover
 from ma_core.compression import CompressionMiddleware
 from ma_core.config import VALID_NETWORK_MODES, BrokerConfig, WorkerConfig, self_url
 from ma_core.messages import LanguageMiddleware
@@ -39,7 +40,6 @@ from ma_core.serve_routes._support import (  # noqa: F401  (also re-exported)
     STUDIO_DIR,
     _compile_topology_brief,
     _require_registered_project,
-    _is_ssh_config_alias,
     _place_registered_projects,
     _publish_canvas_policies,
     _seed_default_project,
@@ -48,11 +48,15 @@ from ma_core.serve_routes._support import (  # noqa: F401  (also re-exported)
 )
 from ma_core.serve_routes.live_conversations import register_live_conversation_routes
 from ma_core.serve_routes.live_env import register_live_env_routes
+from ma_core.serve_routes.live_env_list import register_live_env_list_routes
 from ma_core.serve_routes.live_deliveries import register_live_delivery_routes
+from ma_core.serve_routes.live_example import register_live_example_routes
 from ma_core.serve_routes.live_files import register_live_file_routes
 from ma_core.serve_routes.live_message_files import register_message_file_routes
 from ma_core.serve_routes.live_integrations import register_live_integration_routes
 from ma_core.serve_routes.live_nodes import register_live_node_routes
+from ma_core.serve_routes.live_places import register_live_place_routes
+from ma_core.serve_routes.live_projects import register_live_project_routes
 from ma_core.serve_routes.live_runs import register_live_run_routes
 from ma_core.serve_routes.live_upstream import register_live_upstream_routes
 from ma_core.serve_routes.live_source_imports import recover_source_imports, register_live_source_import_routes
@@ -61,15 +65,19 @@ from ma_core.serve_routes.live_sync import register_live_sync_routes
 from ma_core.serve_routes.live_undo import register_live_undo_routes
 from ma_core.serve_routes.live_sign_in import register_live_sign_in_routes
 from ma_core.serve_routes.live_tailnet import register_live_tailnet_routes
+from ma_core.serve_routes.live_takeover import register_live_takeover_routes
 from ma_core.serve_routes.live_team import register_live_team_routes
+from ma_core.serve_routes.live_activities import register_live_activity_routes
 from ma_core.serve_routes.live_app import register_live_app_routes
 from ma_core.serve_routes.live_memory import register_live_memory_routes
 from ma_core.serve_routes.live_search import register_live_search_routes
 from ma_core.serve_routes.live_skills import register_live_skill_routes
 from ma_core.serve_routes.live_timer_rules import register_live_timer_rule_routes
+from ma_core.serve_routes.live_updates import register_live_update_routes
 from ma_core.serve_routes.studio import register_studio_routes
 from ma_core.short_folders import ShortFolders
 from ma_core.upgrade_backup import backup_before_upgrade, current_build
+from ma_core.windows_service import RESTART_CODE
 from ma_worker.daemon import WorkerDaemon
 from ma_worker.thread import WorkerThread
 from ma_worker.worker_log import console_log
@@ -84,6 +92,7 @@ def create_unified_app(
     auto_seed_project: bool = True,
     start_local_worker: bool = False,
     local_worker_root: Path | None = None,
+    look_for_updates: bool = False,
 ) -> FastAPI:
     """Build a single FastAPI application combining Broker control plane + Visual Topology Studio UI."""
     cfg = config or BrokerConfig()
@@ -164,6 +173,7 @@ def create_unified_app(
     # Route groups (ma_core/serve_routes/), registered in their original order.
     register_studio_routes(app, store=store, sched=sched, broker_url=broker_url)
     register_live_env_routes(app, store=store, sched=sched)
+    register_live_env_list_routes(app, store=store, sched=sched)
     register_live_run_routes(
         app, cfg=cfg, store=store, sched=sched, broker_url=broker_url, get_embedded_node_id=get_embedded_node_id,
     )
@@ -172,6 +182,8 @@ def create_unified_app(
     register_live_source_routes(app, sched=sched)  # after the run routes: it uses their delivery plan
     register_live_source_import_routes(app, cfg=cfg, sched=sched, broker_url=broker_url, get_embedded_node_id=get_embedded_node_id)
     register_live_delivery_routes(app, sched=sched)
+    register_live_project_routes(app, store=store, sched=sched)
+    register_live_place_routes(app, store=store, sched=sched)
     register_live_sync_routes(app, cfg=cfg, store=store, sched=sched, get_embedded_node_id=get_embedded_node_id)
     register_live_undo_routes(app, store=store, sched=sched)
     register_live_conversation_routes(app, store=store, sched=sched)
@@ -179,13 +191,17 @@ def create_unified_app(
     register_live_memory_routes(app, sched=sched)  # F76
     register_live_search_routes(app, cfg=cfg, sched=sched)
     register_live_skill_routes(app, cfg=cfg, store=store, sched=sched, get_embedded_node_id=get_embedded_node_id)  # F90
-    register_live_app_routes(app, sched=sched)
+    updates = register_live_update_routes(app, cfg=cfg, looks=look_for_updates)  # F102
+    register_live_app_routes(app, sched=sched, updates=updates)
+    register_live_takeover_routes(app, cfg=cfg, sched=sched)
+    register_live_activity_routes(app, cfg=cfg, sched=sched)  # F98
     register_live_team_routes(app, cfg=cfg, store=store, sched=sched, broker_url=broker_url)
     register_live_sign_in_routes(app, cfg=cfg, sched=sched, get_embedded_node_id=get_embedded_node_id)
     register_live_file_routes(app, cfg=cfg, sched=sched)  # F64: file previews
     register_message_file_routes(app, sched=sched)  # F84: pictures and files in a conversation
-    register_live_integration_routes(app, cfg=cfg)  # F67: also registers each integration's own routes
+    register_live_integration_routes(app, cfg=cfg, sched=sched)  # F67: also registers each integration's own routes
     tailnet = register_live_tailnet_routes(app, cfg=cfg, sched=sched)
+    example = register_live_example_routes(app, sched=sched, store=store)  # after the source imports, which open it
     inner_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
@@ -193,9 +209,13 @@ def create_unified_app(
         # Innermost: it finds the built-in Worker there, and ends before it.
         async with inner_lifespan(fastapi_app):
             await tailnet.start()
+            example.start()
+            updates.start()
             try:
                 yield
             finally:
+                await updates.stop()
+                await example.stop()
                 await tailnet.stop()
 
     app.router.lifespan_context = _tailnet_lifespan
@@ -358,7 +378,7 @@ def main(argv: list[str] | None = None) -> int:
 def parse_serve_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="BrainSwat unified server (Broker + Studio UI + local Worker)",
-        epilog="First time here? `bswat demo` runs one task through the whole loop with the free mock executor. "
+        epilog="First time here? `bswat demo` shows a small batch from start to end, free and without signing in. "
                "`bswat service install` keeps the server running in the background. "
                "`bswat login` prints the link that signs a browser in. "
                "`bswat diagnostics` writes a file to attach to a bug report.",
@@ -405,6 +425,7 @@ class _RedactAccessLog(logging.Filter):
 def _serve(args: argparse.Namespace, cfg: BrokerConfig) -> int:
     if args.no_mock:
         os.environ["MA_DISABLE_MOCK"] = "1"
+    takeover.finish(cfg.data_dir)
     try:
         saved = backup_before_upgrade(cfg.data_dir, current_build())
         if saved:
@@ -416,6 +437,7 @@ def _serve(args: argparse.Namespace, cfg: BrokerConfig) -> int:
         cfg,
         auto_seed_project=args.demo,
         start_local_worker=not args.no_local_worker,
+        look_for_updates=True,
     )
     print(f"BrainSwat Studio + Broker running at http://{cfg.host}:{cfg.port} (mode={cfg.network_mode})", flush=True)
     if requires_operator_token(cfg):
@@ -433,9 +455,17 @@ def _serve(args: argparse.Namespace, cfg: BrokerConfig) -> int:
             )
     print(mcp_brain_hint(cfg, self_url(cfg)), flush=True)
     logging.getLogger("uvicorn.access").addFilter(_RedactAccessLog())
+    ends = {"code": 0}
+
+    def restart() -> None:
+        """End as with Ctrl+C, and have the supervisor start it again."""
+        ends["code"] = RESTART_CODE
+        signal.raise_signal(signal.SIGINT)
+
+    app.state.restart = restart
     # A Brain waiting in await_events holds its request for up to an hour; without a limit, stopping waits for it.
     uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info", timeout_graceful_shutdown=3)
-    return 0
+    return ends["code"]
 
 
 if __name__ == "__main__":

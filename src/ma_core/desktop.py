@@ -1,21 +1,26 @@
-"""What the window program of the Windows application asks for: `python -m ma_core.desktop <action>`, one JSON line back.
+"""What the window program of the application asks for: `python -m ma_core.desktop <action>`, one JSON line back.
 Only `watch` stays, and prints a line for each notification.
 
 The window program (`desktop/`) shows a window, a tray icon and the questions; every decision is made here. The server
 itself is the background service of `windows_service.py` under a name of its own, with its own port and data, so it
-never meets a BrainSwat that was installed from the command line.
+never meets a BrainSwat that was installed from the command line. It runs in Windows or, when the operator chose that, in
+WSL (`desktop_wsl.py`). On macOS `desktop_mac.py` takes the place of `windows_service.py`; notifications, installing an
+update and starting at sign-in are on Windows only.
 
-For trying it out beside a real installation: `BSWAT_APP_NAME`, `BSWAT_APP_DATA` and `BSWAT_APP_NO_SIGN_IN=1`.
+For trying it out beside a real installation: `BSWAT_APP_NAME`, `BSWAT_APP_DATA` and `BSWAT_APP_NO_SIGN_IN=1`; in WSL
+`BSWAT_APP_WSL_DIR`, a folder there.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -23,24 +28,31 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from ma_core import windows_service as service
+from ma_core import desktop_wsl as wsl
+from ma_core import updates
 from ma_core.version import build_id, package_version
+
+MAC = sys.platform == "darwin"
+if MAC:
+    from ma_core import desktop_mac as service
+else:
+    from ma_core import windows_service as service
 
 INSTANCE_ENV = "BSWAT_APP_INSTANCE"
 PORTS = range(8460, 8480)
 START_TIMEOUT_SEC = 90.0  # the first start on a slow disk, with an antivirus reading every file
-RELEASES = "https://api.github.com/repos/BrainSwat/brainswat-beta/releases?per_page=10"
-DOWNLOADS = "https://github.com/BrainSwat/brainswat-beta/releases/download/"
-SETUP = re.compile(r"BrainSwat-(\d[\w.]*)-setup\.exe")
 MAX_SETUP_BYTES = 300 * 1024 * 1024
 MIN_GIT = (2, 25)
 NEWS_WAIT_SEC = 25.0  # how long the server holds the question for news (`serve_routes/live_app.py`)
 APP_ID = "dev.brainswat.app"  # the name Windows knows our notifications by, as `identifier` in desktop/tauri.conf.json
 BUSY = 10  # what `is-busy` ends with: the installer reads no JSON
+DATA_IN_WSL = 11  # what `uninstall` ends with: the installer asks about it then
+LOOK_SEC = 15.0  # how long the first question may wait for WSL
 
 WORDS = {
     "open": ("打开 BrainSwat", "Open BrainSwat"),
@@ -68,18 +80,45 @@ WORDS = {
     "update_now": ("更新并重开", "Update and restart"),
     "later": ("以后再说", "Later"),
     "no_check": ("现在查不到更新，请稍后再试", "Could not look for updates. Try again later"),
+    "no_checks": ("这台电脑的管理员关掉了检查更新", "Looking for updates is switched off on this computer"),
     "no_answer": ("后台服务启动了，但一直没有回答。日志在：{log}", "The background service started but did not answer. Its log: {log}"),
+    "where": ("在哪里运行…", "Where it runs…"),
+    "where_title": ("BrainSwat 在哪里运行？", "Where should BrainSwat run?"),
+    "where_first": ("你的 Agent 和代码在哪边，就选哪边。以后可以在屏幕右下角图标的菜单里换。",
+                    "Choose the side your agents and your code are on. You can change it later in the menu of the icon at the bottom right of the screen."),
+    "where_change": ("你的 Agent 和代码在哪边，就选哪边。两边各有各的项目、对话和设置：换了不会搬过去，换回来都还在。",
+                     "Choose the side your agents and your code are on. Each side has its own projects, conversations and settings: they do not move along, and are still there when you change back."),
+    "where_cut_off": ("换过去会让它断掉；下次在这边运行时重新跑，并算作用掉一次重试。", " Changing cuts it off; it runs again the next time you use this side, and uses up one retry."),
+    "in_windows": ("在 Windows 里", "In Windows"),
+    "in_wsl": ("在 WSL（{name}）里", "In WSL ({name})"),
+    "agents_found": ("找到 {agents}", "Found {agents}"),
+    "agents_none": ("没有找到 Agent", "No agents found"),
+    "agents_unknown": ("没能看到里面有什么", "Could not see what is in it"),
+    "wsl_first": ("会在里面装一份 BrainSwat，要联网", "BrainSwat is installed in it, which needs the internet"),
+    "wsl_not_two": ("是 WSL 1，用不了。先在 PowerShell 里运行 {command}", "It is WSL 1, which does not work. First run {command} in PowerShell"),
+    "go_on": ("继续", "Continue"),
+    "change": ("换到这里", "Change"),
+    "run_in_windows": ("在 Windows 里运行", "Run on Windows instead"),
+    "copy": ("复制", "Copy"),
     "bad_download": ("下载的安装包校验不对，没有安装", "The downloaded installer does not match its checksum; nothing was installed"),
 }
 
+WORDS.update(wsl.WORDS)
+
 
 def _chinese() -> bool:
+    if MAC:
+        return service.chinese()
     if os.name != "nt":
         return os.environ.get("LANG", "").startswith("zh")
     import ctypes
 
     # The language Windows itself is shown in, as the installer takes it; not the one of dates and numbers.
     return ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x04
+
+
+if MAC:
+    WORDS |= service.WORDS
 
 
 def say(key: str, **values: Any) -> str:
@@ -122,7 +161,7 @@ def _remember(**values: Any) -> None:
 # ---- the server
 
 
-def _ask(url: str, path: str, body: Any = None, timeout: float = 3.0) -> dict[str, Any] | None:
+def ask(url: str, path: str, body: Any = None, timeout: float = 3.0) -> dict[str, Any] | None:
     request = urllib.request.Request(url + path, data=None if body is None else json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
     direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never through the computer's proxy
@@ -134,7 +173,7 @@ def _ask(url: str, path: str, body: Any = None, timeout: float = 3.0) -> dict[st
     return data if isinstance(data, dict) else None
 
 
-def _free(port: int) -> bool:
+def is_free(port: int) -> bool:
     """Nobody listens there, in Windows or behind it (WSL answers on the same address)."""
     try:
         socket.create_connection(("127.0.0.1", port), timeout=0.3).close()
@@ -151,10 +190,10 @@ def _free(port: int) -> bool:
     return True
 
 
-def _pick_port(last: int | None) -> int:
+def _pick_port(last: int | None, free_there: Callable[[int], bool] = lambda port: True) -> int:
     """The last one while it can be had: what the page remembers (language, theme, drafts) belongs to the address."""
     for port in [*([last] if last else []), *PORTS]:
-        if _free(port):
+        if is_free(port) and free_there(port):
             return port
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -176,7 +215,7 @@ def _state(known: dict[str, Any] | None) -> dict[str, Any] | None:
     """What our own server says; None when it does not answer or another program does."""
     if not known:
         return None
-    state = _ask(known["url"], "/api/live/app")
+    state = ask(known["url"], "/api/live/app")
     return state if state and known["instance"] and state.get("instance") == known["instance"] else None
 
 
@@ -185,29 +224,70 @@ def _this_build() -> str:
 
 
 def open_app() -> dict[str, Any]:
-    """See that the server runs, this installation's one, and say where."""
-    name, known = service_name(), _known()
+    """See that the server runs, this installation's one, and say where. What is in the way comes as a `page`."""
+    try:
+        answer = _open()
+    except wsl.Trouble as exc:
+        answer = {"ok": False, "message": say(exc.key, **exc.values), "command": exc.command, "detail": exc.detail}
+    except Exception as exc:  # noqa: BLE001 - the window has nothing but this to show
+        answer = {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+    if not answer["ok"] and "page" not in answer:
+        answer["page"] = {
+            "title": say("failed"), "text": answer["message"], "command": answer.get("command", ""), "copy": say("copy"),
+            "detail": answer.get("detail", ""),
+            "buttons": [button for button in (
+                ["remedy", answer.get("remedy")], ["retry", say("retry")],
+                ["where?side=windows", _chosen() and say("run_in_windows")], ["quit", say("quit")]) if button[1]],
+        }
+    return answer
+
+
+def _progress(key: str, **values: Any) -> None:
+    print(json.dumps({"progress": say(key, **values)}), flush=True)
+
+
+def _open() -> dict[str, Any]:
+    if _asks_where():
+        return {"ok": False, "page": where_page()}
+    name, known, inside = service_name(), _known(), _chosen()
+    if MAC:
+        service.belongs_to(name, os.getppid())
     if service.is_running(name):
         state = _wait_for(known) if _settings().get("build") == _this_build() else None
         if state is not None:
             if state["winding_down"]:
-                _ask(known["url"], "/api/live/app/winding-down", {"on": False})
+                ask(known["url"], "/api/live/app/winding-down", {"on": False})
             return _opened(known)
+        if inside:
+            _progress("wsl_starting", name=inside)
         if not service.stop(name):  # an older version, or one that does not answer
             return {"ok": False, "message": say("no_answer", log=data_dir() / "logs" / "service.log")}
-    port = _pick_port(known["port"] if known else None)
-    env = {key: value for key, value in os.environ.items() if key.startswith("BSWAT_APP_") or key == "MA_DISABLE_MOCK"}
-    service.write_definition(
-        name, ["--port", str(port), "--data-dir", str(data_dir())],
-        {"MA_DISABLE_MOCK": "1", **env, INSTANCE_ENV: secrets.token_urlsafe(16)},
-        data_dir() / "logs", git_dir=program_dir() / "git",
-    )
-    _remember(build=_this_build())
-    if "sign_in" not in _settings():
+    last = known["port"] if known else None
+    if MAC and (obstacle := service.obstacle()):
+        remedy = obstacle.get("remedy")
+        return {"ok": False, "message": say(obstacle.pop("key"), **obstacle), "remedy": remedy and say(remedy)}
+    if inside:
+        place = wsl.ready(inside, _this_build(), program_dir() / "wsl", data_dir() / "logs" / "wsl-install.log", _progress)
+        port = _pick_port(last, lambda port: wsl.is_free_there(inside, place, port))
+        data, command = f"{place}/data", [*wsl.command(inside, *wsl.python_there(place)), "serve"]
+    else:
+        port, data, command = _pick_port(last), str(data_dir()), None
+    where = {"command": command} if command else {}
+    env = {key: value for key, value in os.environ.items() if key.startswith("BSWAT_APP_") or key in ("MA_DISABLE_MOCK", updates.OFF_ENV)}
+    env = {"MA_DISABLE_MOCK": "1", **env, INSTANCE_ENV: secrets.token_urlsafe(16)}
+    if inside:
+        named = [*env, *filter(None, [os.environ.get("WSLENV")])]  # what is named there goes along into WSL
+        env |= {"WSL_UTF8": "1", "WSLENV": ":".join(named)}
+    service.write_definition(name, ["--port", str(port), "--data-dir", data], env, data_dir() / "logs", git_dir=program_dir() / "git", **where)
+    used = _settings().get("inside", [])
+    _remember(build=_this_build(), where=_side(inside), inside=sorted({*used, inside}) if inside else used)
+    if not MAC and "sign_in" not in _settings():
         set_sign_in(not os.environ.get("BSWAT_APP_NO_SIGN_IN"))
     service.start(name)
     known = _known()
     if _wait_for(known, START_TIMEOUT_SEC) is None:
+        if inside and service.is_running(name) and wsl.answers_there(inside, place, port, known["instance"]):
+            raise wsl.Trouble("wsl_forwarding", wsl.RESTART, name=inside)
         return {"ok": False, "message": say("no_answer", log=data_dir() / "logs" / "service.log")}
     return _opened(known)
 
@@ -249,12 +329,75 @@ def _what_runs(state: dict[str, Any]) -> str:
 
 def wind_down(on: bool) -> dict[str, Any]:
     known = _known()
-    state = _ask(known["url"], "/api/live/app/winding-down", {"on": on}) if _state(known) else None
+    state = ask(known["url"], "/api/live/app/winding-down", {"on": on}) if _state(known) else None
     return {"ok": state is not None, "busy": bool(state and state["busy"])}
 
 
 def stop() -> dict[str, Any]:
     return {"ok": service.stop(service_name())}
+
+
+# ---- in Windows or in WSL
+
+
+def _side(distribution: str | None) -> str:
+    return f"wsl:{distribution}" if distribution else "windows"
+
+
+def _chosen() -> str | None:
+    """The distribution it runs in; None: in Windows."""
+    kind, _, name = str(_settings().get("where") or "").partition(":")
+    return name if kind == "wsl" and name else None
+
+
+def _asks_where() -> bool:
+    """Only before anything was done here. Whoever has used it in Windows goes on there, and changes it in the menu."""
+    used = _settings().get("where") or _settings().get("build") or (data_dir() / "broker.db").exists()
+    return not used and any(one.version == 2 for one in wsl.distributions())
+
+
+def where_page(change: bool = False) -> dict[str, Any]:
+    """The question, with what is on each side. Asking a distribution starts it, so nobody waits long for the answer."""
+    there = wsl.distributions()
+    here = [title for name, title in wsl.AGENTS.items() if shutil.which(name)]
+    pool = ThreadPoolExecutor(4)
+    looks = {one.name: pool.submit(wsl.look, one.name, limit=LOOK_SEC) for one in there if one.version == 2}
+    choices = [{"value": "windows", "name": say("in_windows"), "note": _agents(here)}]
+    best = (len(here), "windows")
+    for one in there:
+        value, usable, note = _side(one.name), one.version == 2, ""
+        if usable:
+            try:
+                found = looks[one.name].result()
+                note = _agents(found.agents) + ("" if found.installed else ("。" if _chinese() else ". ") + say("wsl_first"))
+                best = max(best, (len(found.agents), value), key=lambda item: item[0])
+            except wsl.Trouble:
+                note = say("agents_unknown")
+        else:
+            note = say("wsl_not_two", command=wsl.convert(one.name))
+        choices.append({"value": value, "name": say("in_wsl", name=one.name), "note": note, "usable": usable})
+    pool.shutdown(wait=False)
+    state = _state(_known()) if change and service.is_running(service_name()) else None
+    return {
+        "title": say("where_title"), "text": say("where_change" if change else "where_first"), "choices": choices,
+        "chosen": _side(_chosen()) if change else best[1],
+        "warn": f"{_what_runs(state)}{say('where_cut_off')}" if state and state["busy"] else "",
+        "buttons": [["where", say("change" if change else "go_on")], *([["back", say("cancel")]] if change else [])],
+    }
+
+
+def _agents(found: list[str]) -> str:
+    return say("agents_found", agents=("、" if _chinese() else ", ").join(found)) if found else say("agents_none")
+
+
+def set_where(value: str) -> dict[str, Any]:
+    """Both sides keep what they have. The server of the other side is stopped; `open` starts the one that is chosen now."""
+    if value != "windows" and value not in [_side(one.name) for one in wsl.distributions()]:
+        raise ValueError("no such place")
+    if value != _side(_chosen()) and not service.stop(service_name()):
+        return {"ok": False, "message": say("no_answer", log=data_dir() / "logs" / "service.log")}
+    _remember(where=value)
+    return {"ok": True}
 
 
 # ---- starting at sign-in: the window program, which shows only its tray icon then
@@ -280,52 +423,50 @@ def set_sign_in(on: bool) -> dict[str, Any]:
 # ---- updates
 
 
-def _order(version: str) -> tuple[Any, ...]:
-    """`0.6.0b2` < `0.6.0`; enough for our own version numbers."""
-    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?", version)
-    if not match:
-        return ()
-    major, minor, patch, stage, number = match.groups()
-    return (int(major), int(minor), int(patch), {"a": 0, "b": 1, "rc": 2, None: 3}[stage], int(number or 0))
+def check_update() -> dict[str, Any]:
+    """The version that can be installed, as the server knows it; while it knows of none, it is asked to look. Without a
+    server this process looks itself: the update may be what makes it start again."""
+    now = package_version() or ""
+    if updates.forbidden():
+        return {"ok": True, "version": None, "message": say("no_checks")}
+    try:
+        known = _known()
+        url = known["url"] if _state(known) else None
+    except ValueError:
+        url = None
+    view = ask(url, "/api/live/updates") if url else None
+    if view and not view.get("version"):
+        view = ask(url, "/api/live/updates/look", {}, timeout=updates.LOOK_LIMIT_SEC + 5)
+    if view:
+        version, failed = view.get("version"), view.get("failed")
+    else:
+        try:
+            version, failed = (asyncio.run(updates.find("windows", now)) or {}).get("version"), False
+        except updates.NoList:
+            version, failed = None, True
+    if not version:
+        return {"ok": not failed, "version": None, "message": say("no_check" if failed else "newest")}
+    return {"ok": True, "version": version, "message": (
+        f"可以从 {now} 更新到 {version}。更新时会停一下后台服务，数据会先备份。" if _chinese()
+        else f"{now} can be updated to {version}. The background service stops for a moment; your data is backed up first.")}
 
 
 def _fetch(url: str, limit: int) -> bytes:
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "BrainSwat"}), timeout=30) as response:
-        data = response.read(limit + 1)
-    if len(data) > limit:
-        raise OSError("the answer is too large")
-    return data
-
-
-def check_update() -> dict[str, Any]:
-    """The newest release that brings an installer, when it is newer than this one."""
-    try:
-        releases = json.loads(_fetch(RELEASES, 4_000_000))
-        found = [(match[1], release["tag_name"]) for release in releases if not release.get("draft")
-                 for asset in release.get("assets", []) if (match := SETUP.fullmatch(asset.get("name", "")))]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {"ok": False, "message": say("no_check")}
-    newest = max(found, key=lambda item: _order(item[0]), default=None)
-    if newest is None or _order(newest[0]) <= _order(package_version() or "") or newest[1] != f"v{newest[0]}":
-        return {"ok": True, "version": None, "message": say("newest")}
-    now = package_version()
-    return {"ok": True, "version": newest[0], "message": (
-        f"可以从 {now} 更新到 {newest[0]}。更新时会停一下后台服务，数据会先备份。" if _chinese()
-        else f"{now} can be updated to {newest[0]}. The background service stops for a moment; your data is backed up first.")}
+    return asyncio.run(updates.fetch(url, limit))
 
 
 def get_update(version: str) -> dict[str, Any]:
     """Download the installer and compare it with the release's checksum file."""
-    if not _order(version):
+    if not updates.order(version):
         raise ValueError("not a version")
-    name = f"BrainSwat-{version}-setup.exe"
+    name = updates.FILES["windows"].format(version=version)
     folder = app_dir() / "updates"
     try:
-        sums = _fetch(f"{DOWNLOADS}v{version}/SHA256SUMS", 100_000).decode("utf-8", "replace")
+        sums = _fetch(f"{updates.DOWNLOADS}v{version}/SHA256SUMS", 100_000).decode("utf-8", "replace")
         wanted = next((parts[0].lower() for line in sums.splitlines()
                        if len(parts := line.split()) == 2 and parts[1].lstrip("*") == name), None)
-        content = _fetch(f"{DOWNLOADS}v{version}/{name}", MAX_SETUP_BYTES) if wanted else b""
-    except OSError:
+        content = _fetch(f"{updates.DOWNLOADS}v{version}/{name}", MAX_SETUP_BYTES) if wanted else b""
+    except updates.NoList:
         return {"ok": False, "message": say("no_check")}
     if not wanted or hashlib.sha256(content).hexdigest() != wanted:
         return {"ok": False, "message": say("bad_download")}
@@ -336,20 +477,25 @@ def get_update(version: str) -> dict[str, Any]:
     return {"ok": True, "installer": str(folder / name)}
 
 
-# ---- notifications: the server says what is new, the window program shows it while none of its windows is in front
+# ---- news: what is new for the operator, which the window program shows while none of its windows is in front; and
+# {"update": <version or null>, "start_update": <a click in the page>}, for its menu and its update
 
 
 def _news() -> Iterator[dict[str, Any]]:
     """What there is to tell, as it comes up; never ends. Looks at each round where the server is: it may have been
     started again at another address."""
-    rest = 0.0
+    rest, offered = 0.0, None
     while True:
         try:
             known = _known()
         except ValueError:
             known = None
-        answer = _ask(known["url"], "/api/live/app/news", {"instance": known["instance"], "lang": "zh" if _chinese() else "en"},
-                      timeout=NEWS_WAIT_SEC + 15) if known and known["instance"] else None
+        asked = {"instance": known["instance"], "lang": "zh" if _chinese() else "en", "update": offered,
+                 "blocked": windows_shows_none()} if known else {}
+        answer = ask(known["url"], "/api/live/app/news", asked, timeout=NEWS_WAIT_SEC + 15) if known and known["instance"] else None
+        if answer and (answer.get("start_update") or answer.get("update") != offered):
+            offered = answer.get("update")
+            yield {"update": offered, "start_update": bool(answer.get("start_update"))}
         if answer and answer.get("news"):
             yield answer["news"]
         rest = 1.0 if answer is not None else min(max(rest * 2, 1.0), 30.0)
@@ -437,7 +583,18 @@ def uninstall() -> dict[str, Any]:
         worker = data_dir() / "local_worker"
         _end_all(private_node.folder(worker))  # a sign-in left open in a terminal
         private_node.remove(worker)
-    return {"ok": stopped, "data": str(app_dir())}
+    return {"ok": stopped, "data": str(app_dir()), "data_in_wsl": _in_each_wsl(wsl.remove)}
+
+
+def _in_each_wsl(act: Callable[[str], bool]) -> bool:
+    """In every distribution this application was ever put into. One that is gone or does not answer holds nothing up."""
+    left = False
+    for name in _settings().get("inside", []):
+        try:
+            left = act(name) or left
+        except wsl.Trouble:
+            pass
+    return left
 
 
 def make_way() -> dict[str, Any]:
@@ -514,8 +671,6 @@ def _git_is_fine(env: dict[str, str]) -> bool:
                                "timeout": 20, "stdin": subprocess.DEVNULL}
     if os.name == "nt":
         options["creationflags"] = subprocess.CREATE_NO_WINDOW
-    import shutil
-
     git = shutil.which("git", path=next((value for key, value in env.items() if key.upper() == "PATH"), ""))
     if not git:
         return False
@@ -531,12 +686,15 @@ def _git_is_fine(env: dict[str, str]) -> bool:
 ACTIONS = {
     "words": lambda _: {
         "ok": True, "words": {key: say(key) for key, value in WORDS.items() if "{" not in value[0]},
-        "sign_in": signs_in(), "webview": str(app_dir() / "webview"), "app_id": app_id(),
+        "sign_in": signs_in(), "where": any(one.version == 2 for one in wsl.distributions()), "webview": str(app_dir() / "webview"), "app_id": app_id(),
     },
     "open": lambda _: open_app(),
+    "where-page": lambda _: {"ok": True, "page": where_page(change=True)},
+    "where": lambda value: set_where(value or ""),
     "status": lambda _: status(),
     "wind-down": lambda value: wind_down(value == "on"),
     "stop": lambda _: stop(),
+    "remedy": lambda _: service.remedy(),
     "watch": lambda _: watch(),
     "sign-in": lambda value: set_sign_in(value == "on"),
     "check-update": lambda _: check_update(),
@@ -544,6 +702,7 @@ ACTIONS = {
     "is-busy": lambda _: {**status(), "ok": True},
     "make-way": lambda _: make_way(),
     "uninstall": lambda _: uninstall(),
+    "uninstall-wsl-data": lambda _: {"ok": not _in_each_wsl(wsl.remove_data)},
 }
 
 
@@ -559,6 +718,8 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps(answer), flush=True)  # ASCII only: a pipe has the system's code page
     if args.action == "is-busy" and answer.get("busy"):
         return BUSY
+    if answer.get("data_in_wsl"):
+        return DATA_IN_WSL
     return 0 if answer["ok"] else 1
 
 

@@ -19,6 +19,7 @@ from ma_broker.scheduling.brain_turns import OWN_FOLDER_CAPABILITY, TURN_EXECUTO
 from ma_broker.scheduling.common import NO_TEXT, TOKEN_ENDED, StateConflictError, message_text
 from ma_broker.scheduling.lifecycle import OPEN_RUN_STATUSES
 from ma_broker.scheduling.message_files import FILES_PER_MESSAGE
+from ma_broker.scheduling.questions import NO_CONVERSATION, QUESTION_COLUMNS
 from ma_core.config import utc_now_iso
 from ma_core.messages import columns, msg, stored, tr
 
@@ -595,10 +596,12 @@ class BrainsMixin:
         self, brain_id: str, project_id: str, text: str, *,
         run_id: str | None, from_brain: bool, in_reply_to: str | None = None, notify_only: bool = False,
         conversation_id: str | None = None, proposal: dict[str, str] | None = None, change_planner: bool = False,
-        file_ids: list[str] | None = None,
+        file_ids: list[str] | None = None, questions: dict[str, Any] | None = None,
+        answers: tuple[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         """`change_planner`: the conversation goes to `brain_id` first, in the same transaction. `file_ids`: uploads that
-        go along (F84); the text may be empty then."""
+        go along (F84); the text may be empty then. `questions`: the set this Brain message asks (F91). `answers`: the
+        set this operator message answers and what was chosen; without it, the message itself answers the open set."""
         if file_ids:
             if len(file_ids) > FILES_PER_MESSAGE:
                 raise ValueError(tr("files.too_many", limit=FILES_PER_MESSAGE))
@@ -621,6 +624,8 @@ class BrainsMixin:
                 )
             if proposal is not None and conversation_id is None:
                 raise ValueError("propose_run needs a conversation: reply to an operator message of one (in_reply_to)")
+            if questions is not None and conversation_id is None:
+                raise ValueError(NO_CONVERSATION)
             if conversation_id is not None:
                 conversation = self._require_conversation_in_tx(conn, conversation_id, open_only=not from_brain)
                 if change_planner and conversation["brain_id"] != brain_id:
@@ -633,6 +638,12 @@ class BrainsMixin:
                 conn.execute(
                     "UPDATE conversations SET updated_at = ? WHERE conversation_id = ?", (utc_now_iso(), conversation_id),
                 )
+                if questions is not None:
+                    self._settle_questions_in_tx(conn, conversation_id, "replaced")
+                elif not from_brain:
+                    in_reply_to = self._settle_questions_in_tx(
+                        conn, conversation_id, "answered" if answers else "message", answers,
+                    )
             message = {
                 "message_id": f"msg-{uuid.uuid4().hex}",
                 "brain_id": brain_id,
@@ -648,6 +659,7 @@ class BrainsMixin:
                 "kind": "reply" if from_brain else "operator",
                 "proposal_json": self.storage.dumps(proposal) if proposal else None,
                 "steps_json": None,
+                **({"questions_json": self.storage.dumps(questions), "question_state": "open"} if questions else {}),
             }
             if not from_brain:  # an operator message answers everything the Brain said before it
                 self._mark_brain_messages_read(
@@ -667,13 +679,13 @@ class BrainsMixin:
             """
             INSERT INTO brain_messages (
                 message_id, brain_id, project_id, run_id, direction, text, in_reply_to, created_at, notify_only,
-                conversation_id, kind, proposal_json, steps_json
+                conversation_id, kind, proposal_json, steps_json, questions_json, question_state
             ) VALUES (
                 :message_id, :brain_id, :project_id, :run_id, :direction, :text, :in_reply_to, :created_at,
-                :notify_only, :conversation_id, :kind, :proposal_json, :steps_json
+                :notify_only, :conversation_id, :kind, :proposal_json, :steps_json, :questions_json, :question_state
             )
             """,
-            message,
+            {"questions_json": None, "question_state": None, **message},
         )
         return self._brain_message_event_in_tx(conn, message)
 
@@ -695,6 +707,7 @@ class BrainsMixin:
             } if from_brain else {
                 "message_id": message["message_id"], "target_brain_id": brain_id, "run_id": message["run_id"],
                 "text": message["text"], **({"conversation_id": conversation_id} if conversation_id else {}),
+                **({"in_reply_to": message["in_reply_to"]} if message["in_reply_to"] else {}),  # F91: a question set
                 **({"handed_over": True} if handed_over else {}),
                 **({"files": message["files"]} if message.get("files") else {}),
             },
@@ -718,7 +731,10 @@ class BrainsMixin:
             sql += " AND (created_at, rowid) > (?, ?)"
             params.extend((cursor["created_at"], cursor["rowid"]))
         rows = self.storage.query_all(sql + " ORDER BY created_at, rowid LIMIT ?", (*params, max(1, min(limit, 200))))
-        return [{**row, "text": message_text(row["text"])} for row in rows]
+        return [{
+            **{key: value for key, value in row.items() if key not in QUESTION_COLUMNS or value is not None},
+            "text": message_text(row["text"]),
+        } for row in rows]
 
     def _emit_run_planning_requested(
         self, conn: Connection, *, project_id: str, run_id: str, title: str, goal: str, brain_id: str,
@@ -860,6 +876,8 @@ class BrainsMixin:
                 if wanted == sorted(current):
                     continue
                 conn.execute("UPDATE brains SET project_ids_json = ? WHERE brain_id = ?", (self.storage.dumps(wanted), brain_id))
+                for project_id in sorted(set(wanted) - set(current)):
+                    self._fetch_code_in_tx(conn, brain_id, project_id, asked=False)
                 events.append(self._emit_event(
                     conn=conn, event_type="brain.config_updated", severity="INFO", project_id="_global",
                     actor_kind="human", actor_id="operator",

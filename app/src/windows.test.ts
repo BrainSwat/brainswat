@@ -1,20 +1,27 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { address, firstProject, openProjects } from "./windows";
 
+vi.hoisted(() => { Object.assign(globalThis, { localStorage: { getItem: (key: string) => (key === "bswat-lang" ? "en" : null) } }); });
+
 afterEach(() => vi.unstubAllGlobals());
 const all = ["shop", "docs", "api"];
 
 test("a window shows the project it was opened for, also when another window has it: that is told then", () => {
-  expect(firstProject(all, "docs", new Set(["docs"]), "shop")).toBe("docs");
+  expect(firstProject(all, "docs", new Set(["docs"]), false, "shop")).toBe("docs");
 });
-test("a window opened for none takes the last one used, unless another window has it", () => {
-  expect(firstProject(all, null, new Set(), "docs")).toBe("docs");
-  expect(firstProject(all, null, new Set(["docs"]), "docs")).toBe("shop");
-  expect(firstProject(all, "gone", new Set(["shop"]), null)).toBe("docs");
+test("a window opened for none takes the last one used, or the only one, unless another window has it; else it shows the list", () => {
+  expect(firstProject(all, null, new Set(), false, "docs")).toBe("docs");
+  expect(firstProject(all, null, new Set(["docs"]), false, "docs")).toBeNull();
+  expect(firstProject(all, "gone", new Set(), false, null)).toBeNull();
+  expect(firstProject(["shop"], null, new Set(), false, null)).toBe("shop");
+  expect(firstProject(["shop"], null, new Set(["shop"]), false, "shop")).toBeNull();
+  expect(firstProject([], null, new Set(), false, null)).toBeNull();
 });
-test("with every project open it still shows one, and none without projects", () => {
-  expect(firstProject(all, null, new Set(all), "api")).toBe("api");
-  expect(firstProject([], null, new Set(), null)).toBeUndefined();
+test("a phone has no list: it takes a free one, or any, and none without projects", () => {
+  expect(firstProject(all, null, new Set(["docs"]), true, "docs")).toBe("shop");
+  expect(firstProject(all, "gone", new Set(["shop"]), true, null)).toBe("docs");
+  expect(firstProject(all, null, new Set(all), true, "api")).toBe("api");
+  expect(firstProject([], null, new Set(), true, null)).toBeNull();
 });
 test("what is open is read from the locks; other locks and a browser without them are no project", async () => {
   vi.stubGlobal("navigator", { locks: { query: async () => ({ held: [{ name: "bswat-project:shop" }, { name: "else" }, {}] }) } });

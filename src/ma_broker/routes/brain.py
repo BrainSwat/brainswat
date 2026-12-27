@@ -36,10 +36,22 @@ class BrainReplyRequest(BaseModel):
     propose_run: dict[str, Any] | None = None
 
 
+class BrainQuestionsRequest(BaseModel):
+    project_id: str
+    questions: list[Any]
+    text: str | None = None
+    in_reply_to: str | None = None
+    run_id: str | None = None
+
+
 class BrainNoteRequest(BaseModel):
     text: str
     applies_everywhere: bool = False
     replaces: str | None = None
+
+
+class BrainBranchRequest(BaseModel):
+    name: str
 
 
 BRAIN_INSTRUCTIONS_PATH = "/api/v1/brain/instructions"
@@ -82,6 +94,20 @@ def register_brain(
         principal.require_project(body.project_id)
         try:
             return sched.reply_from_brain(brain_id, **body.model_dump())
+        except StateConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/v1/brain/questions")
+    async def brain_ask(
+        body: BrainQuestionsRequest, principal: BrainPrincipal = Depends(resolve_brain_principal),
+    ) -> dict[str, Any]:
+        if principal.brain_id is None:
+            raise HTTPException(status_code=403, detail="A Brain token is required to ask the operator")
+        principal.require_project(body.project_id)
+        try:
+            return sched.ask_operator(principal.brain_id, **body.model_dump())
         except StateConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
@@ -149,6 +175,29 @@ def register_brain(
         project_id: str, note_id: str, principal: BrainPrincipal = Depends(resolve_brain_principal),
     ) -> dict[str, Any]:
         return _note_call(principal, project_id, lambda brain_id: sched.brain_forget(brain_id, project_id, note_id))
+
+    @app.get("/api/v1/brain/projects/{project_id}/branches")
+    async def brain_list_branches(
+        project_id: str, find: str = "", principal: BrainPrincipal = Depends(resolve_brain_principal),
+    ) -> dict[str, Any]:
+        principal.require_project(project_id)
+        try:
+            return await asyncio.to_thread(sched.list_source_branches, project_id, find)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/v1/brain/projects/{project_id}/branches")
+    async def brain_bring_branch(
+        project_id: str, payload: BrainBranchRequest, principal: BrainPrincipal = Depends(resolve_brain_principal),
+    ) -> dict[str, Any]:
+        """Answers when the branch is here, when it cannot be, or after `BRING_WAIT_SEC` with the fetch still going."""
+        principal.require_project(project_id)
+        try:
+            return await sched.bring_source_branch(project_id, payload.name, brain_id=principal.brain_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (PolicyViolationError, StateConflictError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/api/v1/brain/projects/{project_id}/snapshot")
     async def brain_snapshot(

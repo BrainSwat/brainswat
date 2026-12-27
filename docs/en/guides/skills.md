@@ -6,6 +6,8 @@ A **skill** is a folder with a `SKILL.md` that says when to use it and how the w
 
 Click "Skills" in the sidebar. Each row of the table is a skill, each column an agent on the canvas, the orchestrator included.
 
+**You need** a folder with a `SKILL.md`, on this computer or in a Git repository.
+
 ## Add one
 
 Click "Add a skill" and choose a folder or enter a Git address. BrainSwat brings no skills of its own and has no shop.
@@ -35,6 +37,16 @@ BrainSwat never takes a new version by itself. Open a skill and click "Check for
 
 After "Remove", the project's agents no longer use the skill. The original folder is not touched. "Undo" right afterwards brings it back.
 
+## Uninstalling one that is already on this computer
+
+Open a skill under "Already on this computer" and click "Uninstall…". You are told which folder goes and which agents find it; nothing moves before you agree.
+
+- The folder moves into BrainSwat's data folder; it is not deleted. "Undo", or later "Put back" under "Uninstalled", returns it to where it was. If something else is at that place by then, it is not overwritten.
+- It is gone for every project, and also when you use these tools outside BrainSwat.
+- When the skill is a link, only the link goes. The folder it points to stays.
+
+These cannot be uninstalled here: skills in the project, skills a product ships with or that belong to a plugin (these two are not listed), those Claude Code keeps in step with your account, and those in a skills folder that is a link as a whole. Skills on other computers are neither shown nor uninstalled.
+
 ## Which agents can be ticked
 
 Claude Code, Codex, AGY and OpenCode. These cannot, and the reason stands below the table:
@@ -49,3 +61,8 @@ Claude Code, Codex, AGY and OpenCode. These cannot, and the reason stands below 
 - A skill has at most 200 files and 5 MB, a project at most 40 skills. One that holds a link is refused.
 - A skill cannot widen what an agent may do. The copy an agent gets comes without settings such as `allowed-tools` and `hooks`, and commands written into its text are not run by themselves. A skill that depends on those may not work.
 - A private Git repository is read with the account you signed in with under "[Connections](connect-github.md)".
+
+## Next
+
+- [Memory](brain-and-autonomy.md#what-it-remembers): short notes instead of a whole skill
+- [Permission levels](permissions.md): what a skill's scripts can reach

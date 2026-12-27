@@ -79,8 +79,9 @@ def check_review_spec_in_tx(conn, project_id: str, spec: dict[str, Any]) -> str 
     return head
 
 
-def matched_review_paths(project_cfg: dict[str, Any], report: dict[str, Any]) -> list[str]:
-    """Changed files (from the report, not the declared scope) that hit the project's cross-review paths."""
+def matched_review_paths(project_cfg: dict[str, Any], report: dict[str, Any], brought: list[str]) -> list[str]:
+    """Changed files (from the report, not the declared scope) that hit the project's cross-review paths, and those of
+    another branch that come along with them (F100)."""
     patterns = (project_cfg.get("cross_review") or {}).get("paths") or []
     if not patterns:
         return []
@@ -89,7 +90,7 @@ def matched_review_paths(project_cfg: dict[str, Any], report: dict[str, Any]) ->
         paths = [changed["path"]] + ([changed["previous_path"]] if changed.get("previous_path") else [])
         if any(scope_matches(path, pattern) for path in paths for pattern in patterns):
             hits.append(changed["path"])
-    return hits
+    return [*hits, *(path for path in brought if any(scope_matches(path, pattern) for pattern in patterns))]
 
 
 def passing_review_in_tx(conn, project_id: str, task_id: str, report: dict[str, Any]) -> str | None:

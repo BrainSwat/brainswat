@@ -5,6 +5,8 @@ import { Offers } from "./Start";
 import { ItemActions, agentName, itemDetail, pausedText, type Desk, Reviewing } from "./Actions";
 import { api, q, type ApiError } from "./api";
 import { plainTitle } from "./taskTalk";
+import { CodeWaits, useMoves } from "./CodeComing";
+import { waitHint, willWait } from "./codeText";
 import { Child, whyMe, withSendBack } from "./Child";
 import { Conversations } from "./Side";
 import { keep, useSame } from "./same";
@@ -19,9 +21,10 @@ import { draftSent, moveDraft, sending, setDraft, useDraft, useSending } from ".
 import { Adding, Attached } from "./Attached";
 import { MOST_FILES, allThere, dropped, filesNote, pasted } from "./attach";
 import { addFiles, filesSent, moveFiles, removeFile, useFiles } from "./useFiles";
-import type { Conversation, Entity, Feed, FeedCard, FeedState, InboxItem, Level, TurnStop } from "./types";
+import type { Conversation, Entity, Feed, FeedCard, FeedState, InboxItem, Level, Outcome, TurnStop } from "./types";
 import { Outputs, Said } from "./Files";
 import { fromLines } from "./Project";
+import { Answers, Ask, Asked } from "./Questions";
 import { TaskTree, useFresh, type Folds } from "./Tree";
 import { arrange, before, linesOf, names, past, type Place, grown } from "./taskTree";
 import { Choice, type Stop } from "./Dial";
@@ -87,7 +90,7 @@ function CopyText({ text }: { text: string }) {
 
 const NOTE: Partial<Record<string, IconName>> = {
   run_started: "play", tasks_dispatched: "play", accepted: "check", explored: "check", restored: "check", cancelled: "close", undone: "back", review_ready: "flag", sent_back: "back", plan_rejected: "back",
-  task_failed: "warn", merge_conflict: "warn", needs_decision: "flag", escalated: "flag", scope_override: "check", paused: "pause", resumed: "play", reopened: "play",
+  task_failed: "warn", merge_conflict: "warn", fails_together: "warn", needs_decision: "flag", escalated: "flag", scope_override: "check", paused: "pause", resumed: "play", reopened: "play",
   closing_check: "flag", closing_check_failed: "warn", run_aborted: "close", turn_stopped: "close", pr_opened: "branch", pr_failed: "warn",
 };
 
@@ -122,6 +125,7 @@ const stopNote = (state: TurnStop): string => ({
 
 interface CardProps {
   card: FeedCard; tree?: React.ReactNode; begun?: boolean; named: boolean; desk: Desk; planner: Entity | undefined; started: boolean; onStart: (card: FeedCard) => void; finish?: React.ReactNode;
+  /** What became of the questions it asks, and what was chosen. */ asked?: Outcome; answers?: FeedCard["answers"];
   /** The language and the day, in which its words and its time are written. */ written: string;
 }
 /** A talk has hundreds of cards, and it is drawn again with every step an agent takes. Of the desk a card uses only what is
@@ -129,7 +133,7 @@ interface CardProps {
 const sameCard = (a: CardProps, b: CardProps): boolean => a.desk.entities === b.desk.entities && a.desk.ws.state === b.desk.ws.state && a.desk.projectId === b.desk.projectId
   && (Object.keys(b) as (keyof CardProps)[]).every((key) => key === "desk" || a[key] === b[key]);
 /** One card of the talk, or the tree of a batch in its place. */
-const CardBody = memo(function CardBody({ card, tree, begun, named, desk, planner, onStart, started, finish }: CardProps) {
+const CardBody = memo(function CardBody({ card, tree, begun, named, desk, planner, onStart, started, finish, asked, answers }: CardProps) {
   const task = card.task;
   const link = task && <button className="link" onClick={() => desk.openTask(task.task_id)}>{plainTitle(task.title ?? task.task_id)}</button>;
   const note = (text: React.ReactNode, tone = "") => <div className={`note ${tone}`} aria-live="off"><Icon name={NOTE[card.kind] ?? "flag"} /><span>{text}</span><time>{clock(card.at)}</time></div>;
@@ -137,7 +141,8 @@ const CardBody = memo(function CardBody({ card, tree, begun, named, desk, planne
   const who = card.brain_id ? agentOf(desk, card.brain_id) : planner;
   const from = <div className="who"><AgentMark small entity={who} /><b>{who?.name ?? (agentName(desk, card.brain_id) || T("规划者", "Orchestrator"))}</b><time>{clock(card.at)}</time></div>;
   switch (card.kind) {
-    case "operator_message": return <div className="m me">{card.attached ? <><Attached files={card.attached} />{card.text && <p>{card.text}</p>}</> : card.text}</div>;
+    case "operator_message": if (card.answers) return <Answers of={card.answers} />;
+      return <div className="m me">{card.attached ? <><Attached files={card.attached} />{card.text && <p>{card.text}</p>}</> : card.text}</div>;
     case "brain_reply": {
       // It has answered in this turn already: what it says last only repeats that, so it folds in with the steps.
       const again = Boolean(card.turn?.after_reply);
@@ -145,6 +150,8 @@ const CardBody = memo(function CardBody({ card, tree, begun, named, desk, planne
       const count = Math.max(card.turn?.count ?? 0, 1);
       const work = !!steps.length && <details className="steps"><summary>{T(`过程，${count} 步`, `Worked through ${count} ${count === 1 ? "step" : "steps"}`)}</summary><ol>{steps.map((s, i) => <li key={i}><Prose text={s} /></li>)}</ol></details>;
       if (again || (card.turn && !card.text)) return work && <div className="m it">{work}</div>;
+      // While they are open, the questions stand at the end of the talk.
+      if (card.questions) return (card.intro || asked !== "open") && <div className="m it">{named && from}{card.intro && <Said text={card.intro} source={{ projectId: desk.projectId }} />}{asked && asked !== "open" && <Asked card={card} state={asked} answers={answers} />}</div>;
       return <div className="m it">{named && from}{work}
         <Said text={card.text ?? ""} source={{ projectId: desk.projectId }} />
         {card.proposal && !card.proposal.run_id && !started && <div className="done"><b>{card.proposal.title || T("建议这样做", "Suggested work")}</b><Prose text={card.proposal.goal ?? ""} />
@@ -168,6 +175,7 @@ const CardBody = memo(function CardBody({ card, tree, begun, named, desk, planne
     case "sent_back": return note(<>{T("打回重做：", "Sent back: ")}{link}{card.feedback && <small>{card.feedback}</small>}</>, "wait");
     case "plan_rejected": return note(<>{T("计划被退回", "Plan sent back")}<small>{card.feedback}</small></>, "wait");
     case "task_failed": return note(<>{T("没做成：", "Failed: ")}{link}{!!checkNames(card) && <small>{T("没过的检查：", "Failed checks: ")}{checkNames(card)}</small>}</>, "wait");
+    case "fails_together": return note(<>{T("合到一起后验收没过：", "Fails once merged: ")}{link}{!!checkNames(card) && <small>{T("没过的检查：", "Failed checks: ")}{checkNames(card)}</small>}</>, "wait");
     case "merge_conflict": return note(<>{T("合入时冲突：", "Merge conflict: ")}{link}</>, "wait");
     case "needs_decision": case "escalated": return note(<>{T("交给你决定：", "Handed to you: ")}{link}</>);
     case "scope_override": return note(<>{T("同意了范围以外的改动：", "Changes outside its scope were allowed: ")}{link}{Boolean(card.files?.length) && <small>{card.files!.join(T("、", ", "))}</small>}</>);
@@ -240,14 +248,14 @@ function writers(desk: Desk, canvasId: string): string[] {
  *  the usual for changing code), who plans, and whether it is being asked if the work may go without checks. */
 interface Choice { place: string; worker?: string | null; level?: Level | null; planner?: string | null; unchecked?: boolean }
 
-export function Chat({ desk: outer, tick, mode, setMode, planners, conversations, current, setCurrent, reload, primaryItem, mention, onMentioned, delivery, delivered, canvasId, settling, events, lit, start, small, child, openChild, onTall, sought, onSought }: {
+export function Chat({ desk: outer, tick, mode, setMode, planners, conversations, current, setCurrent, reload, primaryItem, mention, onMentioned, delivery, delivered, canvasId, settling, events, lit, start, small, covered, child, openChild, onTall, sought, onSought }: {
   desk: Desk; tick: number; mode: ChatMode; setMode: (mode: ChatMode) => void; planners: Entity[]; canvasId: string;
   conversations: Conversation[]; current: string | null; setCurrent: (id: string | null, from?: string | null) => void; reload: () => Promise<void>;
   primaryItem: InboxItem | null; mention: { path: string } | null; onMentioned: () => void; delivery: React.ReactNode;
   onTall: (px: number) => void; // how much of the canvas the box in the middle takes
   settling: boolean; // the team of a project opened just now is still being set up
   delivered?: { at: string; text: string }; // where the result went last
-  start: boolean; small: boolean; // nothing is open yet: the box stands in the middle of the canvas; a phone has no sidebar
+  start: boolean; small: boolean; covered: boolean; // nothing is open yet: the box stands in the middle of the canvas; a phone has no sidebar; something lies over all of it
   child: string | null; openChild: (taskId: string | null) => void; // the task of this conversation that is open as a conversation of its own
   sought: Sought | null; onSought: () => void; // found by a search: to be brought into sight
   events: ReturnType<typeof useEvents>; lit: boolean; // what happened just now, and whether the lights of the steps run here
@@ -322,7 +330,11 @@ export function Chat({ desk: outer, tick, mode, setMode, planners, conversations
   const [all, setAll] = useState(false);
   // Its planner that stopped comes first, then what this conversation's own batches wait for.
   const mine = (item: InboxItem) => (item.kind === "brain_stalled" && item.brain_id === (view?.brain_id ?? lead?.brain_id) ? 2 : Number(Boolean(item.run_id && view?.run_ids.includes(item.run_id))));
-  const items = desk.ws.inbox.filter((item) => item.kind !== "brain_message" || item.conversation_id !== current).sort((a, b) => mine(b) - mine(a));
+  const items = desk.ws.inbox.filter((item) => !["brain_message", "question"].includes(item.kind) || item.conversation_id !== current).sort((a, b) => mine(b) - mine(a));
+  const outcomes = feed?.state.questions;
+  const asking = view?.read_only ? undefined : feed?.cards.find((c) => c.questions && outcomes?.[c.message_id!] === "open");
+  const answered = useMemo(() => new Map((cards ?? []).filter((c) => c.answers).map((c) => [c.answers_to, c.answers])), [cards]);
+  const shownItems = all ? items : items.slice(0, asking ? 0 : 1);
   const unread = desk.ws.inbox.find((item) => item.kind === "brain_message" && item.conversation_id === current);
   const plansAs = (p: Entity) => { const name = nameAt(p.name, elsewhere(outer.ws.snap.workers.find((w) => w.agent_id === (p.agent_id ?? p.id))?.node_id, outer.ws.nodes)); return T(`${name} · 规划`, `${name} · orchestrates`); };
   const others = planners.filter((p) => p !== planner && !(PHONE && current)).map((p) => <option key={p.id} value={`p:${p.brain_id}`}>{plansAs(p)}</option>);
@@ -339,21 +351,34 @@ export function Chat({ desk: outer, tick, mode, setMode, planners, conversations
     if (more.length && addFiles(outer.projectId, spot, more)) say(T(`一条消息最多带 ${MOST_FILES} 个文件`, `A message takes at most ${MOST_FILES} files`), true);
     input.current?.focus();
   };
-  const brain = feed?.state.brain;
+  const brain = feed?.state.brain, code = brain?.code;
+  const moves = useMoves(outer.projectId);
+  const project = outer.ws.snap.projects.find((p) => p.project_id === outer.projectId);
+  /** What is sent now is answered later. */
+  const waits = willWait(moves, planner?.agent_id ?? planner?.id, code, Boolean(project?.integration_commit));
   const run = feed?.state.run as (FeedState["run"] & { can_finish?: boolean }) | undefined;
   const unfinished = run?.can_finish ? run.run_id : null;
   const failedCheck = unfinished ? feed!.cards.filter((c) => c.kind === "closing_check_failed" && c.run_id === unfinished).at(-1) : undefined;
   // No new step for minutes usually means the planner's CLI cannot reach its provider: say so instead of "thinking".
-  const step = brain?.turn_here ? `${current} ${brain.steps?.steps.length ?? 0} ${brain.steps?.steps.at(-1) ?? ""}` : "";
+  const step = brain?.turn_here ? `${current} ${code?.state} ${brain.steps?.steps.length ?? 0} ${brain.steps?.steps.at(-1) ?? ""}` : "";
   const since = useRef({ step, at: Date.now() });
   if (since.current.step !== step) since.current = { step, at: Date.now() };
   const quiet = step ? Math.floor((Date.now() - since.current.at) / 60_000) : 0; // drawn again by the 10 s poll
 
+  // The code came, or did not: nothing else says so to the conversation.
+  const stand = moves.filter((m) => m.kind !== "task_code").map((m) => `${m.id} ${m.state}`).join(), stood = useRef(stand);
+  useEffect(() => { if (stood.current !== stand) { stood.current = stand; void read(); } }, [stand, read]);
   useEffect(() => { if (view) setAutonomy(view.autonomy); }, [view?.conversation_id, view?.autonomy]);
   useEffect(() => { stuck.current = current !== null; if (!current && log.current) log.current.scrollTop = 0; setBelow(false); }, [current, desk.projectId]);
   // The box grows with what is typed, up to a third of the window.
   useLayoutEffect(() => { const el = input.current; if (el) { el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, window.innerHeight / 3)}px`; } }, [draft, mode, child, lang]);
   useEffect(() => { if (stuck.current && log.current) toEnd(log.current); }, [feed, tick, items.length, mode, child, lang, files.length, about?.text]);
+  useEffect(() => { // questions that are taller than the talk are read from their beginning, a short lead-in included
+    const el = log.current, form = el?.querySelector<HTMLElement>(".choices"), said = [...(el?.querySelectorAll<HTMLElement>(".m.it") ?? [])].at(-1);
+    if (!el || !form || !stuck.current || form.offsetHeight <= el.clientHeight - 24) return;
+    stuck.current = false;
+    el.scrollTop = seen.current = (said && form.offsetTop - said.offsetTop < el.clientHeight / 3 ? said : form).offsetTop - 12;
+  }, [asking?.message_id, mode, child]);
   // What a result brings along (files, pictures, the button to deliver) is read after it and makes the talk longer still.
   useEffect(() => {
     const el = log.current;
@@ -411,7 +436,7 @@ export function Chat({ desk: outer, tick, mode, setMode, planners, conversations
   useEffect(() => { if (ready && document.activeElement === document.body && !window.matchMedia("(pointer: coarse)").matches) input.current?.focus(); }, [ready, desk.projectId]);
 
   // Looking at the conversation is reading it: its unread message leaves the inbox.
-  const readId = mode !== "off" && document.visibilityState === "visible" ? unread?.message_id : undefined;
+  const readId = mode !== "off" && !covered && document.visibilityState === "visible" ? unread?.message_id : undefined;
   const { refresh } = desk;
   useEffect(() => {
     if (readId) void api(`/api/live/inbox/brain-messages/${q(readId)}/read`, "POST").then(refresh, () => undefined);
@@ -495,19 +520,20 @@ export function Chat({ desk: outer, tick, mode, setMode, planners, conversations
   const upto = before(places, view?.active_run_id);
   const written = `${lang} ${new Date().toDateString()}`;
   const place = (p: Place) => (p === foundAt ? [<i key="sought" className="sought" hidden />, body(p)] : body(p));
-  const body = ({ card, tree, begun }: Place) => <CardBody key={card.seq} written={written} card={card} begun={begun} named={named} desk={desk} planner={planner} onStart={startProposal} started={startedFrom.includes(card.message_id ?? "")}
+  const body = ({ card, tree, begun }: Place) => <CardBody key={card.seq} written={written} card={card} begun={begun} named={named} desk={desk} planner={planner} onStart={startProposal} started={startedFrom.includes(card.message_id ?? "")} asked={card.questions && outcomes?.[card.message_id!]} answers={card.questions && answered.get(card.message_id)}
       tree={tree && <TaskTree tree={tree} desk={desk} fresh={fresh} drawn={events.drawn} ended={events.ended} lit={lit} older={older.has(tree.key)} folds={folds}
         onAsk={() => glide((behavior) => log.current?.querySelector(".asks")?.scrollIntoView({ block: "center", behavior }))}
         onTop={(el) => glide((behavior) => log.current?.scrollTo({ top: el.offsetTop - 60, behavior }))} />}
       finish={card === failedCheck && <Finish key={unfinished} runId={unfinished!} desk={desk} onDone={() => Promise.all([reload(), desk.refresh(), read()])} />} />;
-  const thinking = brain?.turn_here && <div className="m it" key="now"><p className="busy" aria-live="off">{ending ? T("正在停下…", "Stopping…") : activity(brain.steps?.steps.at(-1) ?? "") || T("正在想…", "Thinking…")}</p>{brain.turn_stop === "too_old" && feed?.cards.at(-1)?.kind === "run_aborted" && <p className="h">{T("这一批已经停了，规划者想完这一轮就停。", "The batch has stopped; the orchestrator stops when this turn ends.")}</p>}{quiet >= 2 && !ending && <p className="h">{T(`${quiet} 分钟没有新动静。一直这样的话，检查这台电脑的网络。`, `Nothing new for ${quiet} minutes. If it stays like this, check this computer's network.`)}</p>}</div>;
+  const waiting = code && !ending && !(away && code.state === "coming");
+  const thinking = waiting ? <div className="m it" key="now"><CodeWaits code={code} stop={brain!.turn_here && brain!.turn_stop === "can" ? stopAnswer : null} again={read} lead={!primaryItem && !delivery} /></div> : brain?.turn_here && <div className="m it" key="now"><p className="busy" aria-live="off">{ending ? T("正在停下…", "Stopping…") : activity(brain.steps?.steps.at(-1) ?? "") || T("正在想…", "Thinking…")}</p>{brain.turn_stop === "too_old" && feed?.cards.at(-1)?.kind === "run_aborted" && <p className="h">{T("这一批已经停了，规划者想完这一轮就停。", "The batch has stopped; the orchestrator stops when this turn ends.")}</p>}{quiet >= 2 && !ending && <p className="h">{T(`${quiet} 分钟没有新动静。一直这样的话，检查这台电脑的网络。`, `Nothing new for ${quiet} minutes. If it stays like this, check this computer's network.`)}</p>}</div>;
   // Beside the canvas it is folded with a button, where the one that brings it back will be; elsewhere from the menu.
   const aside = !small && mode !== "full", hide = T("收起对话", "Hide the chat");
   const more: (Entry | null)[] = [
     current && view && !view.read_only && !PHONE ? { id: "options", label: T("这个对话的设置", "Settings of this conversation"), hint: T("用谁、怎么验收", "Who works on it, how it is checked"), icon: <Icon name="classic" />, onPick: () => setOptions(true) } : null,
     aside ? null : { id: "hide", label: hide, icon: <Icon name="fold" />, onPick: () => setMode("off") }];
   return (
-    <section id="chat" ref={box} className={start ? "begin" : mode === "full" ? "full" : mode === "off" ? "off" : ""} inert={mode === "off"} aria-label={T("对话", "Chat")}>
+    <section id="chat" ref={box} className={start ? "begin" : mode === "full" ? "full" : mode === "off" ? "off" : ""} inert={mode === "off" || covered} aria-label={T("对话", "Chat")}>
       <div id="talk">
         {!start && <header className="top">{child && <button type="button" className="ghost only" onClick={() => openChild(null)} aria-label={T("回到上一级对话", "Back to the conversation")} title={T("回到上一级对话", "Back to the conversation")}><Icon name="left" /></button>}
           <h2>{child && childTask ? <><span className="up">{view?.title || T("对话", "Conversation")} / </span>{plainTitle(childTask.title)}</> : view?.title || T("新对话", "New conversation")}</h2>
@@ -523,17 +549,19 @@ export function Chat({ desk: outer, tick, mode, setMode, planners, conversations
             <p>{T(`${lead.name} 会把目标拆成任务，分给画布上的 Agent 同时做。`, `${lead.name} splits a goal into tasks and hands them to the agents on the canvas to work in parallel.`)}</p>
             <div className="ideas">{IDEAS.map(([zh, en, askZh, askEn]) => <button key={en} onClick={() => { setDraft(spot, T(askZh, askEn)); input.current?.focus(); }}>{T(zh, en)}</button>)}</div>
             {small && conversations.length > 0 && <div className="recent"><p className="h">{T("最近的对话", "Recent conversations")}</p>{conversations.slice(0, 3).map((c) => <button key={c.conversation_id} className="link" onClick={() => pick(c.conversation_id)}>{c.title || T("没有标题", "Untitled")}<time>{shortClock(c.last_activity_at)}</time></button>)}</div>}
-            <Offers projectId={desk.projectId} onJoined={desk.refresh} /></div>}
+            <Offers projectId={desk.projectId} team={desk.entities.filter((e) => e.kind === "agent").map((e) => e.id)} onJoined={desk.refresh} /></div>}
             {[...places.slice(0, upto).flatMap(place), thinking, ...places.slice(upto).flatMap(place)]}
           {running && brain && !brain.turn_here && !away && feed?.cards.at(-1)?.kind === "turn_stopped" && <div className="note"><Icon name="flag" /><span>{T("这一批还没完。说一句话，规划者就接着做。", "This batch is still open. Write to the orchestrator and it goes on.")}</span></div>}
           {away && <div className="note wait"><Icon name="warn" /><span>{plannerAway(away)}<small>{others.length ? T("说的话都会留着，等它连上再处理。急的话，在下面换一个规划者接着做。", "What you say is kept until it is back. In a hurry? Choose another orchestrator below to carry on.") : T("说的话都会留着，等它连上再处理。", "What you say is kept until it is back.")}</small></span></div>}
           {!away && brain?.driver_state === "FAILED" && !brain.stopped && running && <div className="note wait"><Icon name="warn" /><span>{T("规划者这一轮没做完，稍后会自动再试", "The orchestrator's last turn did not finish; it tries again by itself")}<small>{brain.driver_detail}</small></span></div>}
-          {(all ? items : items.slice(0, 1)).map((item) => (
+          {asking && <Ask key={asking.message_id} card={asking} conversationId={current!} place={`${desk.projectId}/ask/${asking.message_id}`} primary={primaryItem?.kind === "question" && primaryItem.message_id === asking.message_id}
+            onSent={() => { stuck.current = true; return Promise.all([reload(), desk.refresh(), read()]); }} />}
+          {shownItems.map((item) => (
             <div className="m ask asks" aria-live="off" key={inboxKey(item)}><b><State is="you" /><span>{["agent_quota", "node_offline", "executor_paused"].includes(item.kind) && `${agentName(desk, item.agent_id)} · `}{headline(item)}</span></b>{(whyMe(item) || itemDetail(item, desk)) && <p>{[whyMe(item), itemDetail(item, desk)].filter(Boolean).join(T("", " "))}</p>}
               <Refused item={item} desk={desk} />
               {item.task_id && outer.reviewing.has(item.task_id) ? <Reviewing /> : <ItemActions item={item.planner_away ? withSendBack(item, desk.projectId) : item} desk={outer} primary={item === primaryItem && !isRefused(item)} />}</div>
           ))}
-          {items.length > 1 && <button className="more rest" onClick={() => setAll(!all)}>{all ? T("收起", "Show less") : T(`还有 ${items.length - 1} 件事等你`, `${items.length - 1} more waiting for you`)}<Icon name="down" /></button>}
+          {(all ? items.length > (asking ? 0 : 1) : items.length > shownItems.length) && <button className="more rest" onClick={() => setAll(!all)}>{all ? T("收起", "Show less") : T(`还有 ${items.length - shownItems.length} 件事等你`, `${items.length - shownItems.length} more waiting for you`)}<Icon name="down" /></button>}
           {!running && delivered && view && view.run_ids.length > 0 && Date.parse(delivered.at) > Date.parse(feed?.cards.filter((c) => c.run_id).at(-1)?.at ?? "") && <div className="note ok"><Icon name="check" /><span>{delivered.text}</span><time>{clock(delivered.at)}</time></div>}
           {!running && delivery && <div className="m ask"><b><State is="you" /><span>{T("可以交付了", "Ready to deliver")}</span></b>{delivery}</div>}
         </div>
@@ -548,7 +576,7 @@ export function Chat({ desk: outer, tick, mode, setMode, planners, conversations
           <Adding files={files} remove={removeFile} frozen={onTheWay} />
           <textarea ref={input} rows={1} value={draft} onChange={(e) => setDraft(spot, e.target.value)} aria-label={T("说目标或提问", "A goal or a question")}
             placeholder={to ? agentOf(desk, to) === planner ? T(`要 ${plannerName} 自己做什么？`, `What should ${plannerName} do itself?`)
-              : T(`要 ${agentName(desk, to)} 做什么？规划者会审查结果`, `What should ${agentName(desk, to)} do? The orchestrator reviews the result`) : running ? T("补充要求，或问进展", "Add a request, or ask how it goes") : T("说一个目标，或者先问问", "Describe a goal, or ask something first")}
+              : T(`要 ${agentName(desk, to)} 做什么？规划者会审查结果`, `What should ${agentName(desk, to)} do? The orchestrator reviews the result`) : waits ? waitHint(Boolean(current)) : asking ? T("也可以不选，直接回一句话", "Or answer here in a sentence") : running ? T("补充要求，或问进展", "Add a request, or ask how it goes") : T("说一个目标，或者先问问", "Describe a goal, or ask something first")}
             onPaste={(e) => { const found = pasted(e.clipboardData); if (found.length) { e.preventDefault(); add(found); } }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }} />
           {to && <div className="row"><LevelChoice chip value={level} auto={auto} permission={permission} onPick={(v) => choose({ level: v })} /></div>}

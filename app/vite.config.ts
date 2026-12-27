@@ -18,7 +18,7 @@ const leaveOut: Plugin = {
   load: (id) => (id === "\0left-out" ? "export default {}" : undefined),
 };
 
-/** The licences of the packages that went into the build, as they ask for: `assets/licenses.txt`, linked under Computers. */
+/** The licences of the packages that went into the build, as they ask for: `assets/licenses.txt`, linked under Settings. */
 const licences: Plugin = {
   name: "licences", apply: "build",
   generateBundle() {

@@ -1,6 +1,6 @@
 # Install or update BrainSwat on Windows, in PowerShell:
 #
-#   irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.ps1 | iex
 #
 # This is the whole program: the server with Studio, and the Worker that joins this machine to a server elsewhere.
 # To run the server inside WSL instead, use install.sh there.
@@ -16,8 +16,8 @@ function Install-BrainSwat {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'   # Windows PowerShell downloads many times slower with the progress bar
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $repo = 'BrainSwat/brainswat-beta'
-    $version = if ($env:BSWAT_VERSION) { $env:BSWAT_VERSION } else { '0.6.0b2' }
+    $repo = 'BrainSwat/brainswat'
+    $version = if ($env:BSWAT_VERSION) { $env:BSWAT_VERSION } else { '0.6.0b3' }
 
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         throw 'git was not found. Install it first: winget install Git.Git, then open a new PowerShell window.'

@@ -38,6 +38,7 @@ INBOX_KIND_EVENTS: dict[str, tuple[str, ...]] = {
     "executor_paused": ("executor.paused",),
     "awaiting_approval": (),  # the Brain proposed the tasks; only the operator approves them
     "brain_message": (),  # `brain.reply` goes to the operator; `brain.message` is the other direction
+    "question": (),  # F91: the Brain asks with choices; it is over once answered, not once read
     "agent_quota": (),  # B55 waiting reason, no event
     "node_offline": (),  # B55 waiting reason, no event
     "permission": (),  # a queued task asks for more than its agent may do; only the operator allows that
@@ -52,7 +53,7 @@ INBOX_KIND_EVENTS: dict[str, tuple[str, ...]] = {
 BRAIN_RUN_ESCALATED_KINDS = frozenset(
     {"awaiting_approval", "brain_message", "run_paused", "agent_quota", "node_offline", "task_stalled",
      "brain_stalled", "executor_paused", "pr_failed", "timer_rule_disabled", "timer_rule_blocked",
-     "memory_suggestion", "permission", "tailnet_request"}
+     "memory_suggestion", "permission", "tailnet_request", "question"}
 )
 
 # A machine is taken as gone only after this long, so that a restart of its Worker shows the operator nothing.
@@ -147,6 +148,7 @@ class InboxMixin:
         items += self._inbox_waiting_items(project_id, runs, tasks, current)
         items += self._inbox_stalled_items(project_id, runs, tasks, current)
         items += self._inbox_brain_messages(project_id, runs)
+        items += self._inbox_questions(project_id)
         items += self._inbox_brain_stalled_items(project_id, runs, current)
         items += self.timer_rule_inbox_items(project_id)
         items += self.memory_inbox_items(project_id)
@@ -176,6 +178,13 @@ class InboxMixin:
         return totals
 
     # --- per-source builders -------------------------------------------------------------------------------
+
+    def checks_failed_together(self, task_id: str) -> list[str] | None:
+        """The checks that failed on the merged code; None when the task stopped at a real conflict of the text."""
+        payload = (self._latest_task_event(task_id, "task.merge_conflict") or {}).get("payload") or {}
+        if payload.get("kind") != "post_merge_verification":
+            return None
+        return [str(check.get("name"))[:80] for check in (payload.get("failed_checks") or [])[:5] if isinstance(check, dict)]
 
     def _latest_task_event(self, task_id: str, event_type: str) -> dict[str, Any] | None:
         row = self.storage.query_one(
@@ -218,6 +227,8 @@ class InboxMixin:
                     base["scope_outside"] = {
                         "count": digest.get("scope_outside_count"), "files": list(digest["scope_outside_files"]),
                     }
+                if digest.get("attempt_no") == task["attempt_no"] and digest.get("brings"):  # F100
+                    base["brings"] = digest["brings"]
                 if self._changed_nothing(tid, task["attempt_no"]):
                     base["no_changes"] = True
                 if self._own_work_needs_operator(project_id, runs[task["run_id"]]["owner_brain_id"], task["target_agent"]):
@@ -302,7 +313,8 @@ class InboxMixin:
         """A task that may write passed its checks without changing a file: worth a look before it is accepted."""
         row = self.storage.query_one(
             "SELECT a.report_json, t.spec_json FROM attempts a JOIN tasks t ON t.task_id = a.task_id "
-            "WHERE a.task_id = ? AND a.attempt_no = ?", (task_id, attempt_no),
+            # Of a task on another branch the report names only the agent's own changes (F100).
+            "WHERE a.task_id = ? AND a.attempt_no = ? AND t.branch_json IS NULL", (task_id, attempt_no),
         )
         report = self.storage.loads(row["report_json"], None) if row and row["report_json"] else None
         return bool(report) and not report["git"].get("changed_files") \
@@ -520,6 +532,7 @@ class InboxMixin:
             FROM brain_messages m JOIN brains b ON b.brain_id = m.brain_id AND b.revoked_at IS NULL
             LEFT JOIN conversations c ON c.conversation_id = m.conversation_id
             WHERE m.project_id = ? AND m.direction = 'from_brain' AND m.notify_only = 0 AND m.read_at IS NULL
+              AND m.question_state IS NULL
               AND m.rowid = (
                 SELECT m2.rowid FROM brain_messages m2
                 WHERE m2.brain_id = m.brain_id AND m2.project_id = m.project_id
@@ -560,3 +573,16 @@ class InboxMixin:
                 ],
             })
         return out
+
+    def _inbox_questions(self, project_id: str) -> list[dict[str, Any]]:
+        """Question sets that wait for an answer (F91). Reading one does not settle it, and there is nothing to dismiss."""
+        return [{
+            "kind": "question", "run_id": row["run_id"], "task_id": None, "brain_id": row["brain_id"],
+            "message_id": row["message_id"], "conversation_id": row["conversation_id"],
+            "text": row["questions"][0]["question"][:_TEXT_CAP], "questions": len(row["questions"]),
+            "sort_at": row["created_at"],
+            "actions": [_action(
+                "reply", "POST", f"/api/live/conversations/{_q(row['conversation_id'])}/messages",
+                body={"text": ""}, input_field="text",
+            )],
+        } for row in self.open_questions(project_id)]

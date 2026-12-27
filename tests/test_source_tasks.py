@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 from unittest import mock
@@ -536,6 +537,7 @@ def test_each_folder_gets_the_check_its_own_files_name_and_it_runs_there(app, tm
     assert "1 passed" in report["verification_results"][0]["output_tail"]
 
 
+@pytest.mark.skipif(not shutil.which("npm"), reason="a check that cannot run here is not proposed")
 @pytest.mark.slow
 def test_setting_the_team_up_takes_the_checks_of_every_source(server):  # noqa: F811
     app, client = server

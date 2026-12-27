@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from ma_core import desktop, terminal_launch
+from ma_core import desktop, terminal_launch, windows_service
 from ma_core.config import BrokerConfig, WorkerConfig, utc_now_iso
 from ma_core.messages import english
 from ma_core.serve import create_unified_app
@@ -176,8 +176,9 @@ def test_no_build_for_this_computer_is_known_before_anything_is_fetched(monkeypa
         assert (private_node._build() or (None,))[0] == build
         assert private_node.can_fetch() == bool(build)
     monkeypatch.setattr(private_node.sys, "platform", "darwin")
-    monkeypatch.setattr(private_node.platform, "machine", lambda: "arm64")
-    assert private_node._build()[0] == "osx-arm64-tar" and private_node._build()[1].startswith("darwin-arm64.tar.")
+    for machine, name in (("x86_64", "x64"), ("arm64", "arm64")):
+        monkeypatch.setattr(private_node.platform, "machine", lambda machine=machine: machine)
+        assert private_node._build()[0] == f"osx-{name}-tar" and private_node._build()[1].startswith(f"darwin-{name}.tar.")
     monkeypatch.setattr(private_node.sys, "platform", "win32")
     assert private_node._build() == ("win-arm64-zip", "win-arm64.zip")
 
@@ -588,8 +589,10 @@ def test_uninstalling_the_application_takes_it_along(site, tmp_path, monkeypatch
     ensure()
     (data / "local_worker" / "repos").mkdir()
     monkeypatch.setattr(desktop, "data_dir", lambda: data)
-    monkeypatch.setattr(desktop.service, "stop", lambda name: True)
-    monkeypatch.setattr(desktop.service, "disable_at_sign_in", lambda name: None)
-    monkeypatch.setattr(desktop.service, "remove_definition", lambda name: None)
+    monkeypatch.setattr(desktop, "service", windows_service)  # only Windows has an uninstaller, which asks for this
+    monkeypatch.setattr(windows_service, "stop", lambda name: True)
+    monkeypatch.setattr(windows_service, "disable_at_sign_in", lambda name: None)
+    monkeypatch.setattr(windows_service, "remove_definition", lambda name: None)
+    monkeypatch.setenv("BSWAT_APP_NAME", "pytest")  # the installed program keeps its name in the registry
     assert desktop.uninstall()["ok"]
     assert not (data / "local_worker" / "tools" / "node").exists() and (data / "local_worker" / "repos").is_dir()

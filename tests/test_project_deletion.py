@@ -51,6 +51,10 @@ def fill(sched, pid: str) -> dict[str, list[str]]:
             (f"src-{pid}", pid, now),
         )
         conn.execute(
+            "INSERT INTO source_branches (project_id, place, branch, fetch_id, state, started_at)"
+            " VALUES (?, ?, 'feature/x', ?, 'done', ?)", (pid, f"src-{pid}", f"branch:{pid}", now),
+        )
+        conn.execute(
             "INSERT INTO project_deliveries (delivery_id, project_id, integration_commit, status, created_at,"
             " updated_at, finished_at) VALUES (?, ?, 'abc', 'DELIVERED', ?, ?, ?)", (f"dl-{pid}", pid, now, now, now),
         )
@@ -108,6 +112,10 @@ def fill(sched, pid: str) -> dict[str, list[str]]:
         conn.execute(  # F70
             "INSERT INTO env_locks (hold_id, env_id, mode, state, task_id, lease_id, agent_id, node_id, requested_at, expires_at)"
             " VALUES (?, 'env-1', 'shared', 'HELD', ?, 'l', 'a', 'n1', 0, 0)", (f"hold-{pid}", task_id),
+        )
+        conn.execute(  # F101
+            "INSERT INTO env_commands (hold_id, env_id, project_id, task_id, lease_id, agent_id, node_id, op, description, state, asked_at)"
+            " VALUES (?, 'env-1', ?, ?, 'l', 'a', 'n1', 'exec', 'x', 'running', 0)", (f"hold-{pid}", pid, task_id),
         )
         conn.execute(  # words waiting for the agent at work
             "INSERT INTO task_notes (note_id, task_id, text, created_at) VALUES (?, ?, 'x', ?)", (f"note-{pid}", task_id, now),
@@ -363,6 +371,7 @@ def test_no_brain_tool_or_brain_route_deletes_a_project(broker):
     assert tools and not [name for name in tools if "delet" in name or "remove_project" in name]
     deleting = [route.path for route in app.routes if "delet" in getattr(route, "path", "")]
     assert sorted(deleting) == [
+        "/api/live/projects/delete",  # several at once: operator only, with the checks of the one below for each
         "/api/live/projects/{project_id}/delete", "/api/live/projects/{project_id}/deletion",
         "/api/live/tasks/{task_id}/exploration-branch/delete",  # F69: also operator only, one task branch
     ]

@@ -22,9 +22,15 @@ from ma_core.instruction_files import (
 )
 from ma_core.task_scope import scope_matches
 from ma_git.commit_text import AUTHOR
+from ma_git.transfer import STALL_SEC, Watch
 from ma_git.worktree_manager import (
     MAX_HYGIENE_FINDINGS, HygieneResult, WorktreeManager, _git, has_commit, remove_tree,
 )
+from ma_worker.code_transfers import CodeTransfers, CodeWait
+
+# Until the Broker says that it passes on what git writes (`git_progress` in the runtime configuration): an older one
+# answers a clone only when the whole pack is made, and that silence is no broken line.
+SILENT_BROKER_STALL_SEC = 900.0
 
 
 def without_git_credential_helpers(existing: str = "") -> str:
@@ -162,6 +168,13 @@ class GitWorkspace:
         # files (e.g. config.lock), so keep one at a time per project.
         self._repo_locks: dict[str, threading.Lock] = {}
         self._repo_locks_guard = threading.Lock()
+        # What comes over the network has no part in that lock: it may take an hour.
+        self.transfers = CodeTransfers(self._fetch_code)
+        self.git_progress = False  # whether the Broker says how git goes on, and wants to hear it
+
+    @property
+    def stall_sec(self) -> float:
+        return STALL_SEC if self.git_progress else SILENT_BROKER_STALL_SEC
 
     def _repo_lock(self, project_id: str) -> threading.Lock:
         with self._repo_locks_guard:
@@ -184,6 +197,26 @@ class GitWorkspace:
                 lock.release()
 
         return await asyncio.to_thread(locked)
+
+    def _fetch_code(self, project_id: str, git_remote_path: str, watch: Watch) -> Path:
+        return self.manager.ensure_base_repo(
+            project_id, f"{self.config.broker_url}{git_remote_path}", git_env=self.auth_env(), watch=watch,
+            stall_sec=self.stall_sec, lock=self._repo_lock(project_id),
+        )
+
+    async def bring_code(
+        self, project_id: str, git_remote_path: str, commits: Iterable[str] | None = None, *, wait: CodeWait | None = None,
+        goes_on: bool = False,
+    ) -> None:
+        """Wait until this computer's repository of the project holds `commits`, or was fetched for them; None: everything
+        the Broker has now. There is no time limit: git ends it when the line is silent for too long. Not finding a commit
+        afterwards is no error here."""
+        repo = self.manager.repos_dir / project_id
+        wanted = None if commits is None else tuple(commits)
+        there = None if wanted is None else (
+            lambda: (repo / ".git").exists() and all(has_commit(repo, commit) for commit in wanted)
+        )
+        await self.transfers.bring(project_id, git_remote_path, there=there, wait=wait, goes_on=goes_on)
 
     def auth_env(self) -> dict[str, str]:
         """Provide Git Smart HTTP credentials via GIT_ASKPASS without embedding tokens in URLs."""
@@ -220,10 +253,11 @@ class GitWorkspace:
         claim: dict[str, Any],
         attempt_no: int,
         before_checkout: Callable[[], Awaitable[None]],
+        *,
+        wait: CodeWait | None = None,
     ) -> PreparedWorktree:
         spec = claim["task_spec"]
         remote = self.config.broker_url, claim["git_remote_path"]
-        remote_url = "".join(remote)
         git_env = self.auth_env()
         ctx_pack = spec.get("context_pack") or {}
         retry = claim.get("task_context") or {}
@@ -242,13 +276,14 @@ class GitWorkspace:
             and isinstance(local_attempt, int) and 0 < local_attempt < attempt_no
         )
         await before_checkout()
-        # B74: clone/fetch/worktree add block for as long as the network takes (minutes for a first clone over
-        # Tailscale). Run them in a thread so the event loop keeps sending the lease heartbeats.
+        # B74: a first clone takes as long as the network needs, and `worktree add` a while in a large project. Both run
+        # in threads so the event loop keeps sending the lease heartbeats.
+        await self.bring_code(spec["project_id"], claim["git_remote_path"], wait=wait)
         path, branch = await self._in_repo_thread(
             spec["project_id"],
             self.manager.prepare_worktree,
             project_id=spec["project_id"],
-            remote_url=remote_url,
+            remote_url=None,
             task_id=spec["task_id"],
             attempt_no=attempt_no,
             agent_id=spec["target_agent"],
@@ -264,19 +299,15 @@ class GitWorkspace:
             return PreparedWorktree(path, branch, git_env, commit, conflicts, remote=remote)
         return PreparedWorktree(path, branch, git_env, remote=remote)
 
-    def _bring_commits(self, project_id: str, git_remote_path: str, commits: list[str], fetched: set[str]) -> Path:
+    async def _bring_commits(self, project_id: str, git_remote_path: str, commits: list[str], fetched: set[str]) -> Path:
         """This node's repository cache of a project, fetched first when a commit is missing. `fetched` holds the
-        projects one Brain turn has fetched already: it asks for each at most once."""
+        projects one Brain turn has fetched already: it asks for each at most once. A turn that gives up waiting leaves
+        the fetch running, and the next one finds what it brought."""
         repo = self.manager.repos_dir / project_id
-        cached = (repo / ".git").exists()
-        if cached and all(has_commit(repo, commit) for commit in commits):
-            return repo
         if project_id not in fetched:
             fetched.add(project_id)
-            return self.manager.ensure_base_repo(
-                project_id, f"{self.config.broker_url}{git_remote_path}", git_env=self.auth_env(),
-            )
-        if not cached:
+            await self.bring_code(project_id, git_remote_path, commits, goes_on=True)
+        elif not (repo / ".git").exists():
             raise RuntimeError("the project could not be fetched in this turn")
         return repo
 
@@ -288,16 +319,13 @@ class GitWorkspace:
         Returns its git directory and the `head` commits that are really there with their base. The Brain's own
         working directory, the operator's checkout, is not touched.
         """
-        def fetch() -> tuple[Path, set[str]]:
-            repo = self._bring_commits(
-                project_id, git_remote_path, [item[key] for item in items for key in ("base", "head")],
-                set() if fetched is None else fetched,
-            )
-            return repo / ".git", {
-                item["head"] for item in items if all(has_commit(repo, item[key]) for key in ("base", "head"))
-            }
-
-        return await self._in_repo_thread(project_id, fetch)
+        repo = await self._bring_commits(
+            project_id, git_remote_path, [item[key] for item in items for key in ("base", "head")],
+            set() if fetched is None else fetched,
+        )
+        return repo / ".git", await asyncio.to_thread(lambda: {
+            item["head"] for item in items if all(has_commit(repo, item[key]) for key in ("base", "head"))
+        })
 
     # The code copies of managed Brain turns. They are worktrees of the repository cache, outside `worktrees_dir`,
     # whose stale entries are deleted. One Brain runs one turn at a time, so a copy per Brain has one reader.
@@ -308,13 +336,10 @@ class GitWorkspace:
     async def fetch_for_code(
         self, project_id: str, git_remote_path: str, commit: str, fetched: set[str], *, deadline: float,
     ) -> bool:
-        """Whether the cache holds `commit`, fetching only when it does not. A caller may give up waiting: the thread
-        then finishes the fetch and touches no copy."""
-        def fetch() -> bool:
-            return has_commit(self._bring_commits(project_id, git_remote_path, [commit], fetched), commit)
-
+        """Whether the cache holds `commit`, fetching only when it does not. The fetch touches no copy."""
         async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
-            return await self._in_repo_thread(project_id, fetch, lock_deadline=deadline)
+            repo = await self._bring_commits(project_id, git_remote_path, [commit], fetched)
+            return await asyncio.to_thread(has_commit, repo, commit)
 
     async def refresh_code_copy(self, brain_id: str, project_id: str, commit: str, *, deadline: float) -> Path:
         """Check `commit` out in the Brain's copy of the project. Ends by itself at `deadline`: await it to the end,
@@ -471,6 +496,7 @@ class GitWorkspace:
             max_diff_lines=max_diff,
             scope_paths=spec.get("scope", {}).get("paths"),
             require_clean_git_diff=must_stay_clean(spec),
+            merged_commit=(claim.get("other_branch") or {}).get("commit"),
         )
 
     def _moved_remote(self, worktree: PreparedWorktree) -> str | None:
@@ -524,15 +550,15 @@ class GitWorkspace:
         return spec["base_commit"], False
 
     async def prepare_merge_check(self, project_id: str, payload: dict[str, Any]) -> Path:
+        await self.bring_code(project_id, f"/git/{project_id}.git")
         return await self._in_repo_thread(
             project_id,
             self.manager.prepare_detached_worktree,
             project_id=project_id,
-            remote_url=f"{self.config.broker_url}/git/{project_id}.git",
+            remote_url=None,
             name=f"{project_id[:8]}-mc-{str(payload['check_id'])[-10:]}",
             branch=str(payload["branch"]),
             commit=str(payload["commit"]),
-            git_env=self.auth_env(),
         )
 
     @staticmethod

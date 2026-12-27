@@ -6,18 +6,20 @@ Install BrainSwat, open a project, say what you want, approve the result and del
 
 You need an account for at least one agent: Claude Code, Codex, AGY (Antigravity) or [DeepSeek Harness](guides/acp-agents.md#deepseek-harness). It does not have to be installed or signed in yet; step 3 does that. The work uses that account's quota.
 
-To see BrainSwat work without any account, install it from the command line and run [`bswat demo`](#without-an-account).
+To see BrainSwat work without any account, install it and click "See an example first"; see [Without an account](#without-an-account).
 
 ## 1. Install
 
-**Windows 10 or 11 (64-bit):** download `BrainSwat-<version>-setup.exe` from the [Releases page](https://github.com/BrainSwat/brainswat-beta/releases) and double-click it. You need no Python, Git or administrator rights. The installer is not signed, so Windows may warn that it does not know the program; [what to do then](guides/windows-app.md#install). This way is new, and [not every agent was tried with it](guides/windows-app.md).
+**Windows 10 or 11 (64-bit):** download `BrainSwat-<version>-setup.exe` from the [Releases page](https://github.com/BrainSwat/brainswat/releases) and double-click it. You need no Python, Git or administrator rights. The installer is not signed, so Windows may warn that it does not know the program; [what to do then](guides/windows-app.md#install). This way is new, and [not every agent was tried with it](guides/windows-app.md).
 
-BrainSwat opens when it is done. Go on with [step 3](#3-open-a-project).
+BrainSwat opens when it is done. On a computer with WSL 2 it first asks where to run: choose the side your agents and your code are on; [you can change it later](guides/windows-app.md#run-it-in-wsl). Then go on with [step 3](#3-open-a-project).
 
-**Linux or WSL** (needs git 2.25 or later; macOS is untested):
+**macOS 14 or later:** an early version, which no person has used yet. [BrainSwat for macOS](guides/macos-app.md) says which file to take and how to open it the first time. Then go on with [step 3](#3-open-a-project).
+
+**Linux or WSL** (needs git 2.25 or later; the same line on macOS is untested):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.sh | bash
 ```
 
 The script needs no sudo and brings its own Python. If the terminal does not find `bswat` afterwards, do what the last lines of the script say and open a new terminal.
@@ -25,7 +27,7 @@ The script needs no sudo and brings its own Python. If the terminal does not fin
 **Windows, from the command line:** you need this instead of the installer to open BrainSwat in the browser of another computer, or for other computers to join with a command. Install [Git for Windows](https://git-scm.com/download/win), then run in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/BrainSwat/brainswat-beta/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/BrainSwat/brainswat/main/install.ps1 | iex
 ```
 
 ## 2. Start it
@@ -36,25 +38,25 @@ Only after an installation from the command line:
 bswat service install --port 8443 --data-dir ~/ma-data
 ```
 
-BrainSwat now runs in the background, also after you close the terminal. If the command says that systemd is not running, use `bswat serve --port 8443 --data-dir ~/ma-data` and leave that terminal open.
+BrainSwat now runs in the background, also after you close the terminal. If the command says that systemd is not running, and on macOS, use `bswat serve --port 8443 --data-dir ~/ma-data` instead and leave that terminal open.
 
 Open <http://127.0.0.1:8443> in the browser.
 
 ## 3. Open a project
 
-Click "Choose a folder…" and pick your project, or enter a path or a Git address. Then click "Open project". A Git repository opens at the branch it is on; a plain folder works too. BrainSwat works on a copy: your files stay as they are until you deliver.
+Click "Open the first one", then "Choose a folder" and pick your project; or type its path, choose a repository on GitHub, or type a Git address. Check the branch and click "Open the project". A plain folder works too. BrainSwat works on a copy: your files stay as they are until you deliver.
 
-- **Changes you have not committed** do not come along; the page says how many there are. Commit them, click the project's card and then "Get the newest code".
+- **Changes you have not committed** come along unless you clear the tick.
 - **Your home folder or a whole drive** is refused. Choose the folder that holds the code.
-- **Keys and logins** in a plain folder, such as `.ssh` or `.pem` files, are listed and left out: "Open without them".
-- **Several repositories in the folder:** open them as one project or pick one. See [One project, code from several places](guides/several-places.md).
+- **Keys and logins**, such as `.env` or `.pem` files, are listed and stay where they are.
+- **Code in several places:** choose the next one too, and they become one project. See [Open a project](guides/projects.md).
 
 BrainSwat then sets up the team: it finds the agents on this computer and picks one as the **orchestrator**, which plans the work, hands it out and reviews it. An agent that is missing something is listed with a button:
 
-- **Not installed:** click the download button beside it. You see the command before it runs.
+- **Not installed:** click the download button beside it; it installs at once. Rest the pointer on the button to see the command.
 - **Not signed in:** click "Sign in" and sign in on the page that opens. If none opens, click "Open the page again" or "Sign in in a terminal".
 
-The set-up then goes on by itself. An API key or a provider chosen with CC Switch is recognised within half a minute, without "Sign in". If an agent you installed yourself is not found, see [Troubleshooting](guides/troubleshooting.md#agents-and-tasks).
+The set-up then goes on by itself. While a large project is still downloading you can already set up the team and write what you want; the orchestrator starts when the code is there. An API key or a provider chosen with CC Switch is recognised within half a minute, without "Sign in". "[Computers](guides/computers.md)" at the bottom left shows what is installed, whose account it uses and what is left of the quota. If an agent you installed yourself is not found, see [Troubleshooting](guides/troubleshooting.md#agents-and-tasks).
 
 ## 4. Say what you want
 
@@ -85,7 +87,7 @@ What the orchestrator does not approve by itself waits for you. This includes it
 - **"Approve"** merges the task into BrainSwat's own branch, not into yours.
 - **"Send back"** asks what should be different, and the agent does it again.
 
-If the orchestrator needs to know something, it asks in the conversation. Answer there.
+If the orchestrator needs to know something, it lists options in the conversation. Click one, or write your own answer.
 
 ## 6. Deliver
 
@@ -105,14 +107,17 @@ That was the whole way once. Your next goal goes into the same conversation or a
 
 ## Without an account
 
-```bash
-bswat demo
-```
+While there is no project yet, the page "Projects" has "See an example first"; it is also there when no agent is found that can work. One click opens a small project, and two example agents do a small batch of tasks while you watch: how the orchestrator splits the goal, which task fails its check and is fixed, what changed in the code. At the end you can click "Deliver to main" yourself. It takes about half a minute.
 
-A mock agent does one small task in a sample project: the first attempt fails the check, the second passes and is merged. It uses no quota and touches none of your projects. The page it opens at the end is the classic view, BrainSwat's older interface. Press Ctrl+C to stop it. The Windows program does not have this command.
+What the agents say and write was prepared. No model is called, you sign in to nothing and it costs nothing; the tasks, the checks, the merges and the delivery are real. Ask the example orchestrator about something else, and it only tells you that it is an example.
+
+When you have seen enough, click "Remove the example" at the top: the example project, its two agents and their files are deleted, and only a few lines in the event log remain. Your own projects are not affected.
+
+With an installation from the command line you can also run `bswat demo`: the same example in a temporary directory, with each step told in the terminal. Press Ctrl+C to stop it; the temporary directory goes with it.
 
 ## Next
 
+- [Concepts](concepts.md): how the parts work together, in five minutes
 - [Working in the workbench](guides/workbench.md): the canvas, tabs, split view, several projects, shortcuts
 - [The orchestrator and how much it decides](guides/brain-and-autonomy.md)
 - [Checks and review](guides/verification.md): check commands, dependencies, a review by another agent
@@ -120,3 +125,4 @@ A mock agent does one small task in a sample project: the first attempt fails th
 - [BrainSwat for Windows](guides/windows-app.md): the icon, updating, uninstalling
 - [Upgrades, backups and running in the background](guides/upgrade-and-backup.md)
 - [Troubleshooting](guides/troubleshooting.md), and "Settings" → "Report a problem"
+- [All pages](../README.md), by what you want to do

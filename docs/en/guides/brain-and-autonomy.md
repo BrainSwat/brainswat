@@ -8,6 +8,8 @@ The classic view and the command line call it the **Brain**; it is the same thin
 
 Claude Code, Codex, AGY and [DeepSeek Harness](acp-agents.md#deepseek-harness) can orchestrate. Claude Code is the one used and tested most so far. Other agents only carry out tasks.
 
+**You need** a project with a team, as after the [quick start](../quickstart.md).
+
 ## Choose who orchestrates
 
 When BrainSwat sets up the team, it picks one agent for this: the first it finds of Claude Code, Codex, AGY and DeepSeek Harness. Its card says "Orchestrator".
@@ -34,13 +36,25 @@ Write in the box and press Enter. The orchestrator works out what you want:
 
 - You want something done: it says in a sentence or two what it will do, and starts.
 - You only ask, or want to talk it over: it answers and changes nothing.
-- It cannot tell: it asks you.
+- It cannot tell: it [gives you options to choose from](#when-it-asks-you).
 
 It is told to speak only twice for a batch, at the start and with one report at the end, and in between only when it has a question, sees a risk or changes the plan. The tree of tasks in the conversation shows how far each one is. You can write at any time, to add something or to ask how it is going.
 
 Say what you want, when it counts as done and what must not change. The tasks get much better.
 
 To give work to one agent yourself, see [Working in the workbench](workbench.md#give-work-to-one-agent-yourself).
+
+### When it asks you
+
+When your answer would change how it goes about the work, the orchestrator lists options in the conversation for you to click. It asks up to 4 questions at a time, and what it recommends comes first.
+
+- If nothing fits, choose "My own answer". Where it says "Choose any number", you can pick several and add your own words.
+- You see one question at a time. "Answer" on the last one sends them all, and it goes on at once.
+- If you would rather not choose, write a message in the box below. It goes by that, and the questions need no answer any more.
+
+The questions wait for as long as you need. Waiting uses no quota and does not count towards the time limit of the batch. Tasks that were already given out go on and are reviewed as usual. You can close the page or restart BrainSwat. Answer on the computer or on the phone; the first answer counts. What was asked and what you chose stay in the conversation: click the line that begins with "Asked" to open them.
+
+To be asked less, set the level to "Full auto". It then decides by itself and asks only about things such as what cannot be undone.
 
 ## The three levels
 
@@ -54,7 +68,7 @@ Choose one below the box. You can change it at any time:
 
 The classic view calls the first level "Suggest".
 
-- **Risky** means more than 400 changed lines, a deleted file, or a change to dependencies (`package.json`, `pyproject.toml`, `Cargo.toml` and their lock files), `.github/`, `.env` files, SQL files or `schemas/`.
+- **Risky** means more than 400 changed lines, a deleted file, or a change to dependencies (`package.json`, `pyproject.toml`, `Cargo.toml` and their lock files), `.github/`, `.env` files, SQL files or `schemas/`, or a task that [brings another branch along](projects.md#use-another-branch-without-switching).
 - **Much larger** means: more than 3 tasks were added, and more than half as many as the first plan had. The new tasks wait for you while the others go on.
 
 Start with "Ask me first", and let go once you have seen a few good plans.
@@ -97,7 +111,7 @@ Claude Code reports its quota only while it works, so its number can be old.
 
 A white person in an orange disc marks everything that waits for you: on a card, in the conversation, in the sidebar and beside the project's name when it is in another project.
 
-To hear about it away from the computer, open "Connections" → "Phone messages" → "Set up messages". Choose Feishu, DingTalk, WeCom, Telegram or your own service, enter the bot's address and click "Send a test and save". You get a message when something waits for you, a batch finishes or the orchestrator stops. It names projects and tasks and contains no code.
+To hear about it away from the computer, open "Connections" → "Phone messages". Choose Feishu, DingTalk, WeCom, Telegram or your own service, enter the bot's address and click "Send a test and save". You get a message when something waits for you, a batch finishes or the orchestrator stops. It names projects and tasks and contains no code.
 
 If the orchestrator does not respond, see [Troubleshooting](troubleshooting.md#the-orchestrator).
 
@@ -105,13 +119,15 @@ If the orchestrator does not respond, see [Troubleshooting](troubleshooting.md#t
 
 Before each of its turns, BrainSwat prepares a copy of the project's newest code for it. The copy can only be read, and your folder is not touched. New commits of your own arrive with "Get the newest code" on the project's card. Git submodules are not included.
 
+When the orchestrator is on another computer, the code has to get there first. That begins as soon as the project has an orchestrator, and you see how far it is. What you write in the meantime waits for it, however long that takes, and is answered by itself afterwards. A connection that brings nothing for two minutes counts as broken: BrainSwat starts the download over a few times by itself, then shows the reason and "Download again". Your message is kept and is answered once the code is there. Stopping the answer stops the download too.
+
 If the copy is not ready, the orchestrator still answers, reviews and handles the tasks there are, but it cannot hand out new ones, so that it does not plan from old code. It says so, and "Worked through … steps" under its reply has a line that begins "⚠️ No code copy of …", with the reason. Do what the table says, then **write again**:
 
 | Reason | What to do |
 | --- | --- |
-| `git clone failed`, `git fetch failed`, or it could not tell the server | Check that its computer is on and reaches the server: "Computers" → "Check the network" |
+| `git fetch failed`, or it could not tell the server | Check that its computer is on and reaches the server: "Computers" → "Check the network" |
 | BrainSwat on its computer is too old | [Upgrade it](upgrade-and-backup.md#workers-on-other-machines) |
-| It was not ready within the time limit | The limit is 5 minutes, which can be too short for the first copy of a large repository. The copying goes on; write again a little later |
+| It was not ready within the time limit | Writing out the files took longer than 5 minutes, or BrainSwat on its computer is older than 0.6.0b3 and stops waiting for a download after that time. Write again a little later |
 | An old copy could not be deleted | Close the program on that computer that uses its files |
 | Codex's sandbox cannot read the files of the copy | Let Claude Code orchestrate |
 
@@ -131,3 +147,9 @@ With AGY there is one more limit: as an orchestrator it runs no commands, so it 
 BrainSwat only runs each vendor's official command line, with your own account and quota. It does not store their sign-ins or keys, rotate accounts or get around limits. If the settings of Claude Code name another provider, as CC Switch does, it uses the key there to run Claude Code and to ask that provider for its models, and DeepSeek also for the balance. Check that your use fits each vendor's terms.
 
 As of December 2026, [Antigravity](https://antigravity.google/terms) expressly allows other tools to run its CLI. [Codex](https://learn.chatgpt.com/docs/non-interactive-mode) allows a ChatGPT sign-in but recommends an API key for automation. Anthropic does not say whether unattended runs driven by another tool count as ordinary individual use ([help article](https://support.claude.com/en/articles/15036540), [legal page](https://code.claude.com/docs/en/legal-and-compliance)). For long unattended runs an API key is the safer choice. We cannot make promises about your account.
+
+## Next
+
+- [Checks and review](verification.md): what decides whether work passes
+- [Skills](skills.md): teach the agents how you want something done
+- [Scheduled work](scheduled-runs.md): let it start by itself

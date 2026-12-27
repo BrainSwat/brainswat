@@ -25,7 +25,7 @@ BASELINE_SYNC_CAPABILITY = "node.baseline_sync"
 NODE_DIRECTORY_KINDS = ("import_preview", "import_push", "export_to_node", "sync_from_node")
 _KINDS_SQL = ", ".join(f"'{kind}'" for kind in NODE_DIRECTORY_KINDS)
 IMPORT_OPERATION_DEADLINE_SEC = 1800  # not taken up, or not heard from, for this long: failed
-IMPORT_OPERATION_MAX_SEC = 6 * 3600  # however much the node reports progress (invariant 7: bounded)
+IMPORT_OPERATION_MAX_SEC = 6 * 3600  # however often the node says it is at it (invariant 7: bounded), unless data moves
 IMPORT_REF_PREFIX = "refs/heads/import/"
 SYNC_REF = f"{IMPORT_REF_PREFIX}node-sync"  # never an import branch: imports go only into projects without code
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
@@ -319,7 +319,8 @@ class NodeImportsMixin:
                     reason = f"No answer from node '{row['node_id']}' within {minutes} minutes"
                 elif row["status"] == "RUNNING" and now - (row["dispatched_at"] or created) >= IMPORT_OPERATION_DEADLINE_SEC:
                     reason = f"Node '{row['node_id']}' has not been heard from for {minutes} minutes"
-                elif now - created >= IMPORT_OPERATION_MAX_SEC:
+                elif now - created >= IMPORT_OPERATION_MAX_SEC \
+                        and self.activities.silent_for(f"diag:{row['diag_id']}") >= IMPORT_OPERATION_DEADLINE_SEC:
                     reason = f"Node '{row['node_id']}' did not finish within {IMPORT_OPERATION_MAX_SEC // 3600} hours"
                 else:
                     continue

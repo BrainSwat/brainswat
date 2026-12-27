@@ -31,13 +31,15 @@ from fastapi import FastAPI, HTTPException, Response
 
 from ma_broker.scheduler import BrokerScheduler, PolicyViolationError, StateConflictError
 from ma_broker.scheduling.baseline_sync import post_merge_commands
-from ma_broker.scheduling.projects import is_repository_at, uncommitted_at
+from ma_broker.scheduling.project_list import main_branch
+from ma_broker.scheduling.projects import is_repository_at
 from ma_core.config import BrokerConfig, utc_now_iso
 from ma_core.land_jobs import LandJobBusy
 from ma_core.messages import tr
 from ma_core.serve_routes._support import _publish_canvas_policies
 from ma_core.serve_routes.live_upstream import CHECK_TIMEOUT_SEC, run_with_credential
 from ma_git.task_diff import TaskDiffUnavailable, read_batch
+from ma_git.uncommitted import uncommitted_at
 from ma_git.upstream import UpstreamError, fetch_upstream
 from ma_studio.models import StudioStore, canvases_by_project, resolve_project_canvases
 
@@ -50,10 +52,6 @@ def sync_kind(source: dict[str, Any] | None) -> str | None:
     if kind in ("local_dir", "node_dir"):
         return f"{'local' if kind == 'local_dir' else 'node'}_{'git' if source['is_git'] else 'folder'}"
     return None
-
-
-def main_branch(project: dict[str, Any]) -> str:
-    return str((project["config"]["git"].get("protected_branches") or ["main"])[0]).removeprefix("refs/heads/")
 
 
 def batch_base(sched: BrokerScheduler, project: dict[str, Any]) -> str | None:

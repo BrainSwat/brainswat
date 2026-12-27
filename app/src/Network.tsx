@@ -1,9 +1,8 @@
-import { useState } from "react";
-import { api } from "./api";
+import { useQuery } from "@tanstack/react-query";
 import { T } from "./i18n";
-import { entranceText, haltText, stageOf } from "./tailnetText";
+import { get } from "./query";
+import { entranceText, exposedText, haltText, stageOf } from "./tailnetText";
 import type { MachineNode, Tailnet } from "./types";
-import { useAct } from "./ui";
 
 export interface NetworkReport {
   network_mode: string; public_route_preserved: boolean; remediation: string | null;
@@ -18,6 +17,7 @@ export function networkFindings(report: NetworkReport, nodes: Pick<MachineNode, 
   const away = nodes.filter((n) => !n.is_embedded && n.node_status !== "ONLINE").map((n) => n.node_id);
   const far: Finding[] = away.length ? [{ tone: "wait", text: T(`${away.join("、")} 没有连上`, `${away.join(", ")} ${away.length === 1 ? "is" : "are"} not connected`),
     todo: T("到那台电脑上看它是否开机、联网，BrainSwat 是否在运行。", "Check on that computer that it is on, has a network, and that BrainSwat is running.") }] : [];
+  if (report.network_mode === "local" && tailnet?.tailscale.state === "userspace" && !tailnet.tailscale.detail) return [exposedText(), ...far];
   if (report.network_mode === "local" && pairs) {
     const stage = stageOf(pairs), ready = stage === "ready", shut = ready ? entranceText(pairs) : null;
     if (ready && !shut) return [{ tone: "ok", text: T("别的电脑通过 Tailscale 连到这里。", "Other computers connect through Tailscale.") }, ...far];
@@ -45,12 +45,11 @@ export function networkFindings(report: NetworkReport, nodes: Pick<MachineNode, 
   return [...found, ...far];
 }
 
+/** Checked when it is opened. */
 export function NetworkCheck({ nodes, tailnet }: { nodes: MachineNode[]; tailnet: Tailnet | null }) {
-  const [report, setReport] = useState<NetworkReport | null>(null);
-  const { busy, act } = useAct();
-  return <section className="network"><h3>{T("网络", "Network")}</h3>
-    <div aria-live="polite">{report && networkFindings(report, nodes, tailnet).map((f) => <div key={f.text}><div className={`st ${f.tone}`}><i /><span>{f.text}</span></div>
+  const { data, error, isFetching, refetch } = useQuery({ queryKey: ["network"], queryFn: get<NetworkReport>("/api/network/health?allow_loopback_dev=false"), staleTime: 0, gcTime: 0, refetchOnWindowFocus: false });
+  return <div><div aria-live="polite">{isFetching ? <div className="st run"><i /><span>{T("正在检查…", "Checking…")}</span></div> : error ? <p className="err">{error.message}</p>
+    : data && networkFindings(data, nodes, tailnet).map((f) => <div key={f.text}><div className={`st ${f.tone}`}><i /><span>{f.text}</span></div>
       {f.todo && <p className="h">{f.todo}{f.link && <> <a href={f.link} target="_blank" rel="noreferrer">{T("去下载", "Download")}</a></>}</p>}{f.command && <pre className="cmd">{f.command}</pre>}</div>)}</div>
-    <div className="acts"><button disabled={busy} onClick={() => { setReport(null); void act(async () => setReport(await api<NetworkReport>("/api/network/health?allow_loopback_dev=false"))); }}>
-      {busy ? T("正在检查…", "Checking…") : T("检查网络", "Check the network")}</button></div></section>;
+    <div className="acts"><button disabled={isFetching} onClick={() => void refetch()}>{T("重新检查", "Check again")}</button></div></div>;
 }

@@ -101,8 +101,8 @@ async def wait_import(client, job_id):
     raise AssertionError("the import did not finish")
 
 
-async def start_import(client, sources, name="Shop", key="k1"):
-    return await client.post(URL, json={"name": name, "idempotency_key": key, "sources": sources})
+async def start_import(client, sources, name="Shop", key="k1", **more):
+    return await client.post(URL, json={"name": name, "idempotency_key": key, "sources": sources, **more})
 
 
 async def open_project(client, sources, **extra):
@@ -207,7 +207,7 @@ async def test_check_says_what_each_place_is_and_creates_nothing(broker, places,
     assert (api["kind"], api["url"], api["folder"], api["branch"], api["error"]) == (
         "git_url", places.api.bare.as_uri(), "shop", "trunk", None)
     assert (tools["kind"], tools["path"], tools["folder"], tools["branch"]) == ("git_dir", str(places.tools.resolve()), "tools", "main")
-    assert set(tools["branches"]) == {"main", "next"} and "not committed" in tools["warnings"][0]
+    assert {one["name"] for one in tools["branches"]} == {"main", "next"} and tools["uncommitted"]["names"] == ["t.txt"]
     assert (docs["kind"], docs["folder"], docs["branch"], docs["warnings"], docs["error"]) == ("folder", "docs", None, [], None)
     assert twice["folder"] == "tools-2" and "twice" in twice["error"]
     assert scan(tmp_path / "docs") == before
@@ -232,7 +232,7 @@ async def test_check_warns_about_what_will_not_come_along(broker, tmp_path):
     answer = (await client.post(f"{URL}/check", json={"places": [{"place": str(repo)}, {"place": str(holder)}]})).json()["places"]
     words = " ".join(answer[0]["warnings"])
     assert answer[0]["error"] is None and "libs/inner" in words and "LFS" in words and "[attr]" in words
-    assert answer[1]["kind"] == "folder" and answer[1]["repositories"] == ["one"] and "without history" in answer[1]["warnings"][0]
+    assert answer[1]["kind"] == "folder" and [one["name"] for one in answer[1]["repositories"]] == ["one"] and answer[1]["warnings"] == []
 
 
 async def test_check_refuses_in_words_and_never_repeats_a_credential(broker, places, tmp_path):
@@ -320,7 +320,7 @@ async def test_three_places_become_one_project_with_their_history(broker, places
     assert other.status_code == 409 and "idempotency_key" in other.json()["detail"]
     assert len(sched.list_projects()) == 1
     # Another key is another project, with an ID of its own.
-    assert (await open_project(client, places.sources(), key="k2"))["project_id"] == "shop-2"
+    assert (await open_project(client, places.sources(), key="k2", open_again=True))["project_id"] == "shop-2"
     assert (await client.get(f"{URL}/imp-none")).status_code == 404
 
 
@@ -338,7 +338,7 @@ async def test_a_request_that_cannot_work_is_refused_before_a_job_exists(broker,
     secret = {"place": f"https://me:{TOKEN}@example.test/a/b.git", "folder": "x"}
     for body, words in (
         ({"sources": good, "name": "Shop"}, "idempotency_key"), ({"sources": good, "idempotency_key": "k"}, "name"),
-        ({"sources": good[:1]}, "two sources"), ({"sources": []}, "places"),
+        ({"sources": []}, "places"),
         ({"sources": [good[0], {**good[1], "folder": "API"}]}, "already"), ({"sources": [good[0], {**good[1], "folder": "nul"}]}, "reserved"),
         ({"sources": [good[0], secret]}, "out of the address"),
         ({"sources": [good[0], {**good[1], "node_id": "laptop"}]}, "computer"),
@@ -418,7 +418,7 @@ async def test_a_server_that_stops_in_the_middle_leaves_no_half_project_and_no_s
         again.state.storage.close()
 
 
-async def test_an_import_that_takes_too_long_is_ended(broker, places, monkeypatch):
+async def test_an_import_without_a_sign_of_life_is_ended(broker, places, monkeypatch):
     app, client, sched = broker
     hold = asyncio.Event()
     loop, real = asyncio.get_running_loop(), imports.fetch_commits
@@ -428,7 +428,7 @@ async def test_an_import_that_takes_too_long_is_ended(broker, places, monkeypatc
         return real(*args, **kwargs)
 
     monkeypatch.setattr(imports, "fetch_commits", slow)
-    monkeypatch.setattr(imports, "IMPORT_DEADLINE_SEC", 0)
+    monkeypatch.setattr(imports, "SILENCE_SEC", -1)
     job_id = (await start_import(client, places.sources())).json()["job"]["job_id"]
     job = (await client.get(f"{URL}/{job_id}")).json()["job"]
     assert job["status"] == "FAILED" and "too long" in job["message"]

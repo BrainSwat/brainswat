@@ -1,4 +1,3 @@
-import { useCallback, useEffect, useState } from "react";
 import { T, lang } from "./i18n";
 import { isRefusal, stream, type FromHub, type Listener, type Sent, type ToHub } from "./stream";
 
@@ -8,9 +7,11 @@ export class ApiError extends Error {
   }
 }
 
-/** The last failures on this page, for a problem report; they stay in the page. */
+/** The last failures on this page, for a problem report, which anyone can read: without the user's name in a path and without
+    the project in an address. */
 export const recentErrors: string[] = [];
 export function noteError(text: string): void {
+  text = text.replace(/(?:[a-z]:|\/mnt\/[a-z])?[\\/]+(?:users|home)[\\/]+[^\\/'"<>|:;,]+/gi, "~").replace(/(\/projects\/)[^/\s]+/g, "$1…");
   const line = `${new Date().toTimeString().slice(0, 8)} ${text.replace(/\s+/g, " ").slice(0, 300)}`;
   if (recentErrors.at(-1)?.slice(9) !== line.slice(9)) recentErrors.push(line);
   if (recentErrors.length > 12) recentErrors.shift();
@@ -18,6 +19,10 @@ export function noteError(text: string): void {
 
 /** Raised when the server no longer accepts this browser's sign-in; App shows the sign-in form. */
 export const SIGNED_OUT = "bswat-signed-out";
+
+/** Raised where something broke that nobody can put right in the page; App opens the report. */
+export const REPORT = "bswat-report";
+export const report = () => void window.dispatchEvent(new Event(REPORT));
 
 const signedOut = () => void window.dispatchEvent(new Event(SIGNED_OUT));
 
@@ -42,15 +47,6 @@ export async function api<R>(path: string, method = "GET", body?: unknown, signa
 
 export const q = encodeURIComponent;
 export const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Read once when shown and again after each action; nothing without a path. */
-export function useRead<R>(path: string | null) {
-  const [data, setData] = useState<R | null>(null);
-  const [error, setError] = useState("");
-  const read = useCallback(async () => path === null ? undefined : api<R>(path).then((d) => { setData(d); setError(""); }, (err: Error) => setError(err.message)), [path, lang]);
-  useEffect(() => { void read(); }, [read]);
-  return { data, error, read };
-}
 
 /** Waits for something a Worker was asked to do; the Broker ends one that is never answered. A failure is thrown. */
 export async function operation(diagId: string, onStatus: (status: string, sofar: Record<string, any> | null) => void = () => undefined): Promise<Record<string, any>> {
@@ -79,11 +75,11 @@ function sharedStream(): SharedWorker | null {
   return shared;
 }
 /**
- * Calls `onEvent` for every Broker event of a project until the returned function is called; without one when something may have
- * happened that no event tells about. All windows of the browser listen to one stream (`stream.ts`); where a browser cannot
+ * Calls `onEvent` for every Broker event of a project, or without one of all, until the returned function is called; with no event
+ * when something may have happened that none tells about. All windows of the browser listen to one stream (`stream.ts`); where a browser cannot
  * share one, or the worker that holds it does not answer, this window opens its own.
  */
-export function followEvents(projectId: string, afterSeq: number, onEvent: (sent?: Sent, late?: boolean) => void, onLink: (up: boolean) => void): () => void {
+export function followEvents(projectId: string | null, afterSeq: number, onEvent: (sent?: Sent, late?: boolean) => void, onLink: (up: boolean) => void): () => void {
   const on: Listener = {
     event: (sent, late) => { if (sent.event !== "ping") onEvent(sent, late); },
     link: (up, missed) => { onLink(up); if (missed) onEvent(); },

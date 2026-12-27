@@ -3,7 +3,7 @@ import { T } from "./i18n";
 import { step } from "./TaskWork";
 import type { Attempt, Run, TaskDetail } from "./types";
 
-export interface Step { id: string; text: string; tone: "" | "ok" | "wait"; at: string }
+export interface Step { id: string; text: string; tone: "" | "ok" | "wait"; at: string; failed?: { name: string; detail?: string }[] }
 export type Entry =
   | { kind: "said"; id: string; at: string; mine: boolean; text: string; first?: boolean; back?: boolean; cut?: boolean }
   | { kind: "steps"; id: string; steps: Step[] }
@@ -68,7 +68,7 @@ export function timeline(detail: TaskDetail, name: (id: string) => string, plann
       continue;
     }
     const s = step(ev, name);
-    if (s) add({ id, at, ...s });
+    if (s) add({ id, at, ...s, ...(p.kind === "post_merge_verification" && { failed: p.failed_checks }) });
   }
   for (const attempt of [...reports.values()].sort((a, b) => a.attempt_no - b.attempt_no)) {
     out.push({ kind: "report", id: `report-${attempt.attempt_no}`, at: attempt.finished_at ?? "", attempt });

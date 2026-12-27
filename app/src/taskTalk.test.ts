@@ -52,6 +52,13 @@ describe("a task as a conversation", () => {
     expect(said()).toEqual([`Add a page\n\n${long}\n\nand a link`]);
   });
 
+  it("shows what the checks said when a task fails only once it is merged", () => {
+    const failed_checks = [{ name: "tests", detail: "144 not less than or equal to 64" }];
+    const said = (payload: object) => talk.timeline({ task: { spec: { objective: { summary: "x" } } }, attempts: [], logs: [], events: [event(1, "task.merge_conflict", "merge-check", 1, payload)] } as unknown as TaskDetail, (id) => id).at(-1);
+    expect(said({ kind: "post_merge_verification", failed_checks })).toMatchObject({ steps: [{ text: "Passes alone, but not together with the other changes", failed: failed_checks }] });
+    expect(said({ kind: "merge", conflict_files: ["a"], failed_checks: [] })).toMatchObject({ steps: [{ text: "Conflicts with other changes" }] });
+  });
+
   it("knows the task a follow-up goes on from", () => {
     expect(talk.asked("Make it blue\n\n(Derived follow-up from accepted task `t-1`: Add a page)")).toEqual({ text: "Make it blue", added: [], from: "t-1" });
   });

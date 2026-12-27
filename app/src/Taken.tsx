@@ -2,7 +2,7 @@ import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Menu } from "./controls";
 import { T } from "./i18n";
 import { Icon } from "./icons";
-import type { Ways } from "./Side";
+import type { Ways } from "./ways";
 
 /** The project of this window is open in another one. Nothing is given out here until it is decided which of them it is. */
 export function Taken({ name, ways, take }: { name: string; ways: Ways; take: () => void }) {

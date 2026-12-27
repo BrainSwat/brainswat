@@ -351,9 +351,9 @@ class ServeProcessSmokeTest(unittest.TestCase):
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(bool(EXTERNAL_URL) or REAL, reason="`bswat demo` boots its own server with the mock executor")
-def test_demo_command_runs_one_task_to_merge_and_exits(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
-    """F46: `bswat demo` as a stranger runs it, with a verification command that needs no pytest."""
+@pytest.mark.skipif(bool(EXTERNAL_URL) or REAL, reason="`bswat demo` boots its own server")
+def test_demo_command_runs_the_example_to_its_end_and_exits(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """F46: `bswat demo` as a stranger runs it: the example project (B201), told in the terminal."""
     if os.name == "nt":
         # Leave room for xdist and the nested demo worktree in Git for Windows' GIT_DIR.
         tmp_path = tmp_path_factory.mktemp("demo")
@@ -383,13 +383,12 @@ def test_demo_command_runs_one_task_to_merge_and_exits(tmp_path: Path, tmp_path_
         return proc.stdout
 
     out = run_demo("--data-dir", str(data_dir))
-    assert f"Accepted and merged into {INTEGRATION_BRANCH} at commit " in out, out[-4000:]
-    bare_repo = data_dir / "repos" / f"{PROJECT_ID}.git"
-    assert _rev_count(bare_repo, "refs/heads/main") == 1, "main must never be written"
+    assert "The batch is COMPLETED: 3 of 3 tasks merged." in out, out[-4000:]
+    assert out.count("exit code 0") == 3 and out.count("failed the check 1 time, was sent back and then passed") == 1, out
+    (bare_repo,) = (data_dir / "repos").glob("example-*.git")
     assert _rev_count(bare_repo, f"refs/heads/{INTEGRATION_BRANCH}") > 1
-    # Attempt 1 fails on the check's own assertion, as the Broker's report has it, not on a missing file.
-    assert "'adder-test' exit code 1" in out and "AssertionError: add(2, 3) returned -1, expected 5" in out, out
-    assert "ModuleNotFoundError" not in out and "No such file" not in out, out
+    (own,) = (data_dir / "example").glob("*/split-a-bill/.git")
+    assert _rev_count(own, "refs/heads/main") == 1, "main changes only with a delivery"
     # The Worker's own lines go to the log file in the data directory, not between the steps.
     assert "[ma-worker]" not in out, out
     assert "[ma-worker] Claimed task" in (data_dir / "demo-server.log").read_text(encoding="utf-8")

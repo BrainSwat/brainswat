@@ -22,12 +22,13 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from sse_starlette.sse import EventSourceResponse
 
 from ma_broker.scheduler import BrokerScheduler, PolicyViolationError, StateConflictError
+from ma_broker.scheduling.activities import shown
 from ma_broker.scheduling.brains import IDENTIFIER_PATTERN
 from ma_broker.scheduling.common import decode_task_escalation
 from ma_broker.scheduling.cross_review import InvalidReviewReferenceError
 from ma_broker.scheduling.explore import InvalidExplorationReferenceError
 from ma_broker.scheduling.project_deletion import ProjectDeletionBlocked
-from ma_broker.scheduling.projects import checked_out_branch, is_repository_at, uncommitted_at
+from ma_broker.scheduling.projects import checked_out_branch, is_repository_at
 from ma_core.config import BrokerConfig, utc_now_iso
 from ma_core import terminal_launch
 from ma_core.operator_auth import LOOPBACK_HOSTS, from_phone, same_origin
@@ -36,6 +37,7 @@ from ma_core.serve_routes._support import (
     _publish_brain_instructions,
     _publish_canvas_policies,
     for_phone,
+    project_jobs_running,
     remove_project_from_studio,
     _require_registered_project,
     planner_refusal,
@@ -49,6 +51,7 @@ from ma_core.serve_routes.live_files import with_task_commits
 from ma_core.serve_routes.live_folder import register_live_folder_routes
 from ma_core.serve_routes.live_open_folder import can_choose_folder, register_live_open_folder_routes
 from ma_core.serve_routes.live_upstream import run_with_credential, upstream_http_error
+from ma_git.uncommitted import uncommitted_at
 from ma_git.upstream import RESULT_BRANCH_PREFIX, UpstreamError, normalize_upstream_url, probe_upstream
 from ma_git.integration_export import EXPORT_BRANCH, EXPORT_REF, exported_commit
 from ma_git.land_main import land_main
@@ -1203,6 +1206,8 @@ def register_live_run_routes(
                     continue
 
         task["spec"] = st.loads(task.pop("spec_json"))
+        if task.pop("branch_json") or task["spec"].get("base_from_task"):  # F100
+            task["brings"] = await asyncio.to_thread(sched.task_brings, task["project_id"], task_id)
         decode_task_escalation(task)
         task.pop("dag_approval_required")
         task.pop("plan_role")
@@ -1236,6 +1241,8 @@ def register_live_run_routes(
                 latest["scope_outside"] = outside
         if undo := sched.undo_views(task["project_id"]).get(task_id):  # F85
             task["undo"] = undo
+        if task["status"] == "MERGE_CONFLICT" and (failed := sched.checks_failed_together(task_id)) is not None:
+            task["fails_together"] = failed
         return for_phone(request, "task", {
             "task": task, "attempts": attempts, "artifacts": artifacts, "events": events, "logs": logs,
         })
@@ -1266,6 +1273,8 @@ def register_live_run_routes(
                         evt = await asyncio.wait_for(q.get(), timeout=15.0)
                         if project_id and evt.get("project_id") not in (project_id, "_global", "_system"):
                             continue
+                        if evt["event_type"] == "activity":
+                            evt = {**evt, "activity": shown(evt["activity"])}
                         # What only tells the page to read again has no place in the order of events to go on from.
                         yield {**({"id": str(evt["seq"])} if "seq" in evt else {}), "event": evt["event_type"],
                                "data": json.dumps(for_phone(request, "event", evt))}
@@ -1600,24 +1609,30 @@ def register_live_run_routes(
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    def _landing_in_progress(project_id: str) -> list[dict[str, Any]]:
-        job = land_jobs.get(project_id)
-        if job and job.get("status") == "running":
-            return [{"code": "landing_running", "message": "it is being landed on its protected branch"}]
-        if sched.delivery_in_flight(project_id):  # of a cancelled one: an open one is a blocker of its own
-            return [{"code": "delivery_running", "message": "a delivery to its sources is still stopping"}]
-        # F67: a clone, sync or push job reads and writes the project's bare repository.
-        upstream_jobs = getattr(app.state, "upstream_jobs", None)
-        job = upstream_jobs.get(project_id) if upstream_jobs else None
-        if job and job.get("status") == "running":
-            return [{"code": "upstream_running", "message": "an operation with its upstream repository is running"}]
-        return []
+    def _named_projects(body: dict[str, Any]) -> list[str]:
+        named = body.get("project_ids")
+        if not isinstance(named, list) or not named or not all(isinstance(one, str) and one for one in named):
+            raise HTTPException(status_code=400, detail=tr("project.none_named"))
+        return list(dict.fromkeys(named))
+
+    @app.post("/api/live/projects/archive")
+    async def live_archive_projects(body: dict[str, Any]) -> dict[str, Any]:
+        """Archive several projects, or put them back (`archived: false`). Each by itself: one that cannot be archived now
+        does not keep the others. `results`: `{project_id, ok, message}`, in the order asked."""
+        results, archived = [], _archive_flag(body)
+        for project_id in _named_projects(body):
+            try:
+                sched.set_project_archived(project_id=project_id, archived=archived)
+                results.append({"project_id": project_id, "ok": True, "message": None})
+            except (StateConflictError, ValueError) as exc:
+                results.append({"project_id": project_id, "ok": False, "message": str(exc)})
+        return {"results": results}
 
     @app.get("/api/live/projects/{project_id}/deletion")
     async def live_preview_project_deletion(project_id: str, response: Response) -> dict[str, Any]:
         """What deleting the project would remove (counts and names) and what stops it now. Changes nothing."""
         try:
-            preview = sched.preview_project_deletion(project_id, also_running=lambda: _landing_in_progress(project_id))
+            preview = sched.preview_project_deletion(project_id, also_running=lambda: project_jobs_running(app, sched, project_id))
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         state = store.get_state()
@@ -1641,6 +1656,24 @@ def register_live_run_routes(
         """
         if (body or {}).get("project_id") != project_id:
             raise HTTPException(status_code=400, detail="The request body must repeat the project_id being deleted")
+        return _delete_project(project_id)
+
+    @app.post("/api/live/projects/delete")
+    async def live_delete_projects(body: dict[str, Any]) -> dict[str, Any]:
+        """Delete several archived projects for good, each by itself. `results`: `{project_id, ok, message, blockers,
+        leftovers}`, in the order asked."""
+        results = []
+        for project_id in _named_projects(body):
+            try:
+                left = _delete_project(project_id)["leftovers"]
+                results.append({"project_id": project_id, "ok": True, "message": None, "blockers": [], "leftovers": left})
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, dict) else {"message": exc.detail, "blockers": []}
+                results.append({"project_id": project_id, "ok": False, "message": detail["message"], "blockers": detail["blockers"],
+                                "leftovers": []})
+        return {"results": results}
+
+    def _delete_project(project_id: str) -> dict[str, Any]:
         canvases: list[dict[str, str]] = []
 
         def clean_studio() -> None:
@@ -1648,7 +1681,7 @@ def register_live_run_routes(
 
         try:
             result = sched.delete_project(
-                project_id, also_running=lambda: _landing_in_progress(project_id), before_commit=clean_studio,
+                project_id, also_running=lambda: project_jobs_running(app, sched, project_id), before_commit=clean_studio,
             )
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

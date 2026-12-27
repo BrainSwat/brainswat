@@ -116,7 +116,7 @@ class OperatorNotifyTests(InvariantTestCase):
     def test_an_address_is_saved_only_after_a_test_message_and_is_never_returned(self) -> None:
         app = FastAPI()
         config = SimpleNamespace(data_dir=self.sched.config.data_dir)
-        live_integrations.register_live_integration_routes(app, cfg=config)
+        live_integrations.register_live_integration_routes(app, cfg=config, sched=self.sched)
         taken: list[str] = []
         original = phone_notify.send
 

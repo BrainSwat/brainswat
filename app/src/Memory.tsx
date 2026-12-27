@@ -4,14 +4,14 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { markOf, type Desk } from "./Actions";
 import { AgentMark } from "./Agent";
-import { api, q, useRead } from "./api";
+import { api, q } from "./api";
 import { Menu } from "./controls";
 import { T, clock, shortClock } from "./i18n";
 import { Icon } from "./icons";
-import { whileSeen } from "./sight";
 import { State } from "./State";
 import type { Memory, Note } from "./types";
 import { useAct, useSay } from "./ui";
+import { useRead } from "./query";
 
 type Layer = "project" | "service";
 type What = "edit" | "move" | "keep" | "drop";
@@ -57,7 +57,6 @@ function Card({ note, layer, here, full, lead, busy, desk, act, openTalk }: {
 /** `lead`: the orange button of the window is here. */
 export function MemoryPage({ here, desk, lead, openTalk }: { here: string; desk: Desk; lead: boolean; openTalk: (source: NonNullable<Note["source"]>) => void }) {
   const url = `/api/live/projects/${q(desk.projectId)}/memory`;
-  const { data, error, read } = useRead<Memory>(url);
   const { busy, act } = useAct();
   const say = useSay();
   const [writing, setWriting] = useState<string | null>(null); // the id of a note, or the layer that gets a new one
@@ -66,7 +65,7 @@ export function MemoryPage({ here, desk, lead, openTalk }: { here: string; desk:
   const asked = desk.ws.inbox.filter((i) => i.kind === "memory_suggestion").map((i) => i.note_id).join();
   // The planner writes here too. What is being written stays on screen meanwhile.
   const quiet = writing !== null || held !== null;
-  useEffect(() => { if (!quiet) return whileSeen(() => void read(), 10_000); }, [quiet, read]);
+  const { data, error, read } = useRead<Memory>(url, () => !quiet && 10_000);
   useEffect(() => { if (!quiet) void read(); }, [asked]);
   const send = (path: string, method: string, body?: unknown, done?: () => void) => void act(async () => { await api(path, method, body); await Promise.all([read(), desk.refresh()]); done?.(); });
 

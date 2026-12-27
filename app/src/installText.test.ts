@@ -16,13 +16,9 @@ test("a failed installation says what to do, not an exit code", () => {
   expect(text("failed: exit 243", "npm error code EACCES\nnpm error path /usr/lib/node_modules")).toContain("npm install -g thing");
   expect(text("missing_prerequisite: npm not on PATH")).toMatch(/Node\.js.*nodejs\.org/);
   expect(text("missing_prerequisite: curl not on PATH")).toMatch(/curl/);
+  expect(words.installFailure("other_program: /usr/bin/dsh is another program with this name", "", "x")).toMatchObject({ text: expect.stringMatching(/same name/), said: expect.stringContaining("/usr/bin/dsh") });
+  expect(text("interrupted: BrainSwat on that computer was restarted meanwhile")).toMatch(/^Not finished.*restarted/);
   expect(text("installed_not_on_path: restart Worker or add codex to PATH")).toMatch(/Restart/);
-});
-
-test("an installation says which part it is at, a computer that says nothing gets the general words", () => {
-  const steps = [null, { step: "node", percent: 0 }, { step: "node", percent: 45, mb: 38 }, { step: "unpack" }, { step: "install" }];
-  expect(steps.map((now) => words.installStep(now))).toEqual(["Installing; this can take a few minutes…", "Getting Node.js…", "Getting Node.js (38 MB)… 45%", "Unpacking Node.js…", "Installing; this can take a few minutes…"]);
-  expect(words.installStep({ step: "install" }, true)).toMatch(/^Updating/);
 });
 
 test("a Node.js that did not come says why, and the way without it", () => {

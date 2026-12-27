@@ -138,7 +138,7 @@ BrainSwat runs each vendor's official command line with your own account. It sto
 
 ## Help and contributing
 
-If something goes wrong or is hard to understand, [tell us](.github/SUPPORT.md): "Settings" → "Report a problem" in BrainSwat, or an [issue](https://github.com/BrainSwat/brainswat/issues/new/choose). Code, corrections and reports from systems we do not have are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) takes you from a clone to a passing test in five lines, and [Architecture](docs/architecture.md) explains how it works.
+If something goes wrong or is hard to understand, [tell us](.github/SUPPORT.md): "Settings" → "Report a problem" in BrainSwat, or an [issue](https://github.com/BrainSwat/brainswat/issues/new/choose). Questions and ideas are welcome in [Discussions](https://github.com/BrainSwat/brainswat/discussions). Code, corrections and reports from systems we do not have are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) takes you from a clone to a passing test in five lines, and [Architecture](docs/architecture.md) explains how it works.
 
 ## Licence
 

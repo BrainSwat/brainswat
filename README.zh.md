@@ -138,7 +138,7 @@ BrainSwat 用你自己的账号运行各厂商的官方命令行，不保存它�
 
 ## 求助和参与
 
-哪里不对，或者哪里看不懂，请[告诉我们](.github/SUPPORT.md)：在 BrainSwat 里点「设置」→「反馈问题」，或者[发 issue](https://github.com/BrainSwat/brainswat/issues/new/choose)。欢迎代码、更正，以及我们没有的系统上的结果：照 [CONTRIBUTING.md](CONTRIBUTING.md) 五行命令就能从克隆走到测试通过，[架构说明](docs/architecture.md)讲它怎么工作（都是英文）。
+哪里不对，或者哪里看不懂，请[告诉我们](.github/SUPPORT.md)：在 BrainSwat 里点「设置」→「反馈问题」，或者[发 issue](https://github.com/BrainSwat/brainswat/issues/new/choose)。想提问、提想法，去[讨论区](https://github.com/BrainSwat/brainswat/discussions)，中文英文都可以。欢迎代码、更正，以及我们没有的系统上的结果：照 [CONTRIBUTING.md](CONTRIBUTING.md) 五行命令就能从克隆走到测试通过，[架构说明](docs/architecture.md)讲它怎么工作（都是英文）。
 
 ## 许可证
 

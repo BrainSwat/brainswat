@@ -152,7 +152,7 @@ The form asks for three things:
 - **How you checked it**: the commands you ran, on which system, and the last line of each. Say plainly what you could not run.
 - **What people who use BrainSwat will notice.** If they see something different, the page that describes it changes in the same pull request; see [Documentation](#documentation).
 
-CI then runs the fast tests on Linux and Windows. A maintainer reads the change and may ask for something different. This is a very small team, so it can take a few days.
+CI then runs the fast tests on Linux and Windows. The maintainer reads the change and may ask for something different. One person looks after BrainSwat, so it can take a few days.
 
 **Commit messages.** The history uses a short subject line in plain English that says what the change does, often starting with the area or file it concerns and a colon, for example `README: note the push to origin, narrow the network and status claims` or `CI: 30-minute limit for the test jobs, git identity in the install smoke`. Conventional Commits prefixes (`feat:`, `fix:`) are not used. Add a body when the reason is not obvious from the subject.
 

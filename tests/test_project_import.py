@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import shlex
 import subprocess
 
@@ -10,7 +11,9 @@ import pytest
 from types import SimpleNamespace
 
 from helpers import sample_project_cfg, sample_studio_state, sample_task
-from ma_broker.scheduler import StateConflictError
+from ma_broker.scheduler import BrokerScheduler, StateConflictError
+from ma_broker.server import create_broker_app
+from ma_broker.storage import BrokerStorage
 from ma_core.config import BrokerConfig
 from ma_core.schemas import SchemaValidationError
 from ma_core.serve import create_unified_app
@@ -320,6 +323,38 @@ async def test_registration_defaults_to_git_workspace(server):
     assert sched.register_project(cfg, seed_repo=False)["config"]["workspace"] == {"kind": "git"}
     with pytest.raises(SchemaValidationError, match="git"):
         sched.register_project({**cfg, "workspace": {"kind": "unknown"}}, seed_repo=False)
+
+
+@pytest.mark.anyio
+async def test_broker_startup_configures_existing_project_repos(tmp_path, caplog):
+    """B228: repos registered before the upgrade get the foreground maintenance settings at startup; a missing or
+    broken one only logs a warning and does not keep the Broker from starting or the others from being configured."""
+    config = BrokerConfig(data_dir=tmp_path / "broker")
+    storage = BrokerStorage(config.db_path)
+    sched = BrokerScheduler(storage, config)
+    try:
+        for project_id in ("alpha", "beta", "missing", "broken"):
+            sched.register_project(sample_project_cfg(project_id))
+        healthy = [config.bare_repos_dir / "alpha.git", config.bare_repos_dir / "beta.git"]
+        for bare in healthy:
+            for key in ("gc.autoDetach", "maintenance.autoDetach"):
+                subprocess.run(["git", "-C", str(bare), "config", "--unset", key], check=True, capture_output=True)
+        (config.bare_repos_dir / "missing.git").rename(tmp_path / "missing-moved-away.git")
+        (config.bare_repos_dir / "broken.git" / "config").write_text("[broken\n", encoding="utf-8")
+
+        caplog.set_level(logging.WARNING, logger="ma_broker.scheduling.projects")
+        app = create_broker_app(config, storage=storage, scheduler=sched)
+        async with app.router.lifespan_context(app):
+            pass
+
+        for bare in healthy:
+            assert git(bare, "config", "gc.autoDetach") == "false"
+            assert git(bare, "config", "maintenance.autoDetach") == "false"
+        warnings = [record.getMessage() for record in caplog.records if record.name == "ma_broker.scheduling.projects"]
+        assert sum("missing" in message for message in warnings) == 1
+        assert sum("broken" in message for message in warnings) == 1
+    finally:
+        storage.close()
 
 
 @pytest.mark.anyio

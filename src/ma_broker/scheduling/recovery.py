@@ -58,6 +58,8 @@ CLEAN_TASK_NOTES = {
 TOPOLOGY_HEADING = "\n\n## Canvas Topology & Agent Prompt\n"
 AMENDMENT_HEADING = "\n\n## Amendment ("
 OBJECTIVE_LIMIT = 8000  # as in the task schema
+MIN_TASK_TIMEOUT_SEC, MAX_TASK_TIMEOUT_SEC = 60, 7200  # as in the task schema
+DEFAULT_TASK_TIMEOUT_SEC = 1800  # as in the project template
 UNDONE_NOTE = (
     "This task was accepted once and the operator has undone it since: its earlier change is not in the code you start from. "
     "Do the task again from what is there now."
@@ -170,7 +172,32 @@ def retry_start(
     return {"session": session, "code": "base", **({"commit": str(base_commit)[:12]} if base_commit else {})}
 
 
+def task_timeout(spec: dict[str, Any], guardrails: dict[str, Any], extended: int | None = None) -> int:
+    """The time limit of a task's next attempt: its own, else the project's as it is now, and never below what a timeout
+    raised it to (`tasks.extended_timeout_sec`). That one is kept apart from the spec, so that a project's longer limit set
+    since still counts."""
+    own = (spec.get("execution_limits") or {}).get("timeout_sec")
+    return max(int(own or guardrails.get("default_task_timeout_sec", DEFAULT_TASK_TIMEOUT_SEC)), extended or 0)
+
+
 class RecoveryMixin:
+    def _timeout_after_in_tx(self, conn: Connection, task: Row, guardrails: dict[str, Any] | None = None) -> int | None:
+        """`extended_timeout_sec` for the attempt after this one: twice what the last one had, if it ran out of time."""
+        last = conn.execute(
+            "SELECT status, timeout_sec FROM attempts WHERE task_id = ? AND attempt_no <= ? ORDER BY attempt_no DESC LIMIT 1",
+            (task["task_id"], task["attempt_no"]),
+        ).fetchone()
+        if last is None or last["status"] != "TIMED_OUT":
+            return task["extended_timeout_sec"]
+        if guardrails is None:
+            project = conn.execute("SELECT config_json FROM projects WHERE project_id = ?", (task["project_id"],)).fetchone()
+            guardrails = self.storage.loads(project["config_json"])["guardrails"]
+        spec = self.storage.loads(task["spec_json"])
+        had = last["timeout_sec"] or 0  # none: it was claimed before this was recorded
+        if not had or "timeout_sec" not in (spec.get("execution_limits") or {}):
+            had = max(had, task_timeout(spec, guardrails, task["extended_timeout_sec"]))
+        return min(2 * had, MAX_TASK_TIMEOUT_SEC)
+
     @staticmethod
     def _attempt_is_unclaimed_in_tx(conn: Connection, task: Row) -> bool:
         return conn.execute(
@@ -657,9 +684,10 @@ class RecoveryMixin:
         conn.execute(
             """
             UPDATE tasks SET status = ?, attempt_no = ?, current_lease_id = NULL, not_before = NULL,
-                updated_at = ?, retry_context_json = ? WHERE task_id = ?
+                extended_timeout_sec = ?, updated_at = ?, retry_context_json = ? WHERE task_id = ?
             """,
-            (new_status, next_attempt, now_iso,
+            (new_status, next_attempt,
+             self._timeout_after_in_tx(conn, task, guardrails) if retry else task["extended_timeout_sec"], now_iso,
              self.storage.dumps(retry_context) if retry_context else task["retry_context_json"], task["task_id"]),
         )
         checks = f"; gate: {'; '.join(gate_failures)}" if gate_failures else ""
@@ -861,6 +889,7 @@ class RecoveryMixin:
         permission_level: str | None = None,
         granted: bool = False,
         accept_gaps: bool = False,
+        timeout_sec: int | None = None,
     ) -> dict[str, Any]:
         """Re-queue a stopped task or amend an unclaimed task in place.
 
@@ -873,7 +902,16 @@ class RecoveryMixin:
 
         `permission_level` changes what the task may do from here on; without it the task keeps its level. `granted`
         and `accept_gaps` are the operator's own words, as in `submit_task_dag`.
+
+        `timeout_sec` is the task's time limit from here on. Without it, an attempt after one that ran out of time gets
+        twice that one's limit (`_timeout_after_in_tx`).
         """
+        if timeout_sec is not None and (
+            type(timeout_sec) is not int or not MIN_TASK_TIMEOUT_SEC <= timeout_sec <= MAX_TASK_TIMEOUT_SEC
+        ):
+            raise ValueError(
+                f"timeout_sec must be a whole number of seconds from {MIN_TASK_TIMEOUT_SEC} to {MAX_TASK_TIMEOUT_SEC}"
+            )
         if not isinstance(fresh, bool):
             raise ValueError("fresh must be a boolean")
         if not isinstance(from_base, bool):
@@ -916,10 +954,11 @@ class RecoveryMixin:
                     and not (feedback or "").strip()
                     and not (note if isinstance(note, str) else "").strip()
                     and permission_level is None
+                    and timeout_sec is None
                 ):
                     raise StateConflictError(
                         f"Task '{task_id}' is still {status} and has not been claimed; nothing to retry. "
-                        "Pass next_target_agent, spec_patch, permission_level or feedback to revise it in place"
+                        "Pass next_target_agent, spec_patch, permission_level, timeout_sec or feedback to revise it in place"
                     )
             elif status not in ("NEEDS_DECISION", "CANCELLED", "MERGE_CONFLICT") and not status.startswith("FAILED_"):
                 raise StateConflictError(f"Task '{task_id}' cannot be retried while in status '{status}'")
@@ -963,6 +1002,11 @@ class RecoveryMixin:
             level_change = None
             if permission_level is not None:
                 level_change = self._change_level_in_tx(conn, task, spec, permission_level, granted=granted)
+            if timeout_sec is not None:
+                spec["execution_limits"] = {**spec.get("execution_limits", {}), "timeout_sec": timeout_sec}
+                extended_timeout = None
+            else:
+                extended_timeout = task["extended_timeout_sec"] if in_place else self._timeout_after_in_tx(conn, task)
             target_changed = spec["target_agent"] != task["target_agent"]
             feedback_changed = feedback is not None or bool(message)
             update_conflict_base = conflict and (resume_from_attempt is None or fresh)
@@ -1037,19 +1081,21 @@ class RecoveryMixin:
                     """
                     UPDATE tasks SET permission_granted = CASE WHEN target_agent = ? THEN permission_granted END,
                         target_agent = ?, dispatcher = ?, spec_json = ?, updated_at = ?, retry_context_json = ?,
+                        extended_timeout_sec = ?,
                         not_before = CASE WHEN ? THEN NULL ELSE not_before END
                     WHERE task_id = ? AND status = ? AND attempt_no = ? AND current_lease_id IS NULL
                     """,
                     (
                         spec["target_agent"], spec["target_agent"], dispatcher, self.storage.dumps(spec), now,
                         self.storage.dumps(retry_context) if retry_context else task["retry_context_json"],
+                        extended_timeout,
                         target_changed,  # the wait was for the previous executor: its quota, its machine
                         task_id, status, next_attempt,
                     ),
                 )
                 if updated.rowcount == 0:
                     raise StateConflictError(f"Task '{task_id}' changed state before it could be revised")
-            if (in_place and (target_changed or feedback_changed)) or spec_patch is not None:
+            if (in_place and (target_changed or feedback_changed)) or spec_patch is not None or timeout_sec is not None:
                 changes: dict[str, Any] = {}
                 change_summary: list[str] = []
                 if in_place:
@@ -1060,6 +1106,9 @@ class RecoveryMixin:
                     if feedback_changed:
                         changes["feedback"] = True
                         change_summary.append("feedback updated")
+                if timeout_sec is not None:
+                    changes["timeout_sec"] = timeout_sec
+                    change_summary.append(f"time limit set to {timeout_sec} s")
                 if spec_patch and "objective_append" in spec_patch:
                     changes["objective_append"] = True
                     change_summary.append("objective appended")
@@ -1085,13 +1134,14 @@ class RecoveryMixin:
                     SET status = 'QUEUED', attempt_no = ?, max_retries = ?, target_agent = ?, dispatcher = ?,
                         permission_granted = CASE WHEN target_agent = ? THEN permission_granted END,
                         current_lease_id = NULL, spec_json = ?, updated_at = ?, retry_context_json = ?, not_before = NULL,
-                        base_commit = CASE WHEN ? THEN NULL ELSE base_commit END, restart_attempt = ?
+                        base_commit = CASE WHEN ? THEN NULL ELSE base_commit END, restart_attempt = ?,
+                        extended_timeout_sec = ?
                     WHERE task_id = ?
                     """,
                     (
                         next_attempt, new_max_retries, spec["target_agent"], brain_id or "operator", spec["target_agent"],
                         self.storage.dumps(spec), now, self.storage.dumps(retry_context), update_conflict_base or undone or given_up,
-                        restart_attempt, task_id,
+                        restart_attempt, extended_timeout, task_id,
                     ),
                 )
                 start = retry_start(spec, retry_context, task["base_commit"], on_integration=update_conflict_base or undone or given_up)
@@ -1567,13 +1617,13 @@ class RecoveryMixin:
                 UPDATE tasks
                 SET status = 'QUEUED', attempt_no = ?, max_retries = ?, target_agent = ?, dispatcher = ?,
                     permission_granted = CASE WHEN target_agent = ? THEN permission_granted END,
-                    current_lease_id = NULL, spec_json = ?, updated_at = ?, retry_context_json = ?
+                    current_lease_id = NULL, spec_json = ?, updated_at = ?, retry_context_json = ?, extended_timeout_sec = ?
                 WHERE task_id = ? AND status = ? AND attempt_no = ?
                 """,
                 (
                     next_attempt, new_max_retries, target_agent, brain_id or "operator", target_agent,
                     self.storage.dumps(spec), now, self.storage.dumps(retry_context) if retry_context is not None else None,
-                    task_id, task["status"], task["attempt_no"],
+                    self._timeout_after_in_tx(conn, task), task_id, task["status"], task["attempt_no"],
                 ),
             )
             if updated.rowcount == 0:

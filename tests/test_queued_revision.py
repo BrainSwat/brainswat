@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import patch
 
 import pytest
 
 from helpers import NO_GAPS, make_report, sample_project_cfg, sample_task
+from ma_brain.mcp_server import BrokerBrainClient, create_mcp_server
 from ma_broker.scheduler import BrokerScheduler
 from ma_broker.scheduling.brains import BrainOwnershipError
 from ma_broker.scheduling.common import PolicyViolationError, StateConflictError
@@ -269,3 +271,53 @@ def test_empty_revision_of_unclaimed_task_is_a_conflict(broker, options, blocked
     assert after == before
     assert (after["spec_json"], after["attempt_no"]) == (before["spec_json"], before["attempt_no"])
     assert len(scheduler.list_events_since(project_id=PROJECT)) == events_before
+
+
+def run_attempt(scheduler, status):
+    """Claim the task, let the attempt end as `status`, and return the time limit the Worker was given."""
+    (claim,) = scheduler.claim_tasks(node_id="node", executor_ids=[ORIGINAL_AGENT])
+    scheduler.submit_report(make_report(claim, idempotency_key=f"attempt-{claim['attempt_no']}", status=status))
+    limits = claim["task_spec"].get("execution_limits", {})
+    return limits.get("timeout_sec", claim["project_guardrails"]["default_task_timeout_sec"])
+
+
+def test_a_retry_after_a_timeout_gets_twice_the_time_the_last_attempt_had(broker):
+    scheduler, run_id = broker
+    scheduler.register_project(sample_project_cfg(PROJECT, max_consecutive_failures=10))
+    scheduler.submit_task_dag(project_id=PROJECT, run_id=run_id, tasks=[task(run_id)])
+
+    def retry():
+        scheduler.retry_failed_task(project_id=PROJECT, task_id="candidate")
+
+    assert run_attempt(scheduler, "TIMED_OUT") == 300  # the project's; the next two attempts come by themselves
+    assert run_attempt(scheduler, "TIMED_OUT") == 600
+    assert run_attempt(scheduler, "FAILED_EXECUTOR") == 1200
+    assert stored(scheduler)["status"] == "FAILED_EXHAUSTED"
+    retry()
+    assert run_attempt(scheduler, "TIMED_OUT") == 1200  # it had not run out of time
+    scheduler.set_default_task_timeout(PROJECT, 3000)
+    retry()
+    assert run_attempt(scheduler, "TIMED_OUT") == 6000  # from the project's longer limit of now
+    retry()
+    assert run_attempt(scheduler, "TIMED_OUT") == 7200
+    retry()
+    assert run_attempt(scheduler, "FAILED_EXECUTOR") == 7200
+
+
+def test_the_planner_sets_the_time_limit_of_a_retry(broker):
+    scheduler, run_id = broker
+    limited = {**task(run_id), "execution_limits": {"timeout_sec": 100, "max_retries": 1}}
+    scheduler.submit_task_dag(project_id=PROJECT, run_id=run_id, tasks=[limited])
+    mcp = create_mcp_server(BrokerBrainClient(scheduler=scheduler))
+
+    def retry(timeout_sec):
+        return str(asyncio.run(mcp.call_tool(
+            "retry_task", {"project_id": PROJECT, "task_id": "candidate", "timeout_sec": timeout_sec},
+        )))
+
+    assert "in_place" in retry(120)  # nobody has claimed it yet
+    assert run_attempt(scheduler, "TIMED_OUT") == 120
+    for refused in (59, 7201):
+        assert "from 60 to 7200" in retry(refused)
+    retry(150)
+    assert run_attempt(scheduler, "TIMED_OUT") == 150

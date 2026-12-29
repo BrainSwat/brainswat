@@ -1,15 +1,23 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import type { Change, Kind } from "./flow";
+import { changes, type Change, type Kind } from "./flow";
 import type { Line } from "./Lines";
 import { edgePath, markSpot, pointOn } from "./sequence";
 import type { InboxItem, Run, Task } from "./types";
 
 vi.stubGlobal("localStorage", { getItem: () => "en", setItem: () => undefined });
 vi.stubGlobal("window", { addEventListener: () => undefined });
+let cards: typeof import("./Cards");
 let lines: typeof import("./Lines");
 let marks: typeof import("./Marks");
+let scan: typeof import("./Scan");
 let stages: typeof import("./stages");
-beforeAll(async () => { lines = await import("./Lines"); marks = await import("./Marks"); stages = await import("./stages"); });
+beforeAll(async () => {
+  cards = await import("./Cards");
+  lines = await import("./Lines");
+  marks = await import("./Marks");
+  scan = await import("./Scan");
+  stages = await import("./stages");
+});
 
 const task = (id: string, more: Partial<Task> = {}): Task => ({ task_id: id, run_id: "r", title: id, status: "RUNNING", target_agent: "x", attempt_no: 1, updated_at: "", dispatcher: "p", ...more });
 const run = { run_id: "r", title: "Shop", status: "ACTIVE", started_at: "", owner_brain_id: "p", tasks: [] } as Run;
@@ -86,4 +94,64 @@ it("keeps a time short where there is little room: the hour today, the date of a
   expect(shortClock(before.toISOString())).not.toContain(":");
   expect(clock(before.toISOString()).startsWith(shortClock(before.toISOString()))).toBe(true);
   expect(shortClock(null)).toBe("");
+});
+
+describe("the light band", () => {
+  it("only sweeps for hand-in, merge, done, failure and stop, never for starting a merge", () => {
+    const mood = (kind: Kind) => stages.scanMood(change(kind, "a"));
+    expect((["handin", "merged", "kept", "failed", "stopped"] as Kind[]).map(mood)).toEqual(["review", "ok", "ok", "bad", "bad"]);
+    for (const quiet of ["handover", "back", "retry", "cancelled", "undone", "batchDone", "batchStopped", "batchPaused"] as Kind[]) {
+      expect(mood(quiet)).toBeNull();
+    }
+    const merging = changes([{ ...run, tasks: [task("a", { status: "IN_REVIEW" })] }], [{ ...run, tasks: [task("a", { status: "MERGE_VERIFYING" })] }]);
+    expect(merging.map(stages.scanMood).filter(Boolean)).toEqual([]);
+  });
+
+  it("skips what was already there on mount, on a new scope, or while hidden, and sweeps twice for two changes", () => {
+    const handin = change("handin", "a"), merged = change("merged", "a"), retry = change("retry", "a");
+    // Already present at mount: silent on mount and while it stays.
+    const mounted = scan.nextScan(null, { drawn: [handin], shown: "a", scope: "p1:c1" });
+    expect(mounted.play).toBeNull();
+    expect(scan.nextScan(mounted, { drawn: [handin], shown: "a", scope: "p1:c1" }).play).toBeNull();
+    // Switching conversation or project scope does not replay what is already in drawn.
+    const switched = scan.nextScan(mounted, { drawn: [handin], shown: "a", scope: "p1:c2" });
+    expect(switched.play).toBeNull();
+    expect(scan.nextScan(switched, { drawn: [handin], shown: "a", scope: "p2:c1" }).play).toBeNull();
+    // Hidden (covered canvas or page away): silent while hidden and does not replay once revealed.
+    const away = scan.nextScan(switched, { drawn: [handin, merged], shown: "a", scope: "p1:c2", hidden: true });
+    expect(away.play).toBeNull();
+    expect(scan.nextScan(away, { drawn: [handin, merged], shown: "a", scope: "p1:c2", hidden: false }).play).toBeNull();
+    // Same row gets hand-in then merge: sweeps twice with distinct keys, undisturbed by non-scanning changes.
+    const idle = scan.nextScan(null, { drawn: [], shown: "a", scope: "p1:c1" });
+    const first = scan.nextScan(idle, { drawn: [handin], shown: "a", scope: "p1:c1" });
+    expect(first.play).toEqual({ key: handin.key, mood: "review" });
+    const kept = scan.nextScan(first, { drawn: [handin, retry], shown: "a", scope: "p1:c1" });
+    expect(kept.play).toEqual({ key: handin.key, mood: "review" });
+    const second = scan.nextScan(kept, { drawn: [handin, retry, merged], shown: "a", scope: "p1:c1" });
+    expect(second.play).toEqual({ key: merged.key, mood: "ok" });
+  });
+
+  it("on a card, sweeps only the task shown before or after the change", () => {
+    const told = (id: string, mood: "run" | "bad" = "run") => ({ task: task(id), phase: { is: mood === "bad" ? "failed" as const : "work" as const, step: 1, mood, mine: false } });
+    expect(cards.cardTask({ main: told("a"), does: null, trouble: null })).toBe("a");
+    expect(cards.cardTask({ main: told("a"), does: "review", trouble: null })).toBeNull();
+    expect(cards.cardTask({ main: null, does: null, trouble: null, ended: change("merged", "a") })).toBe("a");
+
+    // Showing "a"; reading 2 merges "a" and immediately switches the card to "b" (Render A before useEvents, Render B with drawn).
+    const r1 = [run], r2 = [run], r3 = [run], r4 = [run];
+    const s0 = scan.nextScan(null, { drawn: [], shown: "a", scope: "p1", reading: r1 });
+    const s1a = scan.nextScan(s0, { drawn: [], shown: "b", scope: "p1", reading: r2 });
+    const s1b = scan.nextScan(s1a, { drawn: [change("merged", "a")], shown: "b", scope: "p1", reading: r2 });
+    expect(s1b.play).toEqual({ key: "a:merged", mood: "ok" });
+    // Re-rendering while the band is still in drawn keeps it alive instead of cutting it off.
+    expect(scan.nextScan(s1b, { drawn: [change("merged", "a")], shown: "b", scope: "p1", reading: r2 }).play).toEqual({ key: "a:merged", mood: "ok" });
+    // Reading 3: still showing "b", unseen task "c" fails in the background — card stays quiet.
+    const s2a = scan.nextScan(s1b, { drawn: [], shown: "b", scope: "p1", reading: r3 });
+    const s2b = scan.nextScan(s2a, { drawn: [change("failed", "c")], shown: "b", scope: "p1", reading: r3 });
+    expect(s2b.play).toBeNull();
+    // Reading 4: task "d" fails and becomes what the card shows after the change — card sweeps red.
+    const s3a = scan.nextScan(s2b, { drawn: [], shown: "d", scope: "p1", reading: r4 });
+    const s3b = scan.nextScan(s3a, { drawn: [change("failed", "d")], shown: "d", scope: "p1", reading: r4 });
+    expect(s3b.play).toEqual({ key: "d:failed", mood: "bad" });
+  });
 });

@@ -1,8 +1,11 @@
 """The `ma-env` side of the Env lock (Broker: `ma_broker/scheduling/env_locks.py`).
 
-The Worker writes one small context file per task whose agent holds an Env (`write_env_lock_context`): the task,
-its lease, and a token scoped to that lease (`ma_core.security.env_lock_token`), never the Worker's own credentials.
-`ma-env` gets its path as `--lock-context` (per-task CLIs) or `MA_ENV_LOCK_CONTEXT` (CLIs registered globally).
+The Worker writes one small context file per task (`write_env_lock_context`): the task, its project, whose grants are
+the only ones that count for it (`task_project`, `granted_envs`), its lease, and a token scoped to that lease
+(`ma_core.security.env_lock_token`), never the Worker's own credentials.
+`ma-env` gets its path as `--lock-context` (per-task CLIs) or `MA_ENV_LOCK_CONTEXT` (CLIs registered globally, which
+know only by it that they are in a task: so it is written for a task without any Env too).
+A planner's turn has neither task nor lease and so gets no such file: `MA_ENV_PROJECT` names its project (`turn_project`).
 
 `run_with_env_lock(client, env_id, work, exclusive=..., wait_sec=...)` is the one helper every Env tool wraps its
 work in: it queues at the Broker, polls with backoff until granted or `wait_sec` is up (then answers `busy`, naming
@@ -32,6 +35,10 @@ from ma_core.security import env_lock_token
 from ma_worker.env_step import EnvStep
 
 ENV_LOCK_CONTEXT_VAR = "MA_ENV_LOCK_CONTEXT"
+# The project of a planner's turn. Never set empty: an empty variable may get lost on the way to `ma-env`, which would
+# then go by the grants of all projects. `NO_PROJECT` is no valid project ID, so nothing is ever granted to it.
+ENV_PROJECT_VAR = "MA_ENV_PROJECT"
+NO_PROJECT = "-"
 ENV_LOCK_CONTEXT_DIR = "env_locks"
 ENV_LOCK_CONTEXT_MAX_AGE_SEC = 86400.0
 DEFAULT_WAIT_SEC = 1800
@@ -94,6 +101,7 @@ def write_env_lock_context(
     task_id: str,
     lease_id: str,
     hmac_secret: str,
+    project_id: str = "",
     attempt_no: int | None = None,
     now: float | None = None,
 ) -> Path:
@@ -111,6 +119,7 @@ def write_env_lock_context(
         path.unlink()
     payload: dict[str, Any] = {
         "task_id": task_id,
+        "project_id": project_id,
         "lease_id": lease_id,
         "token": env_lock_token(hmac_secret, task_id, lease_id),
     }
@@ -119,6 +128,34 @@ def write_env_lock_context(
     with open_secret_file(path, flags=os.O_EXCL) as handle:
         handle.write(json.dumps(payload))
     return path.resolve()
+
+
+def task_project(context_path: str | Path | None = None) -> str | None:
+    """The project of the task this `ma-env` serves: None outside a task, "" when its context does not say."""
+    path = context_path or os.environ.get(ENV_LOCK_CONTEXT_VAR, "")
+    if not path:
+        return None
+    try:
+        return str(json.loads(Path(path).read_text(encoding="utf-8")).get("project_id") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def turn_project(context_path: str | Path | None = None) -> str | None:
+    """The project of the planner's turn this `ma-env` serves; None in a task, where its context decides, and elsewhere."""
+    if context_path or os.environ.get(ENV_LOCK_CONTEXT_VAR, ""):
+        return None
+    return os.environ.get(ENV_PROJECT_VAR)
+
+
+def granted_envs(policy: dict[str, Any], agent_id: str, project_id: str) -> list[dict[str, Any]]:
+    """The Envs a task of `project_id` may use as `agent_id`: what that project grants, and nothing when it grants
+    nothing. The grants of all projects together (`agent_envs`) count only where an older Broker sent no others."""
+    if "project_agent_envs" in policy:
+        grants = (policy["project_agent_envs"] or {}).get(project_id) or {}
+    else:
+        grants = policy.get("agent_envs") or {}
+    return list(grants.get(agent_id) or [])
 
 
 @dataclass

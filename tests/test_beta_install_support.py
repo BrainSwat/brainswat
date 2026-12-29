@@ -330,6 +330,8 @@ def test_windows_supervisor_restarts_a_failed_server_and_stops_it_when_asked(tmp
 def test_install_scripts_install_the_version_in_pyproject():
     version = re.search(r'^version = "(.+)"', (ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M).group(1)
     assert f'BSWAT_VERSION:-{version}}}' in (ROOT / "install.sh").read_text(encoding="utf-8")
+    # `uv sync --locked` refuses a lock file of another version: run `uv lock` with every new one.
+    assert f'name = "brainswat"\nversion = "{version}"\n' in (ROOT / "uv.lock").read_text(encoding="utf-8")
     assert f"else {{ '{version}' }}" in (ROOT / "install.ps1").read_text(encoding="utf-8")
 
 

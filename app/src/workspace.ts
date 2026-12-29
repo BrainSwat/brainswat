@@ -61,7 +61,7 @@ export function together(since = Date.now()): (answers: Answers) => Shown {
   return (answers) => {
     if ((shown.ws || shown.failed) && answers.some((one) => one.isFetching)) return shown;
     const [snap, inbox, brains, state, nodes] = answers;
-    const failed = answers.find((one) => one.error)?.error?.message ?? null, tick = snap.dataUpdatedAt;
+    const failed = answers.find((one) => one.error)?.error?.message ?? null, tick = Math.max(snap.dataUpdatedAt, inbox.dataUpdatedAt, brains.dataUpdatedAt);
     // What was read before the window came here may have changed unheard.
     if (!snap.data || !inbox.data || !brains.data || !state.data || !nodes.data || answers.some((one) => one.dataUpdatedAt < since)) return (shown = { ws: null, failed, tick });
     const tasks = new Map((snap.data.snapshot?.runs ?? []).flatMap((r) => r.tasks).map((t) => [t.task_id, t]));
@@ -88,7 +88,7 @@ export function useWorkspace(of: string | null) {
       if (!of && STEPS.includes(sent?.event ?? "")) return; // the list of projects shows no steps
       const said = stepOf(sent?.data);
       if (said) report(said, late);
-      if (!STEPS.includes(sent?.event ?? "")) { step = false; readSoon(["tailnet"]); readSoon(["projects"]); }
+      if (!STEPS.includes(sent?.event ?? "")) { step = false; readSoon(["tailnet"]); readSoon(["projects"]); if (of) readSoon(["pull-requests", of]); }
       if (sent?.event === "project.changed") void readNow(); // its name or its places: that shows in many parts of the page
       if (!document.hidden) soon.ask();
     }, setLinked);

@@ -35,7 +35,7 @@ from ma_worker.brain_turns import AGY_TURN_NOTE, TurnTranscript, code_prompt, re
 from ma_worker.cli_install import InstallSteps
 from ma_worker.code_transfers import CodeWait
 from ma_worker.discovery import discover_host_tools, probe_host_environment
-from ma_worker.env_lock import write_env_lock_context
+from ma_worker.env_lock import granted_envs, write_env_lock_context
 from ma_worker.env_log import command_text, log_dir_for_policy
 from ma_worker.env_mcp import env_out_of_reach, probe_env_from_worker
 from ma_worker.env_probe import codex_sandbox_reads_commits, codex_sandbox_reads_file
@@ -140,21 +140,23 @@ class WorkerDiagnostics:
         target_cfg.write_text(merged, encoding="utf-8")
         return target_cfg
 
-    def _agent_holds_env(self, agent_id: str) -> bool:
+    def _agent_holds_env(self, agent_id: str, project_id: str) -> bool:
+        """Whether a task of this project has an Env that `agent_id` can use from here."""
         if not agent_id or not self.env_policy_path.is_file():
             return False
         try:
             policy = json.loads(self.env_policy_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
-        agent_envs = policy.get("agent_envs") if isinstance(policy, dict) else None
-        return isinstance(agent_envs, dict) and any(not env_out_of_reach(env, policy) for env in agent_envs.get(agent_id) or [])
+        return isinstance(policy, dict) and any(
+            not env_out_of_reach(env, policy) for env in granted_envs(policy, agent_id, project_id)
+        )
 
     def _env_mcp_for_agent(
-        self, agent_id: str, *, worktree: Path | None = None, lock_context: Path | None = None,
+        self, agent_id: str, project_id: str, *, worktree: Path | None = None, lock_context: Path | None = None,
     ) -> EnvMcpServer | None:
-        """The per-task `ma-env` launch spec when `agent_id` holds at least one Env on this Worker, else None (B63)."""
-        if not self._agent_holds_env(agent_id):
+        """The per-task `ma-env` launch spec when `agent_id` holds an Env in the task's project, else None (B63)."""
+        if not self._agent_holds_env(agent_id, project_id):
             return None
         return env_mcp_server(
             self.env_policy_path.resolve(), agent_id=agent_id, worktree=worktree.resolve() if worktree else None,
@@ -162,14 +164,14 @@ class WorkerDiagnostics:
         )
 
     def _env_lock_context_for(
-        self, agent_id: str, *, task_id: str, lease_id: str, attempt_no: int | None = None,
-    ) -> Path | None:
-        """Env lock: the task's lock context file when its agent holds an Env here (`ma_worker/env_lock.py`)."""
-        if not self._agent_holds_env(agent_id):
-            return None
+        self, project_id: str, *, task_id: str, lease_id: str, attempt_no: int | None = None,
+    ) -> Path:
+        """The task's context file (`ma_worker/env_lock.py`), also when it has no Env: a `ma-env` registered globally
+        would otherwise take itself for a session outside a task, and offer the Envs of every project (B237)."""
         return write_env_lock_context(
             self.config.local_root,
             task_id=task_id,
+            project_id=project_id,
             lease_id=lease_id,
             hmac_secret=self._hmac_secret,
             attempt_no=attempt_no,

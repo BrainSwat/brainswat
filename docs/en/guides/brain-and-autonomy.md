@@ -83,7 +83,9 @@ Click the project's card, then "Settings":
 
 - **Files agents may not change:** a task that would touch them is refused. Tasks you hand out yourself are not limited by this.
 - **When quota runs out:** see [below](#use-less-quota).
-- Under "Advanced": **Longest a batch may take** (up to 48 hours, also for a batch that is running) and **Longest a task may take** (up to 2 hours, for tasks that start afterwards).
+- Under "Advanced": **Longest a batch may take** (up to 48 hours, also for a batch that is running) and **Longest a task may take** (30 minutes in a new project, up to 2 hours, for tasks that start afterwards).
+
+When a task ran out of time and is done again, it gets twice the time, up to 2 hours. The orchestrator can also set the time of a large task by itself.
 
 ## What it remembers
 

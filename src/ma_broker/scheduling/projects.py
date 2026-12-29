@@ -14,7 +14,7 @@ from typing import Any
 from ma_core.config import utc_now_iso
 from ma_core.messages import tr
 from ma_core.schemas import SchemaValidationError, validate_payload
-from ma_git.git_http_gateway import init_bare_repo
+from ma_git.git_http_gateway import configure_cross_platform_git_repo, init_bare_repo
 from ma_git.integration_export import EXPORT_BRANCH, IntegrationExportError, export_integration as push_integration
 from ma_git.uncommitted import LOOK_ENV, taken_commits
 from ma_worker import dir_import
@@ -143,6 +143,21 @@ class ProjectsMixin:
             )
         project = self.get_project(project_id)
         return {**project, "config": public_project_config(project["config"])}  # type: ignore[dict-item]
+
+    def configure_existing_project_repos(self) -> None:
+        """B228: give every existing project's bare repository the cross-platform Git settings, including foreground
+        automatic maintenance. A missing or unreadable repository is logged once and skipped, so the Broker still
+        starts and the other projects are still configured."""
+        for row in self.storage.query_all("SELECT project_id FROM projects"):
+            project_id = row["project_id"]
+            bare_path = self.config.bare_repos_dir / f"{project_id}.git"
+            if not (bare_path / "HEAD").is_file():
+                logger.warning("Project repository for %s is missing at %s; its Git settings were not applied", project_id, bare_path)
+                continue
+            try:
+                configure_cross_platform_git_repo(bare_path, is_bare=True)
+            except Exception as exc:  # noqa: BLE001 - one broken repository must not stop the Broker's start.
+                logger.warning("Could not configure Git settings for project %s at %s: %s", project_id, bare_path, exc)
 
     def get_github_pr(self, project_id: str) -> dict[str, Any]:
         """The project's GitHub PR settings as they take effect, where its pull requests go (`target`, F67) and

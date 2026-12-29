@@ -63,7 +63,7 @@ def state(_app: Any, answer: dict[str, Any]) -> dict[str, Any]:
         "inventory": {kind: [_pick(entity, _ENTITY) for entity in entities] for kind, entities in answer["inventory"].items()},
         "canvases": [{
             **_pick(canvas, ("id", "name")),
-            "cards": [_pick(card, ("entity_id", "kind", "x", "y")) for card in canvas.get("cards") or []],
+            "cards": [_pick(card, ("entity_id", "kind", "x", "y", "role")) for card in canvas.get("cards") or []],
             "edges": [_pick(edge, ("id", "source", "target", "permission", "direction")) for edge in canvas.get("edges") or []],
         } for canvas in answer["canvases"]],
         "_computed": _pick(answer["_computed"], ("revision",)),

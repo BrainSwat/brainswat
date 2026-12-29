@@ -48,6 +48,45 @@ def test_base_repo_logs_failure_to_discover_an_empty_remotes_head(tmp_path, capl
     assert "Could not update origin/HEAD for empty" in caplog.text
 
 
+def test_existing_merge_clone_gets_foreground_maintenance_settings(tmp_path):
+    """B228: a merge clone that predates the settings is configured before its next fetch."""
+    bare = init_bare_repo(tmp_path / "bare", "mergetest", seed_initial_commit=True)
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(bare), str(work)], check=True, capture_output=True)
+    (work / "change.txt").write_text("merged\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(work), "add", "change.txt"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(work), "-c", "user.name=W", "-c", "user.email=w@local", "commit", "-q", "-m", "change"],
+        check=True, capture_output=True,
+    )
+    task_branch = "agent/mergetest/t-1/codex-a1"
+    subprocess.run(["git", "-C", str(work), "push", "-q", "origin", f"HEAD:{task_branch}"], check=True, capture_output=True)
+
+    remote_clones_dir = tmp_path / "clones"
+    clone = remote_clones_dir / "mergetest"
+    clone.parent.mkdir(parents=True)
+    subprocess.run(["git", "clone", "-q", str(bare), str(clone)], check=True, capture_output=True)
+    for key in ("gc.autoDetach", "maintenance.autoDetach"):
+        subprocess.run(["git", "-C", str(clone), "config", "--unset", key], check=False, capture_output=True)
+        assert subprocess.run(["git", "-C", str(clone), "config", "--get", key], capture_output=True).returncode != 0
+
+    outcome = accept_and_merge_branch(
+        remote_clones_dir=remote_clones_dir,
+        bare_repo_path=bare,
+        project_id="mergetest",
+        task_branch=task_branch,
+        task_id="t-1",
+        agent_id="codex",
+        title="task",
+    )
+    assert outcome.merged, outcome.error_message
+    for key in ("gc.autoDetach", "maintenance.autoDetach"):
+        value = subprocess.run(
+            ["git", "-C", str(clone), "config", "--get", key], check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        assert value == "false"
+
+
 @pytest.mark.timing
 def test_brain_token_fetches_its_projects_and_never_pushes(tmp_path):
     """B103: a Brain on another machine reads task branches through the gateway with its own token, using the

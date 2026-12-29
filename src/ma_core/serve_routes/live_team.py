@@ -27,15 +27,15 @@ from ma_broker.scheduler import BrokerScheduler, StateConflictError
 from ma_core.config import BrokerConfig
 from ma_core.messages import current_lang, localize, msg, tr, use_lang
 from ma_core.serve_routes._support import (
-    _publish_brain_instructions, _publish_canvas_policies, _require_registered_project, operator_task_language,
-    planner_refusal, project_card_entity, queue_brain_activation,
+    _publish_brain_instructions, _publish_canvas_policies, _require_registered_project, brain_projects_from_canvases,
+    operator_task_language, planner_refusal, project_card_entity, queue_brain_activation,
 )
 from ma_core.serve_routes.live_source_imports import TEAM_WAITS_KEY, _load as import_job
 from ma_studio.auto_team import (
-    PLANNER_CLI, TeamPlan, add_members, copy_team, governing_team, let_plan, offers, place_team, plan_team, stop_planning,
-    suggest_verification,
+    PLANNER_CLI, TeamPlan, add_members, copy_team, governing_team, let_plan, offers, place_team, plain_executors, plan_team,
+    stop_planning, suggest_verification,
 )
-from ma_studio.models import StudioStore
+from ma_studio.models import StudioStore, resolve_project_canvases
 from ma_studio.sync_engine import is_brain_agent
 from ma_worker.harness import fits_this_computer
 
@@ -300,6 +300,8 @@ def register_live_team_routes(
             finally:
                 if not connected and home is None:  # its token may be there, or still on the way
                     sched.stand_down_brain(brain_id)
+        elif known["turn_executor"] and known["driver_state"] == "CIRCUIT_OPEN":
+            sched.wake_brain(brain_id)  # it had stopped: switching it on again is asking it to try again (B230)
         _publish_canvas_policies(store.get_state(), sched)
         _publish_brain_instructions(store.get_state(), sched)
         return None
@@ -328,9 +330,10 @@ def register_live_team_routes(
 
     @app.put("/api/live/projects/{project_id}/planner")
     async def live_set_planner(project_id: str, body: PlannerRequest) -> dict[str, Any]:
-        """Let an agent of the project's team plan, or make a planner a plain executor. A new planner is activated
-        before this answers. A run stays with the planner that started it, so one with open runs cannot step back. One on
-        another computer that steps back everywhere also loses its token (`sync_brain_projects`)."""
+        """Let an agent of the project's team plan, or make a planner a plain executor, on the canvas of this
+        project only (B236). A new planner is activated before this answers. A run stays with the planner that started it,
+        so one with open runs in a project of this canvas cannot step back. One on another computer that plans on no canvas
+        any more also loses its token (`sync_brain_projects`)."""
         _require_registered_project(app, project_id, code=False)
         if (jobs.get(project_id) or {}).get("stage") in ("starting_agents", "connecting_planner") or project_id in switching:
             raise HTTPException(status_code=409, detail=tr("team.busy"))
@@ -352,12 +355,16 @@ def register_live_team_routes(
                 for agent_id in on_canvas & set(agents)
             ):
                 raise HTTPException(status_code=409, detail=tr("team.last_planner"))
-            if sched.open_runs_of_brain(brain_id):
+            covers = {project for project, governed_by in resolve_project_canvases(state).items() if governed_by == canvas["id"]}
+            if sched.open_runs_of_brain(brain_id, covers):
                 raise HTTPException(status_code=409, detail=tr("team.planner_has_runs", agent=name))
-            store.mutate(lambda draft: stop_planning(draft, body.agent_id))
-            _publish_canvas_policies(store.get_state(), sched)
-            _publish_brain_instructions(store.get_state(), sched)
-            if brain_id in sched.joined_brains():  # publishing does it, unless a canvas does not compile
+            store.mutate(lambda draft: stop_planning(draft, canvas["id"], body.agent_id))
+            state = store.get_state()
+            _publish_canvas_policies(state, sched)
+            _publish_brain_instructions(state, sched)
+            # Publishing does it, unless a canvas does not compile. Work it still has elsewhere is finished first.
+            if (brain_id in sched.joined_brains() and not sched.open_runs_of_brain(brain_id)
+                    and not brain_projects_from_canvases(state, {brain_id: body.agent_id})[brain_id]):
                 sched.stand_down_brain(brain_id)
             return {"agent_id": body.agent_id, "plans": False}
 
@@ -366,23 +373,10 @@ def register_live_team_routes(
             raise HTTPException(status_code=409, detail=refusal["text"])
         assert node is not None and executor_type is not None
         home = app.state.embedded_worker.config.local_root / "brains" / body.agent_id if here else None
-        role = entity.get("role") or "auto"
-        edges = {edge["id"] for edge in canvas["edges"]}
-
-        def undo(draft: dict[str, Any]) -> None:
-            for agent in draft["inventory"]["agents"]:
-                if agent["id"] == body.agent_id:
-                    agent["role"] = role
-            for item in draft["canvases"]:
-                if item["id"] == canvas["id"]:
-                    item["edges"] = [
-                        edge for edge in item["edges"] if edge["id"] in edges or edge["source"] != body.agent_id
-                        or edge["permission"] != "delegate"
-                    ]
 
         switching.add(project_id)
         try:
-            store.mutate(lambda draft: let_plan(draft, canvas["id"], body.agent_id))
+            undo = store.mutate(lambda draft: let_plan(draft, canvas["id"], body.agent_id))
             try:
                 reason = await connect_planner(
                     project_id, {"agent_id": body.agent_id, "name": name, "executor_type": executor_type},
@@ -392,6 +386,7 @@ def register_live_team_routes(
                 reason = str(exc)[:300]
             if reason is not None:
                 store.mutate(undo)
+                _publish_canvas_policies(store.get_state(), sched)  # the activation may have given it this project already
                 raise HTTPException(status_code=409, detail=tr("team.planner_failed", agent=name, reason=reason))
         finally:
             switching.discard(project_id)
@@ -459,7 +454,7 @@ def register_live_team_routes(
         plan = plan_team(
             sched.with_free_names(node["node_id"], node["discovered_tools"]), node["configured_executors"] or node["executors"],
             include_mock=bool(body and body.include_mock), agreed=agreed,
-            executor_only=frozenset(a["id"] for a in state["inventory"]["agents"] if a.get("role") == "worker"),
+            executor_only=plain_executors(state),
         )
         if not plan.members:
             raise HTTPException(status_code=409, detail={

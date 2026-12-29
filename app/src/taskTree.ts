@@ -1,6 +1,6 @@
 // The tasks of a conversation as trees: which cards of the talk a tree stands for, which notes it takes in, and what it tells
 // about each task. No words, no React and no requests here; how a state looks and what it is called is in `stages.ts`.
-import { CHECKS_FAILED, OPEN_RUN, isGone, mergesNothing, phase, type Phase } from "./flow";
+import { CHECKS_FAILED, OPEN_RUN, inStep, isGone, mergesNothing, phase, type Phase } from "./flow";
 import type { FeedCard, InboxItem, Level, Run, Task, TaskLine } from "./types";
 
 /** What happened to a task before it got where it stands: an attempt that failed, work sent back, a permission given. */
@@ -134,6 +134,54 @@ export function kept(row: Row): Past | null {
   return before.at(-1) ?? null;
 }
 export const byChecks = (past: Past): boolean => CHECKS_FAILED.includes(past.status ?? "");
+
+/** The words of a row for where its task stands; `waits`: they say what it waits for, with names and times that change by themselves. */
+export interface Said { is: string; text: string; waits: boolean }
+/** How often they changed before the operator's eyes. Every new number plays once; 0 is simply there. */
+export function turns(was: (Said & { n: number }) | null, now: Said, unseen: boolean): number {
+  if (!was) return 0;
+  if (was.waits && now.waits ? was.is === now.is : was.text === now.text) return was.n;
+  return unseen ? 0 : was.n + 1;
+}
+
+/** The two readings a row's words come from: the workspace (`ws`, a clock time) and the conversation's feed (`feed`, a counter,
+ *  with `feedAt` as its clock time). `cutWs` and `cutFeed` mark what was read before a disconnect or a gap: until a word has seen
+ *  both sides past those cuts, any change is shown directly without its entrance animation. */
+export interface Readings { ws: number; feed: number; feedAt: number; lost: boolean; cutWs: number; cutFeed: number }
+export const NO_READINGS: Readings = { ws: 0, feed: 0, feedAt: 0, lost: false, cutWs: -1, cutFeed: -1 };
+
+/** Notes the latest workspace reading (`ws`) and whether the connection is currently lost (`lost`). */
+export function noteWorkspace(state: Readings, ws: number, lost: boolean): Readings {
+  const nextWs = Math.max(state.ws, ws);
+  if (lost) {
+    const cutWs = Math.max(state.cutWs, nextWs);
+    const cutFeed = Math.max(state.cutFeed, state.feed);
+    return nextWs === state.ws && state.lost && cutWs === state.cutWs && cutFeed === state.cutFeed
+      ? state : { ...state, ws: nextWs, lost: true, cutWs, cutFeed };
+  }
+  const gap = state.ws > 0 && ws > state.ws && !inStep(state.ws, ws);
+  const cutWs = gap ? Math.max(state.cutWs, state.ws) : state.cutWs;
+  const cutFeed = gap && (state.feedAt === 0 || state.feedAt <= (state.ws + ws) / 2) ? Math.max(state.cutFeed, state.feed) : state.cutFeed;
+  return nextWs === state.ws && !state.lost && cutWs === state.cutWs && cutFeed === state.cutFeed
+    ? state : { ...state, ws: nextWs, lost: false, cutWs, cutFeed };
+}
+
+/** Notes a completed feed reading (`feed` counter and `feedAt` clock time). */
+export function noteFeed(state: Readings, feed: number, feedAt: number): Readings {
+  if (feed <= state.feed) return state;
+  if (state.lost) return { ...state, feed, feedAt, cutFeed: Math.max(state.cutFeed, feed) };
+  const gap = state.feedAt > 0 && feedAt > state.feedAt && !inStep(state.feedAt, feedAt);
+  const cutFeed = gap ? Math.max(state.cutFeed, state.feed) : state.cutFeed;
+  const cutWs = gap && (state.ws === 0 || state.ws <= (state.feedAt + feedAt) / 2) ? Math.max(state.cutWs, state.ws) : state.cutWs;
+  return { ...state, feed, feedAt, cutWs, cutFeed };
+}
+
+/** Resets the feed side when switching conversations, keeping the workspace state. */
+export const resetFeed = (state: Readings): Readings => ({ ...state, feed: 0, feedAt: 0, cutFeed: state.lost ? 0 : -1 });
+
+/** Whether a disconnect or reading gap happened since a word rendered at `seen`, before both sources caught up. */
+export const wasBroken = (seen: { ws: number; feed: number }, now: Readings): boolean =>
+  now.lost || seen.ws <= now.cutWs || seen.feed <= now.cutFeed;
 
 /** More tasks than this: the ones that need no look stand together. */
 export const LIMIT = 8;

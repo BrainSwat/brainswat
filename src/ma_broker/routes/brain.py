@@ -406,6 +406,7 @@ def register_brain(
                 from_base=payload.get("from_base", False),
                 spec_patch=payload.get("spec_patch"),
                 permission_level=payload.get("permission_level"),  # a request: only Studio's routes may grant one
+                timeout_sec=payload.get("timeout_sec"),
             )
         except PolicyViolationError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc

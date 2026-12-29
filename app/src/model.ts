@@ -6,12 +6,12 @@ import { permissionHeadline } from "./permissionText";
 import { isRefused, signInNeed, signedOutText } from "./signIn";
 import { PLANNING_SAYS } from "./stages";
 import { requestText } from "./tailnetText";
-import type { Brings, Account, Brain, Entity, InboxItem, Project, QuotaWindow, Run, Task, Worker, MachineNode } from "./types";
+import type { Brings, Account, Brain, Canvas, Entity, InboxItem, Project, QuotaWindow, Run, Task, Worker, MachineNode } from "./types";
 import { trouble, troubleNow } from "./workbuddy";
 
 export { OPEN_RUN, RUNNING, openRuns } from "./flow";
 export type Tone = "idle" | "run" | "wait" | "ok" | "off";
-export interface Line { tone: Tone; text: string; /** The reason, where there is no room for it. */ why?: string }
+export interface Line { tone: Tone; text: string; /** The reason, where there is no room for it. */ why?: string; taskId?: string }
 
 /** What a window has left now: a reset that has passed filled it again. */
 /** "5h", "weekly", "Gemini weekly", "300m" as the agents report them, in words. */
@@ -33,10 +33,26 @@ export function tightestWindow(account: Account | undefined): QuotaWindow | null
   return all.length ? low(all) : null;
 }
 
-/** Plans for the projects of its canvas: activated, and not made a plain executor since. */
-export function plansNow(entity: Entity, brains: Brain[]): boolean {
-  return entity.kind === "agent" && entity.role !== "worker" && brains.some((b) => b.brain_id === entity.brain_id && !b.revoked_at && !b.stood_down);
+/** Whether its role on this canvas is to plan, by the server's rule (`is_brain_agent`): what its card says, else the agent
+ *  itself; where neither does, Claude Code plans, and whoever has a line to hand work to another agent. */
+function roleIsPlanner(entity: Entity, canvas: Canvas | null): boolean {
+  const role = canvas?.cards.find((c) => c.entity_id === entity.id)?.role || entity.role;
+  if (role === "brain" || role === "worker") return role === "brain";
+  if (entity.provider?.type === "claude_code") return true;
+  const other = (id: string) => id !== entity.id && Boolean(canvas?.cards.some((c) => c.kind === "agent" && c.entity_id === id));
+  return Boolean(canvas?.edges.some((e) => ["delegate", "peer", "review-only"].includes(e.permission)
+    && ((e.source === entity.id && other(e.target)) || (e.target === entity.id && e.direction === "bidirectional" && other(e.source)))));
 }
+
+/** Plans for the projects of this canvas: activated, and not a plain executor there. */
+export function plansNow(entity: Entity, brains: Brain[], canvas: Canvas | null): boolean {
+  return entity.kind === "agent" && roleIsPlanner(entity, canvas) && brains.some((b) => b.brain_id === entity.brain_id && !b.revoked_at && !b.stood_down);
+}
+
+/** The planner an agent's card tells of. One that is a plain executor here is told of only while its last turn for this project still runs. */
+export const plannerOf = (entity: Entity | undefined, brains: Brain[], canvas: Canvas | null, projectId: string): Brain | undefined =>
+  entity && brains.find((b) => b.brain_id === entity.brain_id && !b.revoked_at
+    && ((b.turn && (b.turn.project_id ?? projectId) === projectId) || plansNow(entity, brains, canvas)));
 
 /** The other computer an agent is on; null for one on this computer. */
 export const elsewhere = (nodeId: string | undefined, nodes: MachineNode[]): string | null => (nodes.some((n) => n.node_id === nodeId && !n.is_embedded) ? nodeId! : null);
@@ -152,10 +168,10 @@ export function agentCard(
   if (trouble) lines.push(trouble);
   const does = planning(brain, projectId);
   if (does) lines.push({ tone: "run", text: PLANNING_SAYS[does]() });
-  for (const task of tasks.filter((t) => RUNNING.includes(t.status))) lines.push({ tone: "run", text: task.title });
+  for (const task of tasks.filter((t) => RUNNING.includes(t.status))) lines.push({ tone: "run", text: task.title, taskId: task.task_id });
   const settled = new Set(items.map((item) => item.task_id));
   for (const task of tasks.filter((t) => t.status === "IN_REVIEW" && !settled.has(t.task_id))) {
-    lines.push({ tone: "run", text: T(`${task.title}，等规划者审查`, `${task.title}: waits for the orchestrator's review`) });
+    lines.push({ tone: "run", text: T(`${task.title}，等规划者审查`, `${task.title}: waits for the orchestrator's review`), taskId: task.task_id });
   }
   // One line for one quota limit, with the next step beside it.
   const queued = tasks.filter((t) => t.status === "QUEUED" && !settled.has(t.task_id));

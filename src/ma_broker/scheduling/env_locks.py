@@ -63,21 +63,15 @@ class EnvLocksMixin:
             raise StateConflictError(f"Lease '{lease_id}' is no longer ACTIVE ({row['status']})")
         return dict(row)
 
-    def _env_lock_policy(self, env_id: str, agent_id: str) -> tuple[bool, bool]:
-        """`(authorized, exclusive_only)` for `agent_id` on `env_id`, over every project's policy (as the Worker's
-        env policy unions them)."""
-        authorized = exclusive_only = False
-        for row in self.storage.query_all("SELECT policy_json FROM topology_policies"):
-            policy = self.storage.loads(row["policy_json"], {}) or {}
-            env = (policy.get("envs") or {}).get(env_id)
-            if isinstance(env, dict) and env.get("exclusive_only"):
-                exclusive_only = True
-            for item in (policy.get("agent_envs") or {}).get(agent_id) or []:
-                if isinstance(item, dict) and str(item.get("id") or "") == env_id:
-                    authorized = True
-                    if item.get("exclusive_only"):
-                        exclusive_only = True
-        return authorized, exclusive_only
+    def _env_lock_policy(self, env_id: str, lease: dict[str, Any]) -> tuple[bool, bool]:
+        """`(authorized, exclusive_only)` for the lease's agent on `env_id`, in the project of the lease's task only."""
+        _, policy = self._policy_of_lease(lease)
+        held = [
+            item for item in (policy.get("agent_envs") or {}).get(lease["agent_id"]) or []
+            if isinstance(item, dict) and str(item.get("id") or "") == env_id
+        ]
+        card = (policy.get("envs") or {}).get(env_id)
+        return bool(held), any(env.get("exclusive_only") for env in [*held, card] if isinstance(env, dict))
 
     def _prune_env_locks_in_tx(self, conn: Connection, now_ts: float, env_id: str | None = None) -> list[str]:
         """Delete rows past their lease or whose task lease is gone or no longer ACTIVE, but for a relayed command.
@@ -119,9 +113,9 @@ class EnvLocksMixin:
             raise ValueError("hold_id and env_id are required")
         now = time.time() if now_ts is None else now_ts
         lease = self.env_lock_lease(task_id=task_id, lease_id=lease_id)
-        authorized, exclusive_only = self._env_lock_policy(env_id, lease["agent_id"])
+        authorized, exclusive_only = self._env_lock_policy(env_id, lease)
         if not authorized:
-            raise PolicyViolationError(f"Agent '{lease['agent_id']}' holds no access to env '{env_id}'")
+            raise PolicyViolationError(f"Agent '{lease['agent_id']}' holds no access to env '{env_id}' in this task's project")
         if exclusive_only:
             mode = "exclusive"
         with self.storage.transaction() as conn:

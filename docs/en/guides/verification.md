@@ -14,7 +14,7 @@ What is recognised: `test` in `package.json`, settings of pytest or test files w
 
 - One command per line, the fast ones first: when one fails, the rest do not run.
 - Each line is one program with its arguments. `&&`, pipes and `>` are refused; put such steps into a script of the project and name the script here.
-- Write plain `python`, not a full path.
+- Write plain `python`, not a full path. Which one that is: see [Which Python is used](#which-python-is-used).
 - Run a command yourself before you rely on it: a wrong one wastes a whole round of quota.
 - The commands run on the agent's computer with your permissions, not in a sandbox.
 - Each may run for 5 minutes. To change that, open "Advanced" → "Longest each check command may run".
@@ -47,6 +47,18 @@ Enter the commands that install them under "Advanced" → "Prepare the environme
 - To add a dependency, commit that change first and hand out the work that needs it afterwards: the environment is not prepared again during a task.
 - When preparing fails, that is not a failed attempt.
 - Install runtimes such as Node on the computer yourself.
+
+## Which Python is used
+
+`python` is the same one for the agent and for the check commands, chosen in this order:
+
+1. The one that "Prepare the environment first" has set up.
+2. Your own: the one that `python` starts in your terminal. If you only have `python3`, that is used, and you still write `python`.
+3. If there is neither, the one that comes with BrainSwat, which has none of your project's dependencies.
+
+If you run BrainSwat from its source and its own environment has pytest, step 2 uses that environment.
+
+When a check says that pytest is missing, its output names the Python that was used. Install pytest there, or set "Prepare the environment first". A `.venv` in the project's folder is not used by itself. If you have just installed Python and BrainSwat does not use it, restart BrainSwat.
 
 ## Variables your checks need
 

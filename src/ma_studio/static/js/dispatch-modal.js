@@ -46,7 +46,7 @@ function getDispatchBrainCandidates(projectId) {
     const roleInfo = typeof getCanvasAgentRoleInfo === "function"
       ? getCanvasAgentRoleInfo(agent)
       : { isBrain: agent.role === "brain", brainReady: Boolean(agent.brain_ready), downstreamIds: [] };
-    if (!roleInfo.isBrain && agent.role !== "brain") continue;
+    if (!roleInfo.isBrain) continue;
     const liveBrain = typeof liveBrainForAgent === "function" ? liveBrainForAgent(agent) : null;
     const activated = Boolean(roleInfo.brainReady || (liveBrain && !liveBrain.revoked_at));
     const connectedToProject = projectCardIds.size > 0 && edges.some(

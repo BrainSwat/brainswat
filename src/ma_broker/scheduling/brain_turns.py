@@ -882,6 +882,8 @@ class BrainTurnsMixin:
             "brain_id": brain["brain_id"], "cli": brain["turn_executor"], "workdir": brain["managed_workdir"],
             "session_id": session_id, "timeout_sec": BRAIN_TURN_TIMEOUT_SEC, "last_event_seq": cursor,
             "event_seqs": [evt["seq"] for evt in shown],
+            # Whose grants count for the turn's Env tools (B237). None: it is about no single project, so nobody's do.
+            "turn_project": turn_project,
             # F55: events after this one happened during the turn (its `reply_to_operator` calls).
             "event_mark": int(conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]),
             "prompt": brain_turn_prompt(

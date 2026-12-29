@@ -14,7 +14,7 @@ The measure for the first full release: **three people who have never used it ge
 
 Most of this is built and has to be tried in the real world:
 
-- **Windows:** installing, updating and removing it on a computer without developer tools; a real task with Codex and with Claude Code; a goal followed to its delivery on Windows 11; starting by itself after a restart; the permission levels, which were measured on Linux only.
+- **Windows:** installing, updating and removing it on a computer without developer tools; a real task with Claude Code; starting by itself after a restart; the permission levels, which were measured on Linux only.
 - **macOS:** everything, by a person, above all on Apple silicon. The program for Intel has only run by itself on one of GitHub's Macs.
 - **Two real computers:** agents on two computers have worked together. Not tried yet: slow and broken connections, and upgrading the other computer.
 - **A real phone:** the workbench on an iPhone and on an Android phone.

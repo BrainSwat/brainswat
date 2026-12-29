@@ -8,9 +8,17 @@ import { fetchNewest, syncUrl } from "./newest";
 import { readNow } from "./query";
 import type { DeliverTab, Handover } from "./Review";
 import type { DeliveredPlace, JointDelivery, JointPlan, PlannedPlace, Source, SyncPlan } from "./types";
-import { Dialog, Icon, useSay } from "./ui";
+import { Dialog, Icon, safeHttps, useSay, type ToastLink } from "./ui";
 
 const title = (count: number) => (!count ? T("交付", "Deliver") : count === 1 ? T("交付到 1 个地方", "Deliver to 1 place") : T(`交付到 ${count} 个地方`, `Deliver to ${count} places`));
+
+/** Pull requests opened by a joint delivery, for the toast shown when the dialog was closed. */
+export function deliveredPrLinks(items: DeliveredPlace[]): ToastLink[] {
+  return items.flatMap((item) => {
+    const url = item.state === "DONE" ? safeHttps(item.pr_url) : null;
+    return url ? [{ label: item.pr_number ? `${item.folder} #${item.pr_number}` : item.folder, url }] : [];
+  });
+}
 
 function Planned({ item, newer }: { item: PlannedPlace; newer: boolean }) {
   const why = newer ? T("这里有新的改动，还没拿进来", "There are changes here that have not been fetched yet") : whyThere(item);
@@ -80,9 +88,15 @@ export function useJointDelivery(projectId: string | null, places: Source[], com
   const was = useRef(false);
   useEffect(() => {
     if (was.current && !going && now) {
-      void Promise.all([load(), refresh()]).catch(() => undefined);
+      void Promise.all([load(), refresh(), readNow(["pull-requests", projectId])]).catch(() => undefined);
       if (!open) {
-        say(now.status === "DELIVERED" ? stepOf("DELIVERED") : now.message ?? stepOf(now.status));
+        const prs = deliveredPrLinks(now.items);
+        const text = now.status === "DELIVERED"
+          ? prs.length === 1 ? T(`已交付，已开出 Pull Request ${prs[0]!.label}`, `Delivered; pull request ${prs[0]!.label} is open`)
+            : prs.length > 1 ? T(`已交付，已开出 ${prs.length} 个 Pull Request`, `Delivered; ${prs.length} pull requests are open`)
+              : stepOf("DELIVERED")
+          : now.message ?? stepOf(now.status);
+        say(text, prs.length ? { open: prs } : undefined);
         if (now.status === "DELIVERED" || now.status === "CANCELLED") setNow(null);
       }
     }
@@ -92,7 +106,7 @@ export function useJointDelivery(projectId: string | null, places: Source[], com
   const send = (path: string, body?: unknown) => {
     if (asking) return;
     setAsking(true); setError("");
-    api<{ delivery: JointDelivery }>(path, "POST", body).then(({ delivery }) => { if (here.current === url) { key.current = ""; setNow(delivery); if (!moving(delivery)) void Promise.all([load(), refresh()]).catch(() => undefined); } },
+    api<{ delivery: JointDelivery }>(path, "POST", body).then(({ delivery }) => { if (here.current === url) { key.current = ""; setNow(delivery); if (!moving(delivery)) void Promise.all([load(), refresh(), readNow(["pull-requests", projectId])]).catch(() => undefined); } },
       (err: Error) => { if (here.current === url) { setError(err.message); void load().catch(() => undefined); } }).finally(() => setAsking(false));
   };
   const start = () => { key.current ||= newKey(); send(`${url}/deliveries`, { idempotency_key: key.current }); };

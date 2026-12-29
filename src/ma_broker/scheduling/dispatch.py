@@ -20,7 +20,7 @@ from ma_broker.scheduling.common import (
     BRANCH_CAPABILITY, TASK_BRANCH_FIELDS, PolicyViolationError, StateConflictError, _parse_utc_dt, pin_branch,
 )
 from ma_broker.scheduling.progress import PROGRESS_STATUSES, progress_view, sanitize_progress, stall_warn_sec
-from ma_broker.scheduling.recovery import must_stay_clean
+from ma_broker.scheduling.recovery import must_stay_clean, task_timeout
 from ma_broker.scheduling.task_effort import TASK_MODEL_CAPABILITY, choose_effort
 from ma_broker.scheduling.task_permission import (
     ANSWERABLE, NO_REGISTRATION, WORKER_OUTDATED, is_outdated, put_level,
@@ -1017,6 +1017,10 @@ class DispatchMixin:
                 amended = self._take_notes_along_in_tx(conn, row, spec, now_iso, events)  # stores the spec again
                 # Only what the Worker gets, from here on. It gets the level beside the spec, like the effort below; a
                 # task the ceiling lowered to `read` starts like any read-only one.
+                timeout = task_timeout(spec, guardrails, row["extended_timeout_sec"])
+                conn.execute("UPDATE attempts SET timeout_sec = ? WHERE attempt_id = ?", (timeout, attempt_id))
+                if timeout != task_timeout(spec, guardrails):
+                    spec["execution_limits"] = {**spec.get("execution_limits", {}), "timeout_sec": timeout}
                 requested = level_of(spec)
                 put_level(spec, level)
                 del spec["permission_level"]

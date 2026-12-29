@@ -12,13 +12,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterator
+from typing import Any, AsyncIterator, Iterable, Iterator
 
 from ma_core.permission_levels import EDIT, EDIT_NET, FULL, READ, rank
 from ma_core.usage import USAGE_INT_KEYS, add_usage  # noqa: F401  (re-exported for adapters)
 from ma_git.worktree_manager import TASK_TMP_DIR
 from ma_worker.adapters.account import ExecutorAccount, account_result
-from ma_worker.env_lock import ENV_LOCK_CONTEXT_VAR, MAX_COMMAND_SEC, MAX_WAIT_SEC
+from ma_worker.env_lock import ENV_LOCK_CONTEXT_VAR, ENV_PROJECT_VAR, MAX_COMMAND_SEC, MAX_WAIT_SEC
 from ma_worker.env_transfer import ENV_WORKTREE_VAR
 from ma_worker.harness import prepend_worker_python
 from ma_worker.project_prepare import CACHE_ENV
@@ -290,6 +290,20 @@ ENV_MCP_NO_PROXY = "127.0.0.1,localhost,100.64.0.0/10"
 ENV_MCP_TOOL_TIMEOUT_SEC = MAX_WAIT_SEC + MAX_COMMAND_SEC + 60
 
 
+_FOR_CMD = re.compile(r'["&|<>^%!()\x00-\x1f\x7f]')
+
+
+def toml_text(value: str) -> str:
+    """A string for Codex's `-c key=value`, without the characters that `cmd.exe` acts on (B231). npm installs Codex as a
+    `codex.cmd`; Windows runs that through `cmd.exe`, which does not know `\\"` as a quote inside an argument, so it took a
+    `|` in the value for a pipe and ran what followed. TOML has another spelling for every character."""
+    return '"' + _FOR_CMD.sub(lambda found: f"\\u{ord(found[0]):04X}", value.replace("\\", "\\\\")) + '"'
+
+
+def toml_list(values: Iterable[str]) -> str:
+    return "[" + ", ".join(map(toml_text, values)) + "]"
+
+
 @dataclass(frozen=True)
 class EnvMcpServer:
     """How to launch the Worker-local `ma-env` MCP server. Built once (`env_mcp_server`) and rendered per CLI.
@@ -305,18 +319,13 @@ class EnvMcpServer:
 
     def codex_overrides(self) -> list[str]:
         """`-c key=value` pairs for `codex exec`, with values encoded as TOML."""
-
-        def toml_value(value: str | list[str]) -> str:
-            # JSON's ASCII mode can emit surrogate pairs, which TOML rejects. TOML also requires DEL to be escaped.
-            return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
-
         prefix = f"mcp_servers.{self.name}"
-        env_table = "{" + ", ".join(f"{toml_value(k)} = {toml_value(v)}" for k, v in self.env) + "}"
+        env_table = "{" + ", ".join(f"{toml_text(k)} = {toml_text(v)}" for k, v in self.env) + "}"
         values = [
-            f"command={toml_value(self.command)}",
-            f"args={toml_value(list(self.args))}",
+            f"command={toml_text(self.command)}",
+            f"args={toml_list(self.args)}",
             f"env={env_table}",
-            f"env_vars={toml_value(['MA_AGENT_ID', 'PATH', 'HOME', 'USER'])}",
+            f"env_vars={toml_list(['MA_AGENT_ID', 'PATH', 'HOME', 'USER'])}",
             'default_tools_approval_mode="approve"',
             # A call may wait for the Env lock, then run a long command or transfer (they stop themselves before this).
             f"tool_timeout_sec={ENV_MCP_TOOL_TIMEOUT_SEC}",
@@ -368,15 +377,15 @@ class ExecutionInvocation:
     output_summary_path: Path
     artifact_dir: Path
     sandbox_mode: str = "workspace-write"
-    timeout_sec: int = 1200
+    timeout_sec: int = 1800
     title: str = ""
     resume_session_id: str = ""
     followup_prompt: str = ""
     task_spec: dict[str, Any] = field(default_factory=dict)
-    # Set only when the task's agent holds at least one Env on this Worker (B63).
+    # Set only when the task's agent holds at least one Env in the task's project (B63, B237).
     env_mcp: EnvMcpServer | None = None
-    # Env lock: the task's lock context file (`ma_worker/env_lock.py`), also exported as MA_ENV_LOCK_CONTEXT for CLIs
-    # whose `ma-env` is registered globally.
+    # The task's project and lease for `ma-env` (`ma_worker/env_lock.py`), also exported as MA_ENV_LOCK_CONTEXT for CLIs
+    # whose `ma-env` is registered globally. The Worker sets it for every task.
     env_lock_context: Path | None = None
     # F59: the project's prepared environment (cache variables, and its python once it exists), as the Harness uses.
     project_env: dict[str, str] = field(default_factory=dict)
@@ -634,20 +643,21 @@ class ExecutorAdapter(ABC):
         return invocation.reasoning_effort or self.reasoning_effort
 
     def own_env(self) -> dict[str, str]:
-        hidden = LOCAL_SECRET_VARS if self.guest else ()
+        hidden = (ENV_PROJECT_VAR, *(LOCAL_SECRET_VARS if self.guest else ()))
         return {**{name: value for name, value in os.environ.items() if name not in hidden}, "MA_AGENT_ID": self.agent_id}
 
     def _launch_env(self, invocation: ExecutionInvocation | None = None) -> dict[str, str]:
-        env = prepend_worker_python(self.own_env())
+        prepared = invocation.project_python if invocation is not None and invocation.project_env else ""
+        env = prepend_worker_python(self.own_env(), interpreter=sys.executable if prepared else None)
         env.pop(ENV_LOCK_CONTEXT_VAR, None)
         env.pop(ENV_WORKTREE_VAR, None)
-        if invocation is not None and invocation.env_lock_context is not None:  # the agent holds an Env
+        if invocation is not None and invocation.env_lock_context is not None:
             env[ENV_LOCK_CONTEXT_VAR] = str(invocation.env_lock_context)
             env[ENV_WORKTREE_VAR] = str(invocation.worktree_path.resolve())
         if invocation is not None and invocation.project_env:
             env.update(invocation.project_env)
-            if invocation.project_python:
-                prepend_worker_python(env, interpreter=invocation.project_python)
+            if prepared:
+                prepend_worker_python(env, interpreter=prepared)
         if invocation is not None and invocation.push_guard:
             env["GIT_CONFIG_PARAMETERS"] = with_git_settings(env.get("GIT_CONFIG_PARAMETERS", ""), invocation.push_guard)
         return env

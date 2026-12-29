@@ -25,8 +25,9 @@ from ma_worker.workspace_git import without_git_credential_helpers
 os.environ["GIT_CONFIG_PARAMETERS"] = without_git_credential_helpers(os.environ.get("GIT_CONFIG_PARAMETERS", ""))
 os.environ["GIT_TERMINAL_PROMPT"] = "0"
 os.environ["GCM_INTERACTIVE"] = "never"
-# Never inherit a task's env lock context; tests must not read the caller's current task lock.
+# Never inherit a task's env lock context or a turn's project; tests must not read the caller's current task lock.
 os.environ.pop("MA_ENV_LOCK_CONTEXT", None)
+os.environ.pop("MA_ENV_PROJECT", None)
 # Adapters under test read the developer's own CLI settings. Without this, a developer whose Claude Code or DeepSeek
 # Harness is signed in to DeepSeek would send the real key there with every probe. Nothing listens on this port.
 balance.API_ORIGIN = balance.PLATFORM_ORIGIN = "http://127.0.0.1:9"
@@ -55,11 +56,12 @@ def pytest_configure(config: pytest.Config) -> None:
         ceiling_parts.append(temp_root)
     env = pytest.MonkeyPatch()
     env.setenv("GIT_CEILING_DIRECTORIES", os.pathsep.join(ceiling_parts))
-    # The shared pytest-of-* directory can have ACLs from another Windows security context.
+    # The shared pytest-of-* directory can have ACLs from another Windows security context. Make the base temp
+    # directory itself short: on Windows, paths under a long worktree can exceed Git for Windows' path limit.
     if os.name == "nt" and config.getoption("basetemp") is None and not os.environ.get("PYTEST_DEBUG_TEMPROOT"):
-        pytest_temp = tempfile.TemporaryDirectory(prefix="ma-pytest-", ignore_cleanup_errors=True)
+        pytest_temp = tempfile.TemporaryDirectory(prefix="mp-", ignore_cleanup_errors=True)
         config.add_cleanup(pytest_temp.cleanup)
-        env.setenv("PYTEST_DEBUG_TEMPROOT", pytest_temp.name)
+        config.option.basetemp = pytest_temp.name
     config.add_cleanup(env.undo)
 
 

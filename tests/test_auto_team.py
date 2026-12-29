@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import socket
 import subprocess
@@ -202,12 +203,105 @@ def test_a_second_agent_plans_beside_the_first_and_steps_back():
     policy = compile_project_policies(state)["shop"]
     delegates = [(e["source"], e["target"]) for e in state["canvases"][0]["edges"] if e["permission"] == "delegate"]
     assert delegates == [("local-claude-1", "local-codex-1"), ("local-codex-1", "local-claude-1")]
-    assert policy and state["canvases"][0]["cards"] == before
-    stop_planning(state, "local-claude-1")
-    roles = {agent["id"]: agent["role"] for agent in state["inventory"]["agents"]}
+    places = [{key: value for key, value in card.items() if key != "role"} for card in state["canvases"][0]["cards"]]
+    assert policy and places == [{key: value for key, value in card.items() if key != "role"} for card in before]
+    stop_planning(state, state["canvases"][0]["id"], "local-claude-1")
+    roles = {card["entity_id"]: card["role"] for card in state["canvases"][0]["cards"] if card["kind"] == "agent"}
     assert roles == {"local-claude-1": "worker", "local-codex-1": "brain"}
     delegates = [e["source"] for e in state["canvases"][0]["edges"] if e["permission"] == "delegate"]
     assert delegates == ["local-codex-1"]
+
+
+def test_an_agent_plans_on_one_canvas_and_only_works_on_another(tmp_path, monkeypatch):
+    """B236: the switch changes the canvas of its project. The other canvas, its rights and its runs stay as they are."""
+    from fastapi.testclient import TestClient
+
+    from helpers import mock_executor, sample_project_cfg
+
+    app = create_unified_app(BrokerConfig(data_dir=tmp_path / "data", port=8634, network_mode="local"), auto_seed_project=False)
+    sched, store = app.state.scheduler, app.state.studio_store
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    for project_id in ("shop", "blog"):
+        sched.register_project(sample_project_cfg(project_id), seed_repo=True)
+    tokens = {name: sched.create_brain(name, name, ["shop", "blog"]) for name in ("local-claude-1", "local-codex-1")}
+    # As on a computer that joined this one: there a planner that plans nowhere any more loses its token.
+    sched.register_worker({
+        "schema_version": "1.0", "node_id": "pc", "host_os": "linux", "reported_at": utc_now_iso(),
+        "worker_capabilities": ["brain.own_folder"],
+        "executors": [{**mock_executor("local-codex-1"), "executor_type": "codex", "adapter_mode": "cli_exec"}],
+    })
+
+    def fill(state):
+        """As an older version saved it: both plan on both canvases, and no card has a role."""
+        for project_id in ("shop", "blog"):
+            entity = {**PROJECT, "id": f"dir-{project_id}", "project_id": project_id}
+            canvas_id = place_team(state, project_id=project_id, project_entity=entity, plan=plan_team([CLAUDE, CODEX], []), node_id="pc")
+            state["project_canvas"][project_id] = canvas_id
+            let_plan(state, canvas_id, "local-codex-1")
+        for canvas in state["canvases"]:
+            for card in canvas["cards"]:
+                card.pop("role", None)
+        for agent in state["inventory"]["agents"]:
+            agent.update(role="brain", brain_id=agent["id"], brain_ready=True)
+
+    store.mutate(fill)
+    _publish_canvas_policies(store.get_state(), sched)
+    with sched.storage.transaction() as conn:
+        conn.execute("UPDATE brains SET managed = 1, managed_node_id = 'pc'")
+
+    class Embedded:
+        config = type("C", (), {"node_id": "pc", "local_root": tmp_path / "w"})
+
+    app.state.embedded_worker = Embedded
+    monkeypatch.setattr(sched, "list_nodes_overview", lambda: [{
+        "node_id": "pc", "node_status": "ONLINE", "configured_executors": [{"agent_id": "local-codex-1", "executor_type": "codex"}],
+    }])
+
+    def canvas(project_id: str) -> dict:
+        state = store.get_state()
+        return next(item for item in state["canvases"] if item["id"] == state["project_canvas"][project_id])
+
+    def projects() -> list[str]:
+        return sorted(next(brain["project_ids"] for brain in sched.list_brains() if brain["brain_id"] == "local-codex-1"))
+
+    def put(project_id: str, plans: bool) -> int:
+        return client.put(f"/api/live/projects/{project_id}/planner", json={"agent_id": "local-codex-1", "plans": plans}).status_code
+
+    dispatch = lambda project_id: sched.get_topology_policy(project_id)["brain_dispatch"]  # noqa: E731
+    both = {"local-claude-1": ["local-codex-1"], "local-codex-1": ["local-claude-1"]}
+    blog, policy = canvas("blog"), sched.get_topology_policy("blog")
+    assert dispatch("shop") == both and projects() == ["blog", "shop"]
+    run_id = client.post("/api/v1/brain/runs", headers={"Authorization": f"Bearer {tokens['local-codex-1']}"},
+                         json={"project_id": "blog", "goal": "g", "autonomy": "full"}).json()["run_id"]
+    assert put("blog", False) == 409  # its run is here
+
+    assert put("shop", False) == 200
+    assert dispatch("shop") == {"local-claude-1": ["local-codex-1"]} and projects() == ["blog"]
+    assert canvas("blog") == blog and sched.get_topology_policy("blog") == policy and policy["brain_dispatch"] == both
+    assert sched.open_runs_of_brain("local-codex-1") == [run_id] and sched.resolve_brain_token(tokens["local-codex-1"])
+
+    assert put("shop", True) == 200
+    assert dispatch("shop") == both and projects() == ["blog", "shop"] and canvas("blog") == blog
+
+
+def test_beginning_to_plan_changes_no_other_canvas_and_can_be_taken_back():
+    """B236: also for a Claude Code without a role, which would plan wherever it stands once it has an identity."""
+    state = team_state()
+    state["canvases"][0]["cards"][1].pop("role")
+    state["inventory"]["agents"][0].pop("role")
+    assert state["canvases"][0]["cards"][1]["entity_id"] == state["inventory"]["agents"][0]["id"] == "local-claude-1"
+    state["canvases"][0]["edges"] = [edge for edge in state["canvases"][0]["edges"] if edge["permission"] != "delegate"]
+    state["project_canvas"]["shop"] = state["canvases"][0]["id"]
+    blog = {**PROJECT, "id": "dir-blog", "project_id": "blog"}
+    canvas_id = place_team(state, project_id="blog", project_entity=blog, plan=plan_team([CODEX, CLAUDE], []), node_id="pc")
+    roles = lambda: [  # noqa: E731
+        {card["entity_id"]: card.get("role") for card in canvas["cards"] if card["kind"] == "agent"} for canvas in state["canvases"]]
+    assert roles() == [{"local-claude-1": "worker", "local-codex-1": "worker"}, {"local-claude-1": "brain", "local-codex-1": "worker"}]
+    before = copy.deepcopy(state)
+    undo = let_plan(state, canvas_id, "local-codex-1")
+    assert roles()[0]["local-codex-1"] == "worker" and roles()[1]["local-codex-1"] == "brain"
+    undo(state)
+    assert state == before
 
 
 def test_changing_the_planner(tmp_path, monkeypatch):
@@ -250,14 +344,22 @@ def test_changing_the_planner(tmp_path, monkeypatch):
     after = client.get("/api/state").json()
     assert after["canvases"] == before
     assert {a["id"]: a["role"] for a in after["inventory"]["agents"]}["local-codex-1"] == "worker"
+    assert "local-codex-1" not in sched.get_topology_policy("shop")["brain_dispatch"]
 
     diag["status"] = "PASSED"
     monkeypatch.setattr(sched, "update_brain_config", lambda *a, **k: None)
     monkeypatch.setattr(sched, "set_brain_managed", lambda *a, **k: None)
     assert put("local-codex-1", True).json() == {"agent_id": "local-codex-1", "plans": True}
-    monkeypatch.setattr(sched, "open_runs_of_brain", lambda brain_id: ["run-1"])
+    # B230: one that had stopped tries again when it is switched off and on.
+    with sched.storage.transaction() as conn:
+        conn.execute("UPDATE brains SET managed = 1, turn_executor = 'codex', driver_state = 'CIRCUIT_OPEN' WHERE brain_id = 'local-codex-1'")
+    state = lambda: next(b["driver_state"] for b in sched.list_brains() if b["brain_id"] == "local-codex-1")  # noqa: E731
+    stalled = lambda: [i["kind"] for i in sched.get_operator_inbox("shop")["items"]]  # noqa: E731
+    assert (stalled(), put("local-codex-1", False).status_code, stalled(), state()) == (["brain_stalled"], 200, [], "CIRCUIT_OPEN")
+    assert (put("local-codex-1", True).status_code, state(), stalled()) == (200, "IDLE", [])
+    monkeypatch.setattr(sched, "open_runs_of_brain", lambda brain_id, project_ids=None: ["run-1"])
     assert "unfinished" in put("local-claude-1", False).json()["detail"]
-    monkeypatch.setattr(sched, "open_runs_of_brain", lambda brain_id: [])
+    monkeypatch.setattr(sched, "open_runs_of_brain", lambda brain_id, project_ids=None: [])
     assert put("local-claude-1", False).status_code == 200
 
 

@@ -69,6 +69,9 @@ def configure_cross_platform_git_repo(repo_dir: Path, *, is_bare: bool = False) 
         ("core.longpaths", "true"),
         ("core.autocrlf", "false"),
         ("merge.conflictstyle", _conflict_style()),
+        # B228: keep automatic maintenance in the foreground, so it cannot race the next merge that writes objects.
+        ("gc.autoDetach", "false"),
+        ("maintenance.autoDetach", "false"),
     ]
     if is_bare:
         settings.append(("http.receivepack", "true"))

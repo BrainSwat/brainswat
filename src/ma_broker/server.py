@@ -72,6 +72,10 @@ def create_broker_app(
         else:
             logger.info("Worker release available: %s", release.path.name)
 
+        # B228: existing project repositories get the foreground maintenance settings before any background loop can
+        # use them; each repository is handled on a thread so a slow disk does not block the server's event loop.
+        await asyncio.to_thread(sched.configure_existing_project_repos)
+
         stop_evt = asyncio.Event()
         reapers = (
             ("reap_expired_leases", sched.reap_expired_leases),

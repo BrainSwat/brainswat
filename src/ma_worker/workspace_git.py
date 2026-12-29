@@ -224,7 +224,10 @@ class GitWorkspace:
         env["MA_GIT_TOKEN"] = self._worker_token()
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GCM_INTERACTIVE"] = "never"
-        # The Broker's own host too: an older curl does not read the address range.
+        # The Broker's own host too: an older curl does not read the address range. And only one spelling: curl prefers
+        # `no_proxy`, so one that a shell exported would win over this (B229).
+        for name in [name for name in env if name.lower() == "no_proxy"]:
+            del env[name]
         env["NO_PROXY"] = f"127.0.0.1,localhost,100.64.0.0/10,{urlsplit(self.config.broker_url).hostname or ''}".rstrip(",")
         if platform.system().lower().startswith("win"):
             askpass = self.config.spool_dir / "git_askpass.cmd"

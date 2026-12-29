@@ -115,18 +115,24 @@ class EnvCallsMixin:
         """The Env as a Worker needs it: "this computer" means something else there, so the node is named."""
         return {**env, "worker_node_id": self.env_node_id(env.get("worker_node_id")) or env.get("worker_node_id") or ""}
 
+    def _policy_of_lease(self, lease: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """The project of the lease's task and its current policy, which is empty for an archived project. No other
+        project's policy says anything about what a task may do on an Env (B237)."""
+        row = self.storage.query_one(
+            "SELECT t.project_id, p.policy_json FROM tasks t"
+            " LEFT JOIN projects pr ON pr.project_id = t.project_id AND pr.archived_at IS NULL"
+            " LEFT JOIN topology_policies p ON p.project_id = pr.project_id WHERE t.task_id = ?", (lease["task_id"],),
+        ) or {}
+        return str(row.get("project_id") or ""), self.storage.loads(row.get("policy_json"), {}) or {}
+
     def env_of_lease(self, lease: dict[str, Any], env_id: str) -> dict[str, Any]:
         """The Env as the lease's agent holds it, `permission` included, in the current policy of the lease's project."""
-        row = self.storage.query_one(
-            "SELECT t.project_id, p.policy_json FROM tasks t LEFT JOIN topology_policies p ON p.project_id = t.project_id"
-            " WHERE t.task_id = ?", (lease["task_id"],),
-        ) or {}
-        policy = self.storage.loads(row.get("policy_json"), {}) or {}
+        project_id, policy = self._policy_of_lease(lease)
         for env in (policy.get("agent_envs") or {}).get(lease["agent_id"]) or []:
             if isinstance(env, dict) and env_id and env.get("id") == env_id and env.get("permission") in ("exec", "inspect-only"):
                 return env
         raise PolicyViolationError(
-            f"Agent '{lease['agent_id']}' may not use env '{env_id}' in project '{row.get('project_id')}'"
+            f"Agent '{lease['agent_id']}' may not use env '{env_id}' in project '{project_id}'"
         )
 
     # --- asking -------------------------------------------------------------------------------------------------------

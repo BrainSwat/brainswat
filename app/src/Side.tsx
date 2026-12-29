@@ -6,10 +6,12 @@ import { AgentMark } from "./Agent";
 import { api, q } from "./api";
 import { childrenOf } from "./Child";
 import { Menu, Opens, Tip, type Entry } from "./controls";
-import { phase } from "./flow";
+import { phase, type Change } from "./flow";
 import { T, clock, shortClock, lang, setLang } from "./i18n";
 import { PHONE } from "./frame";
 import { Icon, type IconName } from "./icons";
+import type { useEvents } from "./Lines";
+import { Scan } from "./Scan";
 import { State, type Stand } from "./State";
 import { standIcon, stateWords } from "./stages";
 import { plainTitle } from "./taskTalk";
@@ -29,22 +31,24 @@ export function talkStand(c: Conversation, inbox: InboxItem[]): Stand | null {
 
 const SHOWN = 12;
 /** The tasks of the conversation that is open: each is a conversation of its own. */
-function Children({ view, desk, child, open }: { view: Conversation; desk: Desk; child: string | null; open: (taskId: string) => void }) {
+function Children({ view, desk, child, open, drawn }: { view: Conversation; desk: Desk; child: string | null; open: (taskId: string) => void; drawn: Change[] }) {
   const [every, setEvery] = useState(false);
   const all = childrenOf(desk.ws.snap.snapshot?.runs ?? [], view);
   const rest = all.length - SHOWN;
   if (!all.length) return null;
+  const scope = `${desk.projectId}:${view.conversation_id}`;
   return <div className="kids">
     {rest > 0 && <button type="button" className="nav quiet" onClick={() => setEvery(!every)}><span>{every ? T("收起较早的", "Hide earlier ones") : T(`还有 ${rest} 个较早的`, `${rest} earlier`)}</span></button>}
     {(every ? all : all.slice(-SHOWN)).map((t) => { const now = phase(t, desk.ws.inbox); const word = stateWords(now), is = standIcon(now);
       return <button type="button" key={t.task_id} className={`nav ${t.task_id === child ? "on" : ""}`} onClick={() => open(t.task_id)} title={`${plainTitle(t.title)} · ${agentName(desk, t.target_agent)} · ${word}`}>
-        <AgentMark tile {...markOf(desk, t.target_agent)} /><span>{plainTitle(t.title)}</span><State is={is} at={now.step} size={is === "you" ? 14 : 12} word={word} /></button>; })}
+        <AgentMark tile {...markOf(desk, t.target_agent)} /><span>{plainTitle(t.title)}</span><State is={is} at={now.step} size={is === "you" ? 14 : 12} word={word} />
+        <Scan drawn={drawn} shown={t.task_id} scope={scope} /></button>; })}
   </div>;
 }
 
 /** The conversations of this project: open one, name it, put it away. */
-export function Conversations({ all, current, pick, desk, reload, child = null, openChild }: {
-  all: Conversation[]; current: string | null; pick: (id: string | null) => void; desk: Desk; reload: () => Promise<void>; child?: string | null; openChild?: (taskId: string) => void;
+export function Conversations({ all, current, pick, desk, reload, child = null, openChild, events }: {
+  all: Conversation[]; current: string | null; pick: (id: string | null) => void; desk: Desk; reload: () => Promise<void>; child?: string | null; openChild?: (taskId: string) => void; events?: ReturnType<typeof useEvents>;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [old, setOld] = useState<Conversation[] | null>(null);
@@ -71,7 +75,7 @@ export function Conversations({ all, current, pick, desk, reload, child = null, 
       <Menu align="end" trigger={<button type="button" className="ghost only more" disabled={busy} aria-label={T("改名或归档", "Rename or archive")}><Icon name="more" /></button>} entries={[
         !c.archived_at && { id: "name", label: T("改名", "Rename"), icon: <Icon name="pen" />, onPick: () => setEditing(c.conversation_id) },
         { id: "away", label: c.archived_at ? T("放回来", "Put back") : T("归档", "Archive"), icon: <Icon name={c.archived_at ? "back" : "archive"} />, onPick: () => putAway(c) }]} /></div>
-      {here && openChild && <Children view={c} desk={desk} child={child} open={openChild} />}</Fragment>;
+      {here && openChild && <Children view={c} desk={desk} child={child} open={openChild} drawn={events?.drawn ?? []} />}</Fragment>;
   };
   return <>
     {all.map(row)}

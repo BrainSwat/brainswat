@@ -153,9 +153,17 @@ def run_transfer(
 
 _at_work: set[subprocess.Popen[Any]] = set()
 _interrupted: set[subprocess.Popen[Any]] = set()
+_exiting = threading.Event()
 
 
 @atexit.register
+def _interrupt_at_exit() -> None:
+    """Only daemon threads are left by now. One that went on would soon say that it was interrupted, and Python aborts
+    (SIGABRT) when it ends while such a thread is writing to stderr: `_run_once` holds them instead."""
+    _exiting.set()
+    interrupt_all()
+
+
 def interrupt_all() -> None:
     """When the program stops: a git left behind would go on writing into a repository in which the next start begins
     again. The server calls it itself, since a signal ends it without `atexit`."""
@@ -211,6 +219,8 @@ def _run_once(
         _at_work.discard(process)
         interrupted = process in _interrupted
         _interrupted.discard(process)
+        if interrupted and _exiting.is_set():
+            threading.Event().wait()  # for ever: the program ends without this thread
     if interrupted:
         raise TransferError("interrupted", "BrainSwat was stopped")
     text = "\n".join(said)

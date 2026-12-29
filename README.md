@@ -120,10 +120,10 @@ BrainSwat runs each vendor's official command line with your own account. It sto
 | --- | --- |
 | WSL | Everything is developed and used here every day |
 | Linux | The same program as on WSL. The tests also pass on GitHub's Ubuntu computers; we have not gone through it by hand on a computer without WSL |
-| Windows 10 | The installer, and whole batches with Antigravity and OpenCode. Not yet with Codex or Claude Code |
-| Windows 11 | Installed and used on one computer, not yet from a goal to its delivery |
+| Windows 10 | The installer, and whole batches with Antigravity and OpenCode |
+| Windows 11 | The maintainer's own work since 0.6.0b3: goals done by Codex and Antigravity and delivered as pull requests. Claude Code has not done a task directly on Windows yet |
 | macOS | No person has used it yet. The [application](docs/en/guides/macos-app.md) for Intel ran by itself on one of GitHub's Macs and took the example to its delivery; the one for Apple silicon is built from the same code but has never been started |
-| Two computers | A maintainer let agents on two of their own computers work together |
+| Two computers | The maintainer's own work since 0.6.0b3: agents on Windows and in WSL do one project together |
 | Phone | Tried in a browser of a phone's size, not on a real phone |
 
 ## Documentation

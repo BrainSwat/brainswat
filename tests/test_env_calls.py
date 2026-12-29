@@ -16,12 +16,17 @@ import httpx
 import pytest
 
 from ma_broker.scheduling import env_calls
+from ma_broker.scheduling.common import PolicyViolationError
 from ma_core.config import BrokerConfig, WorkerConfig, utc_now_iso
 from ma_core.security import env_lock_token, resolve_secret_ref
 from ma_core.serve import create_unified_app
-from ma_worker import env_mcp, env_remote
+from ma_worker import brain_turns, env_mcp, env_remote
+from ma_worker.adapters.agy_adapter import AgyCliOrSdkAdapter
 from ma_worker.daemon import WorkerDaemon
-from ma_worker.env_lock import ENV_LOCK_CONTEXT_VAR, EnvLockClient, env_lock_client, write_env_lock_context
+from ma_worker.env_lock import (
+    ENV_LOCK_CONTEXT_VAR, ENV_PROJECT_VAR, EnvLockClient, env_lock_client, write_env_lock_context,
+)
+from ma_worker.env_transfer import ENV_WORKTREE_VAR
 from ma_worker.joined_worker import JoinedWorker
 from ma_worker.slots import Slots
 from tests.helpers import mock_executor, sample_project_cfg, sample_task
@@ -37,6 +42,7 @@ FAR = {**ENV, "id": "env-2", "name": "far", "worker_node_id": "elsewhere"}
 def _outside_a_task(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MA_AGENT_ID", raising=False)
     monkeypatch.delenv(ENV_LOCK_CONTEXT_VAR, raising=False)
+    monkeypatch.delenv(ENV_PROJECT_VAR, raising=False)
 
 
 class Side:
@@ -141,7 +147,9 @@ class Side:
         return answer.status_code, answer.json()
 
     def client(self, task_id: str = "t1") -> EnvLockClient:
-        path = write_env_lock_context(self.root / "ctx", task_id=task_id, lease_id=self.leases[task_id], hmac_secret=self.secret)
+        path = write_env_lock_context(
+            self.root / "ctx", task_id=task_id, project_id="demo", lease_id=self.leases[task_id], hmac_secret=self.secret,
+        )
         client = env_lock_client(path, "http://broker")
         client.transport = httpx.ASGITransport(app=self.app)
         return client
@@ -258,6 +266,263 @@ def test_the_projects_current_policy_decides(side) -> None:
     assert side.ran[0]["payload"]["permission"] == "inspect-only"
     side.sched.set_topology_policy(project_id="demo", policy={"envs": {}, "agent_envs": {}})
     assert side.ask(side.body(), "probe")[0] == 403
+
+
+class TwoProjects:
+    """The task's project `demo` and an older one, `old`, whose grant of the same Env comes first where all are put
+    together. The Worker `here` holds the policy as the Broker sends it, and the tools are called as in task t1."""
+
+    def __init__(self, side: Side, monkeypatch, *, old: dict, own: dict | None, archived: bool = False) -> None:
+        self.side, self.monkeypatch = side, monkeypatch
+        self.worktree, self.work_dir = side.root / "worktree", side.root / "work"
+        for folder in (self.worktree, self.work_dir):
+            folder.mkdir()
+        (self.worktree / "a.txt").write_text("a", encoding="utf-8")
+        side.register("here", AGENT)
+        side.sched.register_project(sample_project_cfg("old"))
+        with side.sched.storage.transaction() as conn:
+            conn.execute("DELETE FROM topology_policies")
+        for project_id, change in (("old", old), ("demo", own)):
+            env = {**ENV, "work_dir": str(self.work_dir), **(change or {})}
+            side.sched.set_topology_policy(project_id=project_id, policy={
+                "envs": {"env-1": env}, "agent_envs": {AGENT: [env]},
+            } if change is not None else {"envs": {}, "agent_envs": {}})
+        if archived:
+            side.sched.set_project_archived(project_id="old", archived=True)
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: ASYNC_CLIENT(**{**kw, "transport": httpx.ASGITransport(app=side.app)}))
+        self.worker = _worker(side.root, joined=False)
+        self.worker._hmac_secret = side.secret
+        self.context = self.worker._env_lock_context_for("demo", task_id="t1", lease_id=side.leases["t1"])
+        self.told = self.sync()
+
+    def sync(self, *without: str) -> dict:
+        told = self.side.sched.get_worker_runtime_config("here")["env_policy"]
+        self.worker._sync_env_policy_and_mcp({key: value for key, value in told.items() if key not in without})
+        return told
+
+    def call(self, tool: str, **args) -> dict:
+        server = env_mcp.create_env_mcp_server(
+            self.worker.env_policy_path, default_agent_id=AGENT, worktree=self.worktree, lock_context=self.context,
+        )
+        return asyncio.run(server.call_tool(tool, args)).structured_content
+
+    def listed(self) -> list[tuple[str, str]]:
+        return [(env["env_id"], env["permission"]) for env in self.call("list_authorized_envs")["authorized_envs"]]
+
+    def change_something(self) -> tuple[bool, bool, list[str]]:
+        """A command and an upload: whether each says it was done, and the files there are now."""
+        done = self.call("exec_on_env", env_id="env-1", command=f'echo hi > "{self.work_dir / "made"}"')
+        sent = self.call("upload_to_env", env_id="env-1", local_path="a.txt", remote_path="up")
+        return done["ok"], sent["ok"], sorted(path.name for path in self.work_dir.iterdir())
+
+
+@pytest.mark.parametrize("archived", [False, True])
+@pytest.mark.parametrize(("old", "own", "changed"), [
+    ("inspect-only", "exec", (True, True, ["made", "up"])), ("exec", "inspect-only", (False, False, [])),
+])
+def test_a_task_has_the_permission_its_own_project_gives(side, monkeypatch, old, own, changed, archived) -> None:
+    two = TwoProjects(side, monkeypatch, old={"permission": old}, own={"permission": own}, archived=archived)
+    assert [e["permission"] for e in two.told["agent_envs"][AGENT]] == ([own] if archived else [old, own])
+    assert two.listed() == [("env-1", own)]
+    assert two.change_something() == changed
+    prompt = two.worker._render_prompt_file(
+        task_spec=sample_task(project_id="demo", run_id="r", task_id="t1", title="T", target_agent=AGENT), executor_type="agy_cli",
+        worktree_path=two.worktree, artifact_dir=side.root, output_summary_path=side.root / "s.json",
+    ).read_text(encoding="utf-8")
+    assert [other for other in (old, own) if f"permission=`{other}`" in prompt] == [own]
+
+
+def test_a_task_has_no_env_that_only_another_project_grants(side, monkeypatch) -> None:
+    two = TwoProjects(side, monkeypatch, old={}, own=None)
+    assert two.listed() == [] and two.change_something() == (False, False, [])
+    assert two.worker._env_mcp_for_agent(AGENT, "demo") is None
+    assert two.worker._env_mcp_for_agent(AGENT, "old") is not None
+    with pytest.raises(PolicyViolationError):
+        side.lock()
+
+    # A `ma-env` registered globally finds the context in its environment. One that does not say the project gives nothing.
+    path, two.context = two.context, None
+    monkeypatch.setenv(ENV_LOCK_CONTEXT_VAR, str(path))
+    assert two.listed() == [] and two.change_something() == (False, False, [])
+    context = json.loads(path.read_text(encoding="utf-8"))
+    for unclear in (json.dumps({**context, "project_id": ""}), "[]", "{"):
+        path.write_text(unclear, encoding="utf-8")
+        assert two.listed() == []
+
+    two.sync("project_agent_envs")  # an older Broker, which sends only everything together
+    assert two.listed() == [("env-1", "exec")]
+    two.sync()
+    monkeypatch.delenv(ENV_LOCK_CONTEXT_VAR)  # a session outside a task
+    assert two.listed() == [("env-1", "exec")]
+    side.sched.set_project_archived(project_id="old", archived=True)
+    assert two.sync()["envs"] == {} and two.listed() == []
+
+
+def _in_agys_turn(root: Path, monkeypatch, **payload) -> None:
+    """Take over what a planner's turn gives AGY, and so its globally registered `ma-env`. The Worker's own environment
+    names another project and a task, as when it was itself started from a turn or a task."""
+    given = {}
+
+    async def started(_cmd, *, env, **_kwargs):
+        given.update(env)
+        raise OSError("only the environment is wanted")
+
+    names = (ENV_PROJECT_VAR, ENV_LOCK_CONTEXT_VAR, ENV_WORKTREE_VAR, "MA_AGENT_ID")
+    adapter = AgyCliOrSdkAdapter(AGENT, agy_bin="agy")
+    with monkeypatch.context() as patch:
+        patch.setattr(brain_turns, "spawn_managed_process", started)
+        for name in names:
+            patch.setenv(name, "old")
+        assert ENV_PROJECT_VAR not in adapter._launch_env(), "a task must not get it"
+        asyncio.run(brain_turns.run_brain_turn(
+            {"brain_id": "planner", "cli": "agy", "workdir": str(root), "prompt": "go", **payload}, adapter,
+            local_root=root / "turns", broker_url="http://broker",
+        ))
+    assert given["MA_AGENT_ID"] == AGENT
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+        if name in given:
+            monkeypatch.setenv(name, given[name])
+
+
+@pytest.mark.parametrize(("old", "own", "changed"), [("inspect-only", "exec", True), ("exec", "inspect-only", False)])
+def test_a_planners_turn_has_the_permission_its_own_project_gives(side, monkeypatch, old, own, changed) -> None:
+    two = TwoProjects(side, monkeypatch, old={"permission": old}, own={"permission": own})
+    task, two.context = two.context, None
+
+    def run() -> tuple[bool, bool]:
+        done = two.call("exec_on_env", env_id="env-1", command=f'echo hi > "{two.work_dir / "made"}"')
+        return done["ok"], (two.work_dir / "made").exists()
+
+    _in_agys_turn(side.root, monkeypatch, turn_project="demo")
+    assert two.listed() == [("env-1", own)]
+    assert run() == (changed, changed), "without a task there is no lock to take, and no error about it"
+
+    _in_agys_turn(side.root, monkeypatch, turn_project=None)
+    assert two.listed() == [] and run()[0] is False
+    monkeypatch.setenv(ENV_LOCK_CONTEXT_VAR, str(task))  # in a task its context decides
+    assert two.listed() == [("env-1", own)]
+
+    _in_agys_turn(side.root, monkeypatch)  # an older Broker does not say: all grants together, as before
+    assert ("env-1", old) in two.listed()
+
+
+def test_what_a_planners_turn_asks_of_another_computer_goes_by_its_project(side, monkeypatch) -> None:
+    two = TwoProjects(side, monkeypatch, old={"permission": "exec"}, own={"permission": "inspect-only"})
+    two.context = None
+    two.told = side.sched.get_worker_runtime_config("here")["env_policy"]
+    two.worker._sync_env_policy_and_mcp({**two.told, "node_id": "desk"})  # the Env is on `here`, the planner is not
+
+    def ask(tool: str, **args) -> dict:
+        async def go() -> dict:
+            async with side.worker():
+                server = env_mcp.create_env_mcp_server(two.worker.env_policy_path)
+                return (await server.call_tool(tool, {"env_id": "env-1", **args})).structured_content
+        return asyncio.run(go())
+
+    for project_id, permission in (("demo", "inspect-only"), ("old", "exec")):
+        _in_agys_turn(side.root, monkeypatch, turn_project=project_id)
+        assert ask("probe_env")["ok"] and ask("exec_on_env", command="true")["stdout"] == SECRET
+        assert side.ran[-1]["payload"]["permission"] == permission
+
+    # The server decides by what is published now, whatever the planner's computer still has.
+    ran = len(side.ran)
+    side.sched.set_project_archived(project_id="old", archived=True)
+    assert not ask("probe_env")["ok"] and not ask("exec_on_env", command="true")["ok"]
+    for unclear in ("", None, "-", "unknown"):
+        body = {"agent_id": AGENT, "env_id": "env-1", "command": "true", "project_id": unclear}
+        for operation in ("probe", "exec"):
+            assert asyncio.run(side.post(f"/api/live/env/{operation}", body)).json()["ok"] is False
+    assert len(side.ran) == ran
+
+
+def _draw_canvases(side: Side, agent: str, envs: dict[str, list[str]]) -> None:
+    """A canvas for each name, with an Env of that name the agent may use and the projects given."""
+    def set_up(state: dict) -> None:
+        def card(entity: str, kind: str) -> dict:
+            return {"entity_id": entity, "kind": kind, "x": 0, "y": 0}
+
+        state["inventory"] = {
+            # Without any agent, whoever asks may look at what the canvases show.
+            "agents": [{"id": AGENT, "kind": "agent", "agent_id": AGENT, "name": "A", "provider": {"type": "agy"},
+                        "connector": {"type": "local", "endpoint": f"desk://{AGENT}"}, "base_prompt": ""}] if agent else [],
+            "projects": [{"id": f"dir-{name}", "kind": "project", "name": name, "project_id": name, "base_prompt": ""}
+                         for name in ("old", "demo")],
+            "envs": [{"id": f"env-{name}", "kind": "env", "name": name, "env_type": "local", "base_prompt": ""} for name in envs],
+        }
+        state["canvases"] = [{
+            "id": name, "name": name,
+            "cards": [*([card(AGENT, "agent")] if agent else []), card(f"env-{name}", "env"),
+                      *(card(f"dir-{project}", "project") for project in projects)],
+            "edges": [{"id": f"l-{name}", "source": AGENT, "target": f"env-{name}", "direction": "bidirectional",
+                       "permission": "exec"}] if agent else [],
+        } for name, projects in envs.items()]
+
+    side.app.state.studio_store.mutate(set_up)
+
+
+@pytest.mark.parametrize("defect", ["missing_entity_id", "missing_id", "empty_id"])
+def test_a_broken_canvas_grants_nothing_and_leaves_the_others(side, defect) -> None:
+    side.sched.register_project(sample_project_cfg("old"))
+    side.sched.set_project_archived(project_id="old", archived=True)
+    _draw_canvases(side, AGENT, {"broken": ["demo"], "good": ["demo"], "archived": ["old"]})
+
+    def break_it(state: dict) -> None:
+        state["active_canvas_id"] = "archived"
+        broken = state["canvases"][0]
+        if defect == "missing_id":
+            del broken["id"]
+        elif defect == "empty_id":
+            broken["id"] = ""
+        else:
+            del next(card for card in broken["cards"] if card["kind"] == "project")["entity_id"]
+
+    side.app.state.studio_store.mutate(break_it)
+
+    async def go() -> tuple[list[str], list[bool]]:
+        async with side.worker(), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=side.app), base_url="http://broker",
+        ) as client:
+            granted = (await client.get("/api/live/env/authorized", params={"agent_id": AGENT})).json()["authorized_envs"]
+            return [env["id"] for env in granted], [(await client.post(
+                "/api/live/env/probe", json={"agent_id": AGENT, "env_id": f"env-{name}"})).json()["ok"]
+                for name in ("broken", "good", "archived")]
+
+    assert asyncio.run(go()) == (["env-good"], [False, True, False])
+
+
+@pytest.mark.parametrize("agent", [AGENT, ""])
+def test_a_session_that_names_no_project_gets_nothing_from_archived_projects_alone(side, agent) -> None:
+    side.sched.register_project(sample_project_cfg("old"))
+    _draw_canvases(side, agent, {"none": [], "archived": ["old"], "both": ["old", "demo"]})
+
+    def reached() -> list[str]:
+        async def go() -> list[str]:
+            async with side.worker():
+                return [name for name in ("none", "archived", "both") if (await side.post(
+                    "/api/live/env/probe", {"agent_id": agent, "env_id": f"env-{name}"})).json()["ok"]]
+        return asyncio.run(go())
+
+    assert reached() == ["none", "archived", "both"]
+    side.sched.set_project_archived(project_id="old", archived=True)
+    assert reached() == ["none", "both"]
+    side.sched.set_project_archived(project_id="old", archived=False)
+    assert reached() == ["none", "archived", "both"]
+
+
+def test_the_lock_and_the_relay_go_by_the_tasks_own_project(side, monkeypatch) -> None:
+    TwoProjects(side, monkeypatch, old={"exclusive_only": True}, own={})
+    lease = {"task_id": "t1", "lease_id": side.leases["t1"]}
+    taken = side.sched.acquire_env_lock(hold_id="h", env_id="env-1", mode="shared", **lease)
+    assert taken["mode"] == "shared", "only the other project keeps the Env to one command at a time"
+    held = side.sched.env_lock_lease(**lease)
+    assert side.sched.env_of_lease(held, "env-1")["permission"] == "exec"
+    with side.sched.storage.transaction() as conn:  # a project with an open run cannot be archived by hand
+        conn.execute("UPDATE projects SET archived_at = ? WHERE project_id = 'demo'", (utc_now_iso(),))
+    with pytest.raises(PolicyViolationError):
+        side.sched.env_of_lease(held, "env-1")
+    with pytest.raises(PolicyViolationError):
+        side.lock(hold="h2")
 
 
 def test_an_env_nobody_connects_to_and_a_bad_request_are_refused(side) -> None:
@@ -514,7 +779,7 @@ def test_on_a_paired_computer_only_its_own_envs_are_offered(tmp_path: Path, monk
     worker = _worker(tmp_path, joined=True)
     own, far = {**ENV, "worker_node_id": "here"}, {**FAR, "work_dir": "/srv/work"}
     worker._sync_env_policy_and_mcp({"node_id": "here", "envs": {}, "agent_envs": {AGENT: [own, far], OTHER: [far]}})
-    assert (worker._agent_holds_env(AGENT), worker._agent_holds_env(OTHER)) == (True, False)
+    assert (worker._agent_holds_env(AGENT, "demo"), worker._agent_holds_env(OTHER, "demo")) == (True, False)
     server = env_mcp.create_env_mcp_server(worker.env_policy_path, default_agent_id=AGENT)
 
     def call(tool: str, **args) -> dict:

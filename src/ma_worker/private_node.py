@@ -78,6 +78,11 @@ def use(local_root: Path) -> None:
     _home = folder(Path(local_root).resolve())
 
 
+def beside(name: str) -> Path | None:
+    """Another folder in the Worker's `tools`, or None where no Worker has started."""
+    return _home.parent / name if _home else None
+
+
 def _version_of(text: str) -> Version | None:
     match = _VERSION.fullmatch(text.strip())
     return (int(match[1]), int(match[2]), int(match[3])) if match else None

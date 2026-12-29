@@ -23,7 +23,8 @@ from ma_core.messages import english, msg
 from ma_core.security import redact_secrets
 from ma_worker import env_finder, env_remote
 from ma_worker.env_lock import (
-    DEFAULT_WAIT_SEC, MAX_COMMAND_SEC, EnvLockClient, EnvLockError, env_lock_client, run_with_env_lock, settle_abandoned,
+    DEFAULT_WAIT_SEC, MAX_COMMAND_SEC, EnvLockClient, EnvLockError, env_lock_client, granted_envs, run_with_env_lock,
+    settle_abandoned, task_project, turn_project,
 )
 from ma_worker.env_log import log_dir_for_policy, write_env_log
 from ma_worker.env_step import EnvStep
@@ -390,8 +391,10 @@ class EnvPolicyReader:
         *,
         default_agent_id: str | None = None,
         broker_url: str | None = None,
+        lock_context: Path | None = None,
     ) -> None:
         self.policy_file = policy_file
+        self.lock_context = lock_context
         self.default_agent_id = (default_agent_id or "").strip() or None
         self.explicit_broker_url = (broker_url or os.environ.get("MA_BROKER_URL") or "").strip().rstrip("/")
 
@@ -415,9 +418,20 @@ class EnvPolicyReader:
     def resolve_agent_id(self, agent_id: str | None = None) -> str:
         return (agent_id or os.environ.get("MA_AGENT_ID") or self.default_agent_id or "").strip()
 
+    def asks_as(self, agent_id: str) -> dict[str, str]:
+        """Who asks on the operator's routes: the agent, and in a planner's turn its project."""
+        of_turn = turn_project(self.lock_context)
+        return {"agent_id": agent_id, **({"project_id": of_turn} if of_turn is not None else {})}
+
     def authorized_envs_for(self, agent_id: str | None = None) -> list[dict[str, Any]]:
         data = self._load()
         aid = self.resolve_agent_id(agent_id)
+        project_id = task_project(self.lock_context)
+        if project_id is not None and "project_agent_envs" in data:  # in a task: its own project's grants, or none
+            return granted_envs(data, aid, project_id)
+        of_turn = turn_project(self.lock_context)
+        if of_turn is not None and self.policy_file:  # a Broker that names the project sends the grants by project too
+            return granted_envs({"project_agent_envs": data.get("project_agent_envs")}, aid, of_turn)
         envs_map: dict[str, dict[str, Any]] = data.get("envs") or {}
         agent_envs: dict[str, list[dict[str, Any]]] = data.get("agent_envs") or {}
 
@@ -433,7 +447,7 @@ class EnvPolicyReader:
 
             try:
                 with httpx.Client(timeout=8.0, trust_env=False, verify=broker_tls()) as client:
-                    resp = client.get(f"{self.explicit_broker_url}/api/live/env/authorized", params={"agent_id": aid})
+                    resp = client.get(f"{self.explicit_broker_url}/api/live/env/authorized", params=self.asks_as(aid))
                     if resp.status_code == 200:
                         return list(resp.json().get("authorized_envs") or [])
             except Exception:
@@ -551,7 +565,9 @@ def create_env_mcp_server(
     from mcp.server.mcpserver import MCPServer
     from mcp.types import ToolAnnotations
 
-    reader = EnvPolicyReader(policy_file, default_agent_id=default_agent_id, broker_url=broker_url)
+    reader = EnvPolicyReader(
+        policy_file, default_agent_id=default_agent_id, broker_url=broker_url, lock_context=lock_context,
+    )
     mcp = MCPServer(
         name="ma-env",
         instructions=(
@@ -634,7 +650,7 @@ def create_env_mcp_server(
             except EnvLockError as exc:
                 return {"ok": False, "env_id": target_id, "error": str(exc)}
             return await _relay_env_request(
-                reader.broker_url(), "probe", {"env_id": target_id, "agent_id": aid},
+                reader.broker_url(), "probe", {"env_id": target_id, **reader.asks_as(aid)},
                 timeout_sec=env_remote.ENV_CHECK_SEC + 10, lock=lock,
             )
         res = await asyncio.to_thread(probe_env_from_worker, target)
@@ -759,7 +775,7 @@ def create_env_mcp_server(
                         reader.broker_url(), "exec",
                         {
                             "env_id": lock_env_id,
-                            "agent_id": aid,
+                            **reader.asks_as(aid),
                             "command": command,
                             "timeout_sec": timeout_sec,
                         },

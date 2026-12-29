@@ -46,6 +46,7 @@ def ensure_remote_clone(remote_clones_dir: Path, bare_repo_path: Path, project_i
         configure_cross_platform_git_repo(clone_dir, is_bare=False)
     else:
         _git(clone_dir, "remote", "set-url", "origin", str(bare_repo_path))
+        configure_cross_platform_git_repo(clone_dir, is_bare=False)
         _git(clone_dir, "fetch", "origin", "--prune")
 
     chk = _git(clone_dir, "checkout", integration_branch)

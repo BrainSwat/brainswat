@@ -122,7 +122,7 @@ function renderAgentInspector(titleEl, bodyEl, agent, placed, canvas) {
   const brainNodeId = liveBrainWorker?.node_id || "";
   const brainAgentId = liveBrainWorker?.agent_id || agent.id;
   const liveBrain = liveBrainForAgent(agent);
-  const isBrainSection = Boolean(roleInfo.isBrain || agent.role === "brain" || liveBrain);
+  const isBrainSection = Boolean(roleInfo.isBrain || liveBrain);
   const isBrainActive = Boolean(liveBrain && !liveBrain.revoked_at);
   const isBrainStalled = Boolean(isBrainActive && liveBrain.stalled);
   const providerType = resolveAgentProviderType(agent, liveBrainWorker);
@@ -382,7 +382,7 @@ function renderAgentInspector(titleEl, bodyEl, agent, placed, canvas) {
   const selRole = document.getElementById("sel-agent-role");
   if (selRole) {
     selRole.addEventListener("change", (e) => {
-      agent.role = e.target.value;
+      setCanvasAgentRole(agent, e.target.value, canvas);
       followPresetPrompt(agent, promptRole);
       scheduleSave();
       renderCanvas();

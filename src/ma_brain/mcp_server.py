@@ -76,7 +76,7 @@ _DISPATCH_TASK_SPEC_GUIDANCE = (
     "`{name, cmd, required, timeout_sec, shell, cwd_relative}` objects: put one portable executable command per entry "
     "(no prose or newlines; put separate commands in separate entries), such as "
     "`python -m pytest tests/test_example.py` and `git diff --check`. "
-    "Write `python` (the Worker runs it via its virtualenv) instead of host-specific absolute interpreter paths. "
+    "Write `python` (the project's prepared virtualenv, else the user's own Python) instead of host-specific absolute interpreter paths. "
     "Commands run directly without a shell by default; check `list_workers` for target `host_os` and `shell`, and "
     "set `shell: true` only when shell syntax is genuinely needed. When `verification.commands` is empty, the "
     "project's default verification commands are used unless `verification.allow_empty` is true. "
@@ -334,6 +334,7 @@ class BrokerBrainClient:
         spec_patch: dict[str, Any] | None = None,
         from_base: bool = False,
         permission_level: str | None = None,
+        timeout_sec: int | None = None,
     ) -> dict[str, Any]:
         try:
             return await self.call(
@@ -349,6 +350,7 @@ class BrokerBrainClient:
                     "from_base": from_base,
                     "spec_patch": spec_patch,
                     "permission_level": permission_level,
+                    "timeout_sec": timeout_sec,
                 },
             )
         except _BrokerHTTPError as exc:
@@ -463,6 +465,7 @@ class BrokerBrainClient:
                     from_base=body.get("from_base", False),
                     spec_patch=body.get("spec_patch"),
                     permission_level=body.get("permission_level"),
+                    timeout_sec=body.get("timeout_sec"),
                 )
             except ValueError as exc:
                 return {"error": str(exc)}
@@ -792,8 +795,9 @@ def create_mcp_server(client: BrokerBrainClient) -> MCPServer:
         "that code; `from_base=true` drops it too and redoes the task from its base (the old branch "
         "stays). `resume_from_attempt` continues from that attempt, which must have been claimed or have "
         "reported. The result's `start` says where the attempt begins. `permission_level` changes what the task may "
-        "do from here on. A queued task nobody has claimed is revised in place instead (`next_target_agent`, "
-        "`spec_patch`, `permission_level` or `feedback` only)."
+        "do from here on. `timeout_sec` (60 to 7200) sets the task's time limit; without it, a retry after a timeout "
+        "gets twice the last limit. A queued task nobody has claimed is revised in place instead (`next_target_agent`, "
+        "`spec_patch`, `permission_level`, `timeout_sec` or `feedback` only)."
     ))
     async def retry_task(
         project_id: str,
@@ -806,6 +810,7 @@ def create_mcp_server(client: BrokerBrainClient) -> MCPServer:
         spec_patch: dict[str, Any] | None = None,
         from_base: bool = False,
         permission_level: str | None = None,
+        timeout_sec: int | None = None,
     ) -> dict[str, Any]:
         return await client.retry_task(
             project_id=project_id,
@@ -818,6 +823,7 @@ def create_mcp_server(client: BrokerBrainClient) -> MCPServer:
             spec_patch=spec_patch,
             from_base=from_base,
             permission_level=permission_level,
+            timeout_sec=timeout_sec,
         )
 
     @mcp.tool(description=(

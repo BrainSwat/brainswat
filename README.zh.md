@@ -120,10 +120,10 @@ BrainSwat 用你自己的账号运行各厂商的官方命令行，不保存它�
 | --- | --- |
 | WSL | 全部功能都在这里开发，每天在用 |
 | Linux | 和 WSL 上是同一个程序，测试在 GitHub 的 Ubuntu 机器上也通过；还没有在不带 WSL 的电脑上亲手从头用过一遍 |
-| Windows 10 | 安装包，以及用 Antigravity 和 OpenCode 做完整批任务；还没用 Codex 和 Claude Code 做过 |
-| Windows 11 | 在一台电脑上安装和用过，还没有从说目标走到交付 |
+| Windows 10 | 安装包，以及用 Antigravity 和 OpenCode 做完整批任务 |
+| Windows 11 | 从 0.6.0b3 起，维护者自己的活在这里做：说目标，Codex 和 Antigravity 做完，开 PR 交付。Claude Code 还没有直接在 Windows 上做过任务 |
 | macOS | 还没有真人用过。[应用](docs/zh/guides/macos-app.md)的 Intel 版在 GitHub 的一台 Mac 上自动跑过，能把示例做到交付；苹果芯片版用同一份代码编译，还没有启动过 |
-| 两台电脑 | 维护者让自己两台电脑上的 Agent 一起干过活 |
+| 两台电脑 | 从 0.6.0b3 起，维护者自己的活这样做：Windows 和 WSL 里的 Agent 一起做同一个项目 |
 | 手机 | 用手机大小的浏览器试过，没有在真的手机上试过 |
 
 ## 文档

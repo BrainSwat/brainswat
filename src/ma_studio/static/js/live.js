@@ -394,8 +394,7 @@ function getBrainDriverInfo(brain, fallback = null, ctx = {}) {
 
 function renderBrainSessionPill(agent, roleInfo = null) {
   const info = roleInfo || getCanvasAgentRoleInfo(agent);
-  const isBrain = agent?.role === "brain" || info.isBrain;
-  if (!isBrain) return "";
+  if (!info.isBrain) return "";
   if (!appState.live.connected) {
     return `<span class="pill pill-brain-disconnected" title="${esc(t("live.pillDisconnectedTitle"))}">${esc(t("live.pillDisconnectedLabel"))}</span>`;
   }
@@ -1390,6 +1389,18 @@ async function resumeLiveCircuit(targetRunId = null) {
   }
 }
 
+/** An Agent's role on a canvas: its card there goes first, then the Agent's own (`canvas_role` on the server, B236). */
+function canvasAgentRole(agent, canvas = getActiveCanvas()) {
+  const role = canvas?.cards?.find((card) => card.entity_id === agent.id)?.role || agent.role;
+  return role === "brain" || role === "worker" ? role : "auto";
+}
+
+/** Changes the role where it is kept: on the card when that has one of its own, else on the Agent. */
+function setCanvasAgentRole(agent, role, canvas = getActiveCanvas()) {
+  const card = canvas?.cards?.find((item) => item.entity_id === agent.id);
+  (card?.role ? card : agent).role = role;
+}
+
 function getCanvasAgentRoleInfo(agent) {
   const canvas = getActiveCanvas();
   const invAgents = new Set((appState.data?.inventory?.agents || []).map((a) => a.id));
@@ -1408,7 +1419,7 @@ function getCanvasAgentRoleInfo(agent) {
       downstreamIds.push(edge.source);
     }
   }
-  const explicitRole = agent.role || "auto";
+  const explicitRole = canvasAgentRole(agent, canvas);
   const isBrain =
     explicitRole === "brain"
       ? true
@@ -1601,7 +1612,8 @@ function brainNewIdNoteHtml(agent) {
 }
 
 async function provisionAgentAsBrain(agent, agentId) {
-  const leavesExecutorRole = agent.role === "worker";
+  const canvas = getActiveCanvas();
+  const leavesExecutorRole = canvasAgentRole(agent, canvas) === "worker";
   if (leavesExecutorRole && !confirm(t("live.brainActivateRoleConfirm", { name: agent.name || agent.id }))) return;
   await refreshNodeHubData({ silent: true });
   const choice = chooseBrainActivationNode(agent);
@@ -1683,9 +1695,10 @@ async function provisionAgentAsBrain(agent, agentId) {
           appState.nodeHub.diagPollTimer = null;
           if (latest.status === "PASSED") {
             agent.brain_ready = true;
-            if (!agent.role || agent.role === "auto") agent.role = "brain";
-            else if (leavesExecutorRole && agent.role === "worker") {
-              agent.role = "brain";
+            const role = canvasAgentRole(agent, canvas);
+            if (role === "auto") setCanvasAgentRole(agent, "brain", canvas);
+            else if (leavesExecutorRole && role === "worker") {
+              setCanvasAgentRole(agent, "brain", canvas);
               followPresetPrompt(agent, "executor");
             }
             await saveNow();
@@ -1860,7 +1873,7 @@ async function addLiveExecutorToCanvas(ex, nodeInfo = null, { closeModal = false
     const orchestrator = canvas.cards
       .filter((card) => card.kind === "agent")
       .map((card) => invMap.get(card.entity_id))
-      .find((a) => a && (a.role === "brain" || (a.role !== "worker" && a.provider?.type === "claude_code")) && a.id !== wid);
+      .find((a) => a && getCanvasAgentRoleInfo(a).isBrain && a.id !== wid);
     if (orchestrator && !canvas.edges.some((e) => e.source === orchestrator.id && e.target === wid)) {
       canvas.edges.push({
         id: `e-${Date.now().toString(36)}-d`,

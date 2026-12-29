@@ -26,6 +26,7 @@ from ma_worker.adapters.base import ENV_MCP_NAME, ENV_MCP_NO_PROXY, ENV_MCP_TOOL
 from ma_worker.adapters.claude_code_adapter import ClaudeCodeCliAdapter
 from ma_worker.daemon import WorkerDaemon
 from ma_worker.diagnostics import DiagnosticResult
+from ma_worker.env_mcp import create_env_mcp_server
 from ma_worker.workspace_git import PreparedWorktree
 from tests.helpers import sample_task
 
@@ -181,7 +182,7 @@ def test_per_task_support_flags():
 # --- daemon: only tasks whose agent holds an Env get it ---------------------------------------------------------
 
 
-class _Capture(ClaudeCodeCliAdapter):
+class _Captures:
     def __init__(self, agent_id: str) -> None:
         super().__init__(agent_id)
         self.invocations: list[ExecutionInvocation] = []
@@ -189,6 +190,14 @@ class _Capture(ClaudeCodeCliAdapter):
     async def start(self, invocation):
         self.invocations.append(invocation)
         raise RuntimeError("stop after capture")
+
+
+class _Capture(_Captures, ClaudeCodeCliAdapter):
+    pass
+
+
+class _CaptureAgy(_Captures, AgyCliOrSdkAdapter):
+    pass
 
 
 def _run_executor(daemon: WorkerDaemon, adapter, tmp_path: Path) -> ExecutionInvocation:
@@ -224,7 +233,8 @@ def test_daemon_passes_env_mcp_only_to_agents_with_an_env(tmp_path: Path, home: 
     # The lock context names this task's lease and holds a token for it, never the Worker's own credentials.
     context = json.loads(lock_context.read_text(encoding="utf-8"))
     assert context == {
-        "task_id": "t1", "lease_id": "l1", "token": env_lock_token(daemon._hmac_secret, "t1", "l1"), "attempt_no": 1,
+        "task_id": "t1", "project_id": "p", "lease_id": "l1", "token": env_lock_token(daemon._hmac_secret, "t1", "l1"),
+        "attempt_no": 1,
     }
     assert with_env._launch_env(got)["MA_ENV_LOCK_CONTEXT"] == str(lock_context)
     assert with_env._launch_env(got)["MA_ENV_WORKTREE"] == str((tmp_path / "repo").resolve())
@@ -236,6 +246,21 @@ def test_daemon_passes_env_mcp_only_to_agents_with_an_env(tmp_path: Path, home: 
     # B217: a task's commands push to the Broker, and to no other host.
     assert (f"url.{BROKER}/.pushInsteadOf", f"{BROKER}/") in got.push_guard
     assert "GIT_CONFIG_PARAMETERS" in with_env._launch_env(got)
+
+
+def test_b237_a_globally_registered_ma_env_knows_it_is_in_a_task_without_an_env(tmp_path: Path, home: Path, cli_calls, monkeypatch):
+    agy = _CaptureAgy(AGENT)
+    daemon = _daemon(tmp_path, {AGENT: agy})
+    daemon._sync_env_policy_and_mcp({
+        "node_id": "n", "envs": {"env-1": ENV}, "agent_envs": {AGENT: [ENV]}, "project_agent_envs": {"other": {AGENT: [ENV]}},
+    })
+    got = _run_executor(daemon, agy, tmp_path)
+    assert "env-1" not in got.prompt_file.read_text(encoding="utf-8")
+    for name, value in agy._launch_env(got).items():
+        monkeypatch.setenv(name, value)
+    server = create_env_mcp_server(daemon.env_policy_path)  # as it is registered: it knows no agent and no task
+    listed = asyncio.run(server.call_tool("list_authorized_envs", {})).structured_content
+    assert listed == {"agent_id": AGENT, "authorized_envs": []}
 
 
 @pytest.mark.parametrize(("change", "named"), [
@@ -280,8 +305,8 @@ def test_b62_prompt_promises_env_tools_only_when_the_run_gets_them(tmp_path: Pat
 
 def test_agent_with_empty_env_list_gets_nothing(tmp_path: Path):
     daemon = _daemon(tmp_path, {}, envs=[])
-    assert daemon._env_mcp_for_agent(AGENT) is None
-    assert daemon._env_mcp_for_agent("") is None
+    assert daemon._env_mcp_for_agent(AGENT, "p") is None
+    assert daemon._env_mcp_for_agent("", "p") is None
 
 
 def test_sync_never_writes_codex_config_or_runs_claude_mcp_add(tmp_path: Path, home: Path, cli_calls):

@@ -42,10 +42,10 @@ function join(state: StudioState, desk: Desk, entityId: string): void {
   const canvas = canvasOf(state, desk.projectId)!;
   if (canvas.cards.some((c) => c.entity_id === entityId)) return;
   const project = canvas.cards.find((c) => c.kind === "project" && state.inventory.projects!.some((p) => p.id === c.entity_id && p.project_id === desk.projectId))!;
-  const planners = canvas.cards.map((c) => c.entity_id).filter((id) => { const e = state.inventory.agents!.find((a) => a.id === id); return e && plansNow(e, desk.ws.brains); });
+  const planners = canvas.cards.map((c) => c.entity_id).filter((id) => { const e = state.inventory.agents!.find((a) => a.id === id); return e && plansNow(e, desk.ws.brains, canvas); });
   const others = canvas.cards.filter((c) => c.kind === "agent" && !planners.includes(c.entity_id));
   const low = others.sort((a, b) => b.y - a.y)[0];
-  canvas.cards.push({ entity_id: entityId, kind: "agent", x: low?.x ?? project.x - 340, y: low ? low.y + 220 : project.y, canvas_prompt_override: "" });
+  canvas.cards.push({ entity_id: entityId, kind: "agent", x: low?.x ?? project.x - 340, y: low ? low.y + 220 : project.y, canvas_prompt_override: "", role: "worker" });
   link(state, desk.projectId, entityId, project.entity_id, "worktree-rw");
   for (const planner of planners) link(state, desk.projectId, planner, entityId, "delegate");
 }

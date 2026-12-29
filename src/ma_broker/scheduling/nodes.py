@@ -783,7 +783,11 @@ class NodesMixin:
         local_agent_ids = {e["agent_id"] for e in executors}
         node_envs: dict[str, dict[str, Any]] = {}
         node_agent_envs: dict[str, list[dict[str, Any]]] = {}
-        pol_rows = self.storage.query_all("SELECT policy_json FROM topology_policies")
+        project_agent_envs: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        pol_rows = self.storage.query_all(
+            "SELECT p.project_id, p.policy_json FROM topology_policies p JOIN projects pr ON pr.project_id = p.project_id"
+            " WHERE pr.archived_at IS NULL ORDER BY p.rowid"
+        )
         for pr in pol_rows:
             pol = self.storage.loads(pr["policy_json"], {})
             # The stored policy keeps "this computer" as the card has it, which says nothing to another node.
@@ -796,7 +800,10 @@ class NodesMixin:
                     node_envs[eid] = edata
             for aid, elist in pol_agent_envs.items():
                 if aid in local_agent_ids and elist:
-                    # An agent may be granted envs by several projects: union them, don't let the last one win (F06).
+                    # What a task goes by: its own project's grants (B237).
+                    project_agent_envs.setdefault(pr["project_id"], {})[aid] = elist
+                    # For sessions outside a task and for older Workers. An agent may be granted envs by several
+                    # projects: union them, don't let the last one win (F06).
                     granted = node_agent_envs.setdefault(aid, [])
                     granted.extend(e for e in elist if e not in granted)
                     for e in elist:
@@ -816,6 +823,7 @@ class NodesMixin:
                 "node_id": node_id,
                 "envs": node_envs,
                 "agent_envs": node_agent_envs,
+                "project_agent_envs": project_agent_envs,
             },
             "pending_diagnostics": pending_diags,
             "stopped_turns": self.stopped_turns(node_id),

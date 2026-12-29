@@ -81,8 +81,10 @@ from ma_worker.adapters.base import (
     with_summary_instructions,
     writable_dirs,
 )
+from ma_worker import user_python
 from ma_worker.project_prepare import CACHE_ENV
 from ma_worker.discovery import discover_cli_models, discover_cli_version
+from ma_worker.harness import task_python
 from ma_worker.win_job import ManagedProcess, spawn_managed_process
 
 VALID_AGY_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
@@ -176,6 +178,9 @@ def sandbox_read_dirs(worktree: Path, env: Mapping[str, str]) -> list[Path]:
         dirs += _python_env_dirs(path.parent)
         if path.is_relative_to(home):  # tools installed for the user; the sandbox shows the system's own
             dirs += [path, path.parent / "lib" / "node_modules"]
+    python = task_python(dict(env))
+    if python != sys.executable:
+        dirs += user_python.folders(dict(env), python)
     return [
         path for path in dict.fromkeys(filter(None, dirs))
         if path.is_dir() and not home.is_relative_to(path)  # never the whole home directory

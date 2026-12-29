@@ -408,3 +408,34 @@ def test_a_plain_folder_on_a_node_is_snapshotted_as_a_child_and_merged(tmp_path)
         assert sched.project_node_source("app")["commit"] == synced["commit"]
     finally:
         storage.close()
+
+
+def test_snapshot_repositories_get_foreground_maintenance_settings(tmp_path):
+    """B228: a new snapshot repository and an older one without the settings both get them before fetching."""
+    folder = tmp_path / "files"
+    folder.mkdir()
+    (folder / "a.txt").write_text("one\n", encoding="utf-8")
+    root = tmp_path / "root"
+    root.mkdir()
+    settings = dir_import.load_import_settings(root)
+    preview = dir_import.snapshot_directory(str(folder), settings, root, inside_repo=None)
+    repo = dir_import.snapshot_repo(root, str(folder))
+    for key in ("gc.autoDetach", "maintenance.autoDetach"):
+        assert git(repo, "config", key) == "false"
+
+    for key in ("gc.autoDetach", "maintenance.autoDetach"):
+        subprocess.run(["git", "-C", str(repo), "config", "--unset", key], check=True, capture_output=True)
+    (folder / "a.txt").write_text("two\n", encoding="utf-8")
+    snapshot = dir_import.snapshot_directory(
+        str(folder), settings, root, inside_repo=None, parent=preview["commit"],
+    )
+    for key in ("gc.autoDetach", "maintenance.autoDetach"):
+        assert git(repo, "config", key) == "false"
+
+    for key in ("gc.autoDetach", "maintenance.autoDetach"):
+        subprocess.run(["git", "-C", str(repo), "config", "--unset", key], check=True, capture_output=True)
+    dir_import.export_to_directory(
+        str(folder), root, snapshot["commit"], preview["commit"], str(repo), "refs/heads/preview", {},
+    )
+    for key in ("gc.autoDetach", "maintenance.autoDetach"):
+        assert git(repo, "config", key) == "false"

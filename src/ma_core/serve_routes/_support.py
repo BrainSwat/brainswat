@@ -336,7 +336,7 @@ def _seed_default_project(app: FastAPI, broker_base_url: str) -> None:
                 "integration_branch": "agent/integration",
             },
             "guardrails": {
-                "default_task_timeout_sec": 900,
+                "default_task_timeout_sec": 1800,
                 "max_retries_per_task": 2,
                 "max_consecutive_failures": 3,
                 "max_total_attempts_per_run": 24,

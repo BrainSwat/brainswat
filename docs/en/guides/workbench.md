@@ -10,7 +10,7 @@ The workbench has three columns: the sidebar with your conversations, the canvas
 
 The canvas shows who works on the project. Each card says what its agent is doing now.
 
-- **Click a card** for its settings. On an agent's card, click the role, the permission, the model or the quota to go straight to it. The permission is for this project only; the model, the effort and the rest hold for all your projects. All of it counts from the next task.
+- **Click a card** for its settings. Click a task's title on an agent's card, or under "Now" in its details, to open that task's conversation directly. On an agent's card, click the role, the permission, the model or the quota to go straight to it. The permission is for this project only; the model, the effort and the rest hold for all your projects. All of it counts from the next task.
 - **Drag** a card to move it, or the background to move the view. Turn the mouse wheel to zoom; "Fit" shows everything.
 - **"Add"** opens a column on the right for agents and for [servers and containers](environments.md); it also says where the code of this project came from. Click one, and it appears on the canvas at once.
 - **The lines** say who may do what: whom the orchestrator may give work to, and whether an agent may use this project or that server. Click a line to change it or cut it. To make one, point at a card and pull from the dot at its edge to another card. Ctrl+Z takes it back.

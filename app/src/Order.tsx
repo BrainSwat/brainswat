@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { agentName, type Desk } from "./Actions";
 import { AgentMark, productOf } from "./Agent";
-import { isReviewed, isUndone, phase } from "./flow";
+import { isReviewed, isUndone, phase, type Change } from "./flow";
 import { T, clock } from "./i18n";
 import { Rail } from "./Marks";
 import type { Line } from "./model";
+import { Scan } from "./Scan";
 import { NODE_H, PAD, type Order } from "./sequence";
 import { stateWords } from "./stages";
 import { standOf } from "./TaskDialog";
@@ -39,8 +40,9 @@ export function standing(task: Task, all: Task[], inbox: InboxItem[], reviewed =
 }
 
 /** The tasks of the open batches and what waits for what. `lit` is the agent pointed at, here or on its card. */
-export function TaskOrder({ order, at, desk, lit, onLit, onFold }: {
+export function TaskOrder({ order, at, desk, lit, onLit, onFold, drawn, hidden, phone }: {
   order: Order; at: { x: number; y: number }; desk: Desk; lit: string | null; onLit: (agent: string | null) => void; onFold: () => void;
+  drawn: Change[]; hidden: boolean; phone: boolean;
 }) {
   const [near, setNear] = useState<string | null>(null);
   const { workers } = desk.ws.snap;
@@ -73,6 +75,7 @@ export function TaskOrder({ order, at, desk, lit, onLit, onFold }: {
                 aria-label={T(`${task.title}，${who}，${text}`, `${task.title}, ${who}, ${text}`)} title={`${task.title}\n${who} · ${text}`}
                 onMouseEnter={on} onMouseLeave={off} onFocus={on} onBlur={off}>
                 <AgentMark entity={entity} worker={worker} small /><b>{task.title}</b><span>{text}</span><Rail task={task} now={now} small />
+                {!phone && <Scan drawn={drawn} shown={id} scope={desk.projectId} hidden={hidden} />}
               </button>;
             })}
           </div>

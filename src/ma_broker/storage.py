@@ -303,6 +303,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     current_lease_id TEXT,
     retry_context_json TEXT,
     restart_attempt INTEGER,
+    extended_timeout_sec INTEGER,
     dag_approval_required INTEGER NOT NULL DEFAULT 0,
     plan_role TEXT NOT NULL DEFAULT 'none' CHECK (plan_role IN ('none', 'planned', 'added')),
     needs_operator INTEGER NOT NULL DEFAULT 0,
@@ -372,6 +373,7 @@ CREATE TABLE IF NOT EXISTS attempts (
     finished_at TEXT,
     model_choice_json TEXT,
     permission_json TEXT,
+    timeout_sec INTEGER,
     FOREIGN KEY(task_id) REFERENCES tasks(task_id) ON DELETE CASCADE
 );
 
@@ -1065,6 +1067,11 @@ class BrokerStorage:
                     conn.execute("ALTER TABLE attempts ADD COLUMN model_choice_json TEXT")
                 if "permission_json" not in attempt_columns:
                     conn.execute("ALTER TABLE attempts ADD COLUMN permission_json TEXT")
+                if "timeout_sec" not in attempt_columns:  # the limit this attempt ran with
+                    conn.execute("ALTER TABLE attempts ADD COLUMN timeout_sec INTEGER")
+                # What a task may take at least, since an attempt of it ran out of time.
+                if "extended_timeout_sec" not in {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}:
+                    conn.execute("ALTER TABLE tasks ADD COLUMN extended_timeout_sec INTEGER")
                 if "permission_granted" not in {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}:
                     conn.execute("ALTER TABLE tasks ADD COLUMN permission_granted TEXT")
                 # F100: the other branch a task starts from or merges in, resolved when it was submitted.

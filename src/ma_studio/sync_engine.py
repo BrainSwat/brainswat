@@ -14,17 +14,18 @@ from dataclasses import dataclass
 from typing import Any
 
 from ma_studio.compiler import _default_in_english, compile_agent_prompt, compile_canvas_prompts
-from ma_studio.models import resolve_project_canvases
+from ma_studio.models import canvas_role, resolve_project_canvases
 
 from ma_core.instruction_files import instruction_file_for_cli
 from ma_core.messages import tr
 
 
 def is_brain_agent(agent: dict[str, Any], canvas: dict[str, Any] | None, agent_ids: set[str]) -> bool:
-    """Same rule as the Studio client (`getCanvasAgentRoleInfo`): explicit role, else a Claude agent or one that
-    can hand work to another agent card (delegate/peer/review-only out, or such a bidirectional edge in)."""
-    role = agent.get("role") or "auto"
-    if role in ("brain", "worker"):
+    """Same rule as the Studio client (`getCanvasAgentRoleInfo`): explicit role on this canvas (`canvas_role`), else a
+    Claude agent or one that can hand work to another agent card (delegate/peer/review-only out, or such a
+    bidirectional edge in)."""
+    role = canvas_role(agent, canvas)
+    if role != "auto":
         return role == "brain"
     if (agent.get("provider") or {}).get("type") == "claude_code":
         return True

@@ -51,6 +51,8 @@ from ma_worker.adapters.base import (
     permission_request,
     read_summary_file,
     summary_mtime,
+    toml_list,
+    toml_text,
     with_summary_instructions,
     writable_dirs,
 )
@@ -74,8 +76,7 @@ APP_SERVER_QUOTA_TIMEOUT_SEC = 5
 
 
 def sandbox_writable_root_override(*directories: Path | str) -> list[str]:
-    roots = json.dumps([str(directory) for directory in directories])
-    return ["-c", f"sandbox_workspace_write.writable_roots={roots}"]
+    return ["-c", f"sandbox_workspace_write.writable_roots={toml_list(map(str, directories))}"]
 
 
 def _user_config() -> dict[str, Any] | None:
@@ -110,7 +111,7 @@ def push_guard_override(settings: GitSettings) -> list[str]:
     variables of the environment."""
     if not settings or "shell_environment_policy" not in (_user_config() or {}):
         return []
-    return ["-c", f"shell_environment_policy.set.GIT_CONFIG_PARAMETERS={json.dumps(with_git_settings('', settings))}"]
+    return ["-c", f"shell_environment_policy.set.GIT_CONFIG_PARAMETERS={toml_text(with_git_settings('', settings))}"]
 
 
 def windows_sandbox_override() -> list[str]:

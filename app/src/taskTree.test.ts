@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LIMIT, arrange, before, byChecks, count, fold, kept, past, rowOf, type Place, type Row } from "./taskTree";
+import { LIMIT, NO_READINGS, arrange, before, byChecks, count, fold, kept, noteFeed, noteWorkspace, past, resetFeed, rowOf, turns, wasBroken, type Place, type Row } from "./taskTree";
 import type { FeedCard, InboxItem, Run, Task } from "./types";
 
 let seq = 0;
@@ -109,6 +109,72 @@ describe("many tasks", () => {
   it("a plan to approve is shown whole, and few tasks never fold", () => {
     expect(fold(many(() => ({ status: "AWAITING_APPROVAL" })), new Set()).shown.length).toBe(30);
     expect(fold(many(() => ({ status: "ACCEPTED" })).slice(0, LIMIT), new Set()).shown.length).toBe(LIMIT);
+  });
+});
+
+it("the words of a row come in when the state changed in sight, each time once", () => {
+  const said = (is: string, text: string, waits = false) => ({ is, text, waits });
+  const queued = said("queued", "Queued"), work = said("work", "Working"), quota = said("quota", "Waits until 14:00", true);
+  expect(turns(null, queued, false)).toBe(0); // it was opened with them
+  expect(turns({ ...queued, n: 0 }, work, false)).toBe(1);
+  expect(turns({ ...work, n: 1 }, said("check", "Checking"), false)).toBe(2);
+  expect(turns({ ...quota, n: 1 }, { ...quota, text: "Waits until 15:00" }, false)).toBe(1); // only what it waits for
+  expect(turns({ ...queued, n: 1 }, work, true)).toBe(0); // out of sight
+});
+
+describe("disconnect and gap suppression for status words", () => {
+  const said = (is: string, text: string) => ({ is, text, waits: false });
+  const step = (seen: { ws: number; feed: number }, was: { is: string; text: string; waits: boolean; n: number }, now: { is: string; text: string; waits: boolean }, r: ReturnType<typeof noteWorkspace>) =>
+    turns(was, now, wasBroken(seen, r));
+
+  it("suppresses both workspace and feed changes after a short disconnect (< 25 s), then animates later changes", () => {
+    let r = noteFeed(noteWorkspace(NO_READINGS, 8_000, false), 1, 8_050);
+    let seenA = { ws: r.ws, feed: r.feed };
+    let seenB = { ws: r.ws, feed: r.feed };
+    // Short disconnect: `lost` goes true, then false before workspace refreshes.
+    r = noteWorkspace(r, 8_000, true);
+    r = noteWorkspace(r, 8_000, false);
+    // Workspace arrives first with a change on A.
+    r = noteWorkspace(r, 14_000, false);
+    expect(step(seenA, { ...said("queued", "Queued"), n: 1 }, said("work", "Working"), r)).toBe(0);
+    seenA = { ws: r.ws, feed: r.feed };
+    seenB = { ws: r.ws, feed: r.feed };
+    // Feed arrives shortly after with a change on B.
+    r = noteFeed(r, 2, 14_050);
+    expect(step(seenB, { ...said("work", "Working"), n: 1 }, said("merged", "Merged"), r)).toBe(0);
+    seenA = { ws: r.ws, feed: r.feed };
+    seenB = { ws: r.ws, feed: r.feed };
+    // Subsequent live change after both caught up animates normally.
+    r = noteWorkspace(r, 16_000, false);
+    expect(step(seenA, { ...said("work", "Working"), n: 0 }, said("review", "In review"), r)).toBe(1);
+  });
+
+  it("suppresses both sources after a > 25 s gap regardless of which arrives first, and never treats a long-idle row as disconnected", () => {
+    let r = noteFeed(noteWorkspace(NO_READINGS, 1_000, false), 1, 1_050);
+    const idleRow = { ws: r.ws, feed: r.feed };
+    // Steady readings every 10 s for 40 s: a row that did not re-render since t=1_000 still animates on its next change.
+    for (let i = 1; i <= 4; i++) {
+      r = noteWorkspace(r, 1_000 + i * 10_000, false);
+      r = noteFeed(r, 1 + i, 1_050 + i * 10_000);
+    }
+    expect(step(idleRow, { ...said("queued", "Queued"), n: 0 }, said("work", "Working"), r)).toBe(1);
+
+    // Now a 30 s gap where feed arrives BEFORE workspace.
+    let seen = { ws: r.ws, feed: r.feed };
+    r = noteFeed(r, 6, 71_000);
+    expect(step(seen, { ...said("work", "Working"), n: 1 }, said("merged", "Merged"), r)).toBe(0);
+    seen = { ws: r.ws, feed: r.feed };
+    r = noteWorkspace(r, 71_050, false);
+    expect(step(seen, { ...said("merged", "Merged"), n: 0 }, said("undone", "Undone"), r)).toBe(0);
+    seen = { ws: r.ws, feed: r.feed };
+    // Live change after both caught up animates.
+    r = noteWorkspace(r, 73_000, false);
+    expect(step(seen, { ...said("undone", "Undone"), n: 0 }, said("queued", "Queued"), r)).toBe(1);
+
+    // Switching conversations clears the old feed timestamp so opening a talk later is not treated as a gap.
+    r = resetFeed(r);
+    r = noteFeed(r, 7, 130_000);
+    expect(wasBroken({ ws: r.ws, feed: r.feed }, r)).toBe(false);
   });
 });
 

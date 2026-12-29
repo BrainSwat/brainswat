@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import http.server
 import json
 import os
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -645,3 +647,38 @@ def test_paired_credentials_are_for_their_owner_only(tmp_path: Path) -> None:
     (tmp_path / "node_credentials.tmp").write_text("left by an older version")
     path = save_paired_credentials(tmp_path, {"worker_token": "t", "hmac_secret": "h"})
     assert path.stat().st_mode & 0o077 == 0
+
+
+def test_git_reaches_the_other_computer_past_a_proxy_and_a_shell_s_own_exceptions(tmp_path, monkeypatch):
+    """B229: curl prefers `no_proxy`; one with only an address range, which an older curl cannot read, sent git to the proxy."""
+    asked: list[str] = []
+
+    def answering(name: str) -> http.server.ThreadingHTTPServer:
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(name)
+                self.send_error(404)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    with answering("broker") as broker, answering("proxy") as proxy:
+        for name in ("http_proxy", "HTTP_PROXY"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{proxy.server_port}")
+        for name in ("NO_PROXY", "no_proxy"):  # on Windows both are one variable
+            monkeypatch.setenv(name, "100.64.0.0/10")
+        address = f"http://127.0.0.1:{broker.server_port}"
+        config = WorkerConfig(local_root=tmp_path / "w", broker_url=address)
+        config.spool_dir.mkdir(parents=True, exist_ok=True)
+        git = ["git", "ls-remote", f"{address}/git/p.git"]
+        subprocess.run(git, env=GitWorkspace(config, lambda: "t").auth_env(), capture_output=True, timeout=30)
+        assert asked and set(asked) == {"broker"}
+        asked.clear()
+        subprocess.run(git, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"), capture_output=True, timeout=30)
+        assert set(asked) == {"proxy"}  # what this shell does by itself
+        for server in (broker, proxy):
+            server.shutdown()

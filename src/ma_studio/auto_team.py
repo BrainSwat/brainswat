@@ -14,6 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ma_studio.models import canvas_role
+
 # A planner must be a CLI the Broker can drive turn by turn, in order of preference. Claude Code and Codex get the
 # Brain's tools with each turn; AGY keeps a registration in the user's own configuration, so it comes after them, and
 # DeepSeek Harness is paid by use, so it plans only when no other can.
@@ -117,6 +119,34 @@ def _agent_entity(member: dict[str, Any], *, node_id: str, role: str, here: bool
     }
 
 
+def _canvases_with(state: dict[str, Any], agent_id: str) -> list[dict[str, Any]]:
+    return [canvas for canvas in state["canvases"] if any(card["entity_id"] == agent_id for card in canvas["cards"])]
+
+
+def _card(canvas: dict[str, Any], agent_id: str) -> dict[str, Any]:
+    return next(card for card in canvas["cards"] if card["entity_id"] == agent_id)
+
+
+def plain_executors(state: dict[str, Any]) -> frozenset[str]:
+    """Agents the operator lets plan nowhere: plain executors on every canvas they are on."""
+    return frozenset(
+        agent["id"] for agent in state["inventory"]["agents"]
+        if all(canvas_role(agent, canvas) == "worker" for canvas in _canvases_with(state, agent["id"]) or [None])
+    )
+
+
+def _stays_executor_elsewhere(state: dict[str, Any], canvas_id: str, agent_id: str) -> None:
+    """An agent that never planned is about to. Where neither its role nor a line that hands out work says it plans, it
+    has only worked so far, and an "auto" Claude Code would begin to plan there too: its card there says so now."""
+    agent = next(item for item in state["inventory"]["agents"] if item["id"] == agent_id)
+    if agent.get("brain_id"):
+        return
+    for canvas in _canvases_with(state, agent_id):
+        hands_out = any(edge["permission"] == "delegate" and edge["source"] == agent_id for edge in canvas["edges"])
+        if canvas["id"] != canvas_id and not hands_out and canvas_role(agent, canvas) == "auto":
+            _card(canvas, agent_id)["role"] = "worker"
+
+
 def governing_team(state: dict[str, Any], project_id: str) -> dict[str, Any] | None:
     """The canvas that governs the project, when it already has an agent on it."""
     canvas_id = (state.get("project_canvas") or {}).get(project_id)
@@ -177,8 +207,8 @@ def place_team(
         if member["agent_id"] not in known:
             role = "brain" if member["agent_id"] == plan.planner_id else "worker"
             inventory["agents"].append(_agent_entity(member, node_id=node_id, role=role))
-        elif member["agent_id"] == plan.planner_id:
-            next(item for item in inventory["agents"] if item["id"] == plan.planner_id)["role"] = "brain"
+    if plan.planner_id:
+        _stays_executor_elsewhere(state, canvas["id"], plan.planner_id)
 
     others = [member["agent_id"] for member in plan.members if member["agent_id"] != plan.planner_id]
     middle = 100 + max(0, len(others) - 1) * ROW_HEIGHT // 2
@@ -186,6 +216,8 @@ def place_team(
 
     def card(entity_id: str, kind: str, x: int, y: int) -> None:
         canvas["cards"].append({"entity_id": entity_id, "kind": kind, "x": x, "y": y, "canvas_prompt_override": ""})
+        if kind == "agent":  # for this canvas only: what the agent does on others stays as it is
+            canvas["cards"][-1]["role"] = "brain" if entity_id == plan.planner_id else "worker"
 
     def connect(source: str, target: str, permission: str, direction: str, note: str) -> None:
         canvas["edges"].append({
@@ -279,7 +311,7 @@ def add_members(
         spot = max(column, key=lambda card: card["y"], default={"x": COLUMN_X["executor"], "y": 100 - ROW_HEIGHT})
         canvas["cards"].append({
             "entity_id": agent_id, "kind": "agent", "x": spot["x"], "y": spot["y"] + ROW_HEIGHT,
-            "canvas_prompt_override": "",
+            "canvas_prompt_override": "", "role": "worker",
         })
         links = [(agent_id, project["id"], "worktree-rw", "bidirectional", "Isolated Worktree RW")] + [
             (planner, agent_id, "delegate", "directed", "Brain dispatches tasks to this teammate")
@@ -292,31 +324,49 @@ def add_members(
             })
 
 
-def let_plan(state: dict[str, Any], canvas_id: str, agent_id: str) -> None:
-    """Make an agent of the canvas a planner beside any other: it may hand tasks to every agent there. Nothing moves."""
+def let_plan(state: dict[str, Any], canvas_id: str, agent_id: str) -> Callable[[dict[str, Any]], None]:
+    """Make an agent of the canvas a planner beside any other: it may hand tasks to every agent there. Nothing moves, and
+    on its other canvases it does what it did. Returns what takes exactly this back, in a state changed since."""
     canvas = next(item for item in state["canvases"] if item["id"] == canvas_id)
-    next(item for item in state["inventory"]["agents"] if item["id"] == agent_id)["role"] = "brain"
+    before = {item["id"]: _card(item, agent_id).get("role") for item in _canvases_with(state, agent_id)}
+    _stays_executor_elsewhere(state, canvas_id, agent_id)
+    _card(canvas, agent_id)["role"] = "brain"
     known = {(edge["source"], edge["target"]) for edge in canvas["edges"] if edge["permission"] == "delegate"}
     taken = {edge["id"] for edge in canvas["edges"]}
+    added = set()
     for card in canvas["cards"]:
         target = card["entity_id"]
         if card["kind"] != "agent" or target == agent_id or (agent_id, target) in known:
             continue
         edge_id = f"edge-{agent_id}-plans-{target}"
+        if edge_id in taken:
+            edge_id = f"{edge_id}-{len(canvas['edges'])}"
+        added.add(edge_id)
         canvas["edges"].append({
-            "id": edge_id if edge_id not in taken else f"{edge_id}-{len(canvas['edges'])}", "source": agent_id,
-            "target": target, "permission": "delegate", "direction": "directed",
+            "id": edge_id, "source": agent_id, "target": target, "permission": "delegate", "direction": "directed",
             "note": "Brain dispatches tasks to this teammate",
         })
 
+    def undo(later: dict[str, Any]) -> None:
+        for item in _canvases_with(later, agent_id):
+            if item["id"] in before:
+                card = _card(item, agent_id)
+                card.pop("role", None)
+                if before[item["id"]]:
+                    card["role"] = before[item["id"]]
+            if item["id"] == canvas_id:
+                item["edges"] = [edge for edge in item["edges"] if edge["id"] not in added]
 
-def stop_planning(state: dict[str, Any], agent_id: str) -> None:
-    """Make a planner a plain executor. An agent has one role on every canvas, so it stops planning on all of them."""
-    next(item for item in state["inventory"]["agents"] if item["id"] == agent_id)["role"] = "worker"
-    for canvas in state["canvases"]:
-        canvas["edges"] = [
-            edge for edge in canvas["edges"] if not (edge["permission"] == "delegate" and edge["source"] == agent_id)
-        ]
+    return undo
+
+
+def stop_planning(state: dict[str, Any], canvas_id: str, agent_id: str) -> None:
+    """Make a planner a plain executor on this canvas. On its others it goes on planning (B236)."""
+    canvas = next(item for item in state["canvases"] if item["id"] == canvas_id)
+    _card(canvas, agent_id)["role"] = "worker"
+    canvas["edges"] = [
+        edge for edge in canvas["edges"] if not (edge["permission"] == "delegate" and edge["source"] == agent_id)
+    ]
 
 
 def suggest_verification(

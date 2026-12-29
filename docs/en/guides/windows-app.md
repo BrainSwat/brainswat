@@ -6,7 +6,7 @@ The Windows program is BrainSwat with everything it needs, for one computer. It 
 
 To work together with another computer of yours, [pair them over Tailscale](add-a-machine.md#pair-them-over-tailscale) under "Connections". To use it on your phone, see [Open it on your phone](remote-access.md#open-it-on-your-phone). A browser on another computer cannot open it: for that, [install BrainSwat from the command line](../quickstart.md#1-install) instead.
 
-**It is new.** Antigravity and OpenCode have completed tasks with BrainSwat running directly on Windows; Codex and Claude Code have not yet. The program was tried on Windows 10. On Windows 11 it was installed and used on one computer; a goal has not been followed there all the way to a delivery.
+**It is new.** Codex, Antigravity and OpenCode have completed tasks with BrainSwat running directly on Windows; Claude Code has not yet. The program was tried on Windows 10. On Windows 11 it is used on one computer for real work, from a goal to a delivery.
 
 ## Install
 
@@ -72,7 +72,7 @@ Go on with [step 3 of the quick start](../quickstart.md#3-open-a-project).
 
 Each project can have a [window of its own](workbench.md#one-window-for-each-project). When you close the last one, BrainSwat keeps running: its icon stays at the right end of the taskbar, perhaps behind the small arrow there. Click the icon to get the window back.
 
-The window has no title bar: drag it by the empty space at its top, double-click there to maximise or restore it. The classic view still has the title bar of Windows.
+The window has no title bar: drag it by the empty space at its top, double-click there to maximise or restore it, right-click for the window's menu. The classic view still has the title bar of Windows.
 
 A right-click on the icon has:
 

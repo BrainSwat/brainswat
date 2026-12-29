@@ -12,6 +12,7 @@ import { CeilingDial } from "./Permission";
 import { State } from "./State";
 import { EFFORTS_OF, ModelBox, Plans, configOf } from "./Knobs";
 import { Advanced, Folder, Lines, PutAway, fromLines } from "./Project";
+import { RecentPullRequests } from "./PullRequests";
 import { useReadings, type Readings } from "./readings";
 import { AddPanel } from "./AddPanel";
 import { EnvMark, EnvSettings, EnvStatus } from "./Envs";
@@ -27,6 +28,7 @@ import { windowName, agentCard, elsewhere, headline, leftOf, plansNow, projectCa
 import type { Balance, Brain, Entity, Project, QuotaPolicy, Task, Worker } from "./types";
 import { Icon, useAct, useSay } from "./ui";
 import { isBuddy, troubleNow } from "./workbuddy";
+import { canvasOf } from "./workspace";
 
 const Radio = ({ name, value, now, label, hint, onPick }: {
   name: string; value: string; now: string; label: string; hint: string; onPick: (value: string) => void;
@@ -82,7 +84,9 @@ function AgentSheet({ entity, worker, brain, desk, readings, onGone }: { entity:
   const now = config?.max_concurrency ?? 1;
   return <>
     {(told.length > 0 || card.items.length > 0 || need || why) && <><h4>{T("现在", "Now")}</h4>
-      {told.map((line, i) => <div key={i} className={`st ${line.tone}`}><i /><span>{line.text}</span></div>)}
+      {told.map((line, i) => <div key={line.taskId ?? i} className={`st ${line.tone}`}><i />{line.taskId
+        ? <button type="button" className="link" aria-label={T(`${line.text}，打开任务对话`, `${line.text}, open task conversation`)} onClick={() => desk.openTaskTalk(line.taskId!)}>{line.text}</button>
+        : <span>{line.text}</span>}</div>)}
       {card.items.map((item) => <div key={inboxKey(item)} className="ask"><b><State is="you" />{headline(item)}</b><p>{[whyMe(item), itemDetail(item, desk)].filter(Boolean).join(T("", " "))}</p><ItemActions item={item.planner_away ? withSendBack(item, desk.projectId) : item} desk={desk} /></div>)}
       {!PHONE && brain && outOfQuota(brain) && <p className="h">{T("额度提前恢复或刚充过值，读到后会自己继续。也可以", "If its quota came back early or you bought more, it goes on by itself once that is read. Or ")}<button type="button" className="link" onClick={() => void save(`/api/live/brains/${q(brain.brain_id)}/wake`, "POST", {})}>{T("现在就试", "try now")}</button></p>}
       {need && <AgentSignIn cli={need.cli} node={need.node} refused={need.refused} refresh={desk.refresh} />}
@@ -140,6 +144,7 @@ function ProjectStatus({ entity, project, desk, delivery }: { entity: Entity; pr
     {card.items.map((item) => <div key={item.kind + item.run_id} className="ask"><b>{headline(item)}</b><p>{[whyMe(item), itemDetail(item, desk)].filter(Boolean).join(T("", " "))}</p><ItemActions item={item.planner_away ? withSendBack(item, desk.projectId) : item} desk={desk} /></div>)}
     {delivery}
     {project && !PHONE && <Sync project={project} desk={desk} />}
+    <RecentPullRequests projectId={desk.projectId} />
     {runs.slice(0, 4).map((run) => <div key={run.run_id}><h4>{run.title}</h4>{run.tasks.length ? <TaskRows tasks={run.tasks} desk={desk} /> : <p className="h">{T("还没有任务。", "No tasks yet.")}</p>}</div>)}
     <h4>{T("代码", "Code")}</h4>
     <dl>{!PHONE && <><dt>{T("位置", "Where")}</dt><dd><Folder projectId={desk.projectId} shown={entity.path} /></dd></>}<dt>{T("交付", "Delivery")}</dt><dd><DeliveredHow projectId={desk.projectId} /></dd></dl>
@@ -183,7 +188,7 @@ export function Panel({ entity, adding, toSettings, desk, onClose, delivery }: {
   const seen = now ?? shown, e = seen === "adding" ? null : seen;
   const agent = e?.kind === "agent" ? e : null;
   const worker = agent ? desk.ws.snap.workers.find((w) => w.agent_id === (agent.agent_id ?? agent.id)) : undefined;
-  const brain = agent && plansNow(agent, desk.ws.brains) ? desk.ws.brains.find((b) => b.brain_id === agent.brain_id) : undefined;
+  const brain = agent && plansNow(agent, desk.ws.brains, canvasOf(desk.ws.state, desk.projectId)) ? desk.ws.brains.find((b) => b.brain_id === agent.brain_id) : undefined;
   const project = desk.ws.snap.projects.find((p) => p.project_id === desk.projectId);
   const readings = useReadings(worker, entity?.kind === "agent", desk);
   const { act } = useAct();

@@ -2,14 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import ntpath
+import os
+import shlex
+import subprocess
+import sys
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from ma_worker import harness
+from ma_worker import harness, private_node
 from ma_worker.adapters import agy_adapter, base, claude_code_adapter, codex_adapter, custom_cli_adapter
+from ma_worker.adapters.mock_adapter import MockAdapter
 
 
 @pytest.fixture
@@ -94,3 +100,50 @@ def test_agy_retry_uses_worker_python_when_path_is_missing(windows_python, invoc
 def test_verification_preserves_path_order_when_worker_python_is_listed(windows_python):
     env = {"Path": ";".join([r"C:\other-python", windows_python.swapcase()])}
     assert harness.verification_env(env) == env
+
+
+@pytest.fixture
+def installed_copy(tmp_path, monkeypatch):
+    """BrainSwat's own Python has no pytest and comes first on PATH; then a `python` that does not run, as the one that only
+    opens the Store; then a tool; then the user's Python, which is only called `python3` and has no pytest either."""
+    find_spec = harness.importlib.util.find_spec
+    monkeypatch.setattr(harness.importlib.util, "find_spec", lambda name: None if name == "pytest" else find_spec(name))
+    private_node.use(tmp_path / "worker")
+    folders = {name: tmp_path / name for name in ("store", "tools", "user")}
+    for folder, name, script in (
+        ("store", "python", "exit 9"), ("tools", "node", "exit 0"),
+        ("user", "python3", f'WHOSE=user exec {shlex.quote(sys.executable)} -S "$@"'),
+    ):
+        folders[folder].mkdir()
+        (folders[folder] / name).write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        (folders[folder] / name).chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, (Path(sys.executable).parent, *folders.values()))))
+    return folders
+
+
+def check(tmp_path, cmd, **options):
+    outcome = asyncio.run(harness.VerificationHarness(tmp_path / "artifacts").run_checks(
+        project_id="p1", task_id="t1", attempt_no=1, worktree_path=tmp_path, commands=[{"name": "check", "cmd": cmd, **options}],
+    ))
+    return outcome.results[0]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fake executables are POSIX shell scripts")
+def test_an_installed_copy_uses_the_users_python_for_executor_and_checks(installed_copy, tmp_path):
+    whose = """python -c "import os; print(os.environ['WHOSE'])" """.strip()
+    assert harness.task_python(harness.verification_env()) == str(installed_copy["user"] / "python3")
+    assert [check(tmp_path, whose, shell=shell)["output_tail"] for shell in (False, True)] == ["user", "user"]
+    env = MockAdapter("executor")._launch_env()
+    assert subprocess.run(["/bin/sh", "-c", whose], env=env, capture_output=True, text=True).stdout == "user\n"
+    # The user's programs keep their order, and what BrainSwat brings is still found.
+    entries = env["PATH"].split(os.pathsep)
+    assert entries[1:] == [*map(str, installed_copy.values()), str(Path(sys.executable).parent)]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fake executables are POSIX shell scripts")
+def test_a_check_without_pytest_names_the_python_and_both_ways_out(installed_copy, tmp_path):
+    result = check(tmp_path, "python -m pytest -q")
+    assert not result["passed"]
+    hint = result["output_tail"].splitlines()[-1]
+    assert f'"{sys.executable}" -m pip install pytest' in hint
+    assert "Prepare the environment first" in hint

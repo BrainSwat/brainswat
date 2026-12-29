@@ -461,6 +461,7 @@ class CanvasRevisionRoutesTests(unittest.IsolatedAsyncioTestCase):
                         (("canvases", 0, "cards"), {}),
                         (("canvases", 0, "edges", 0), None),
                         (("inventory", "agents", 0, "base_prompt"), 42),
+                        (("canvases", 0, "cards", 0, "role"), "boss"),
                     ):
                         with self.subTest(path=path):
                             state = build_brain_state()

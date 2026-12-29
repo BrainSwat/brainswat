@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import threading
+import tomllib
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +26,7 @@ from ma_git.git_http_gateway import _parse_cgi_response, find_git_http_backend, 
 from ma_worker.adapters import (
     AcpAdapter, AgyCliOrSdkAdapter, ClaudeCodeCliAdapter, CodexCliAdapter, CustomCliAdapter, DshAdapter, ExecutionInvocation,
 )
+from ma_worker.adapters.codex_adapter import push_guard_override
 from ma_worker.push_guard import REFUSED, push_guard, with_git_settings
 
 HOST, GATEWAY = "http://git.example.test", "http://100.64.0.9:8443"  # another host; the Broker on another computer
@@ -128,6 +130,21 @@ def place(tmp_path, monkeypatch):
     yield Place
     server.shutdown()
     server.server_close()
+
+
+def test_codex_gets_the_guard_whole_through_the_launcher_npm_makes_on_windows(tmp_path, monkeypatch):
+    """B231: `codex.cmd` runs in `cmd.exe`, which took a `|` of the guard for a pipe, and Codex never started."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text('[shell_environment_policy]\ninherit = "all"\n', encoding="utf-8")
+    settings = push_guard(GATEWAY, tmp_path)
+    flag, option = push_guard_override(settings)
+    assert tomllib.loads(option)["shell_environment_policy"]["set"]["GIT_CONFIG_PARAMETERS"] == with_git_settings("", settings)
+    assert not set(option.partition("=")[2][1:-1]) & set('"&|<>^%!()')
+    if os.name == "nt":
+        launcher = tmp_path / "codex.cmd"
+        launcher.write_text(f'@"{sys.executable}" -c "import json, sys; print(json.dumps(sys.argv[1:]))" %*\n', encoding="utf-8")
+        done = subprocess.run([str(launcher), "exec", flag, option, "-"], capture_output=True, text=True, timeout=60)
+        assert json.loads(done.stdout) == ["exec", flag, option, "-"], done.stderr
 
 
 @pytest.mark.parametrize("level", ["", "read", "edit", "edit_net", "full"])

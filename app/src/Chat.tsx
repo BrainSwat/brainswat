@@ -26,7 +26,7 @@ import { Outputs, Said } from "./Files";
 import { fromLines } from "./Project";
 import { Answers, Ask, Asked } from "./Questions";
 import { TaskTree, useFresh, type Folds } from "./Tree";
-import { arrange, before, linesOf, names, past, type Place, grown } from "./taskTree";
+import { NO_READINGS, arrange, before, grown, linesOf, names, noteFeed, noteWorkspace, past, resetFeed, type Place, type Readings } from "./taskTree";
 import { Choice, type Stop } from "./Dial";
 import { bring, follows, type Sought } from "./found";
 import type { useEvents } from "./Lines";
@@ -46,6 +46,7 @@ const autonomyStops = (): Stop[] => [
 
 function useFeed(conversationId: string | null, tick: number, onGone: () => void) {
   const [feed, setFeed] = useState<{ id: string; cards: FeedCard[]; state: FeedState; view: Conversation; whole: boolean } | null>(null);
+  const [readSeq, setReadSeq] = useState<{ id: string | null; seq: number; at: number }>({ id: null, seq: 0, at: 0 });
   const at = useRef<{ id: string | null; seq: number; busy: boolean; again: boolean }>({ id: null, seq: 0, busy: false, again: false });
   const gone = useRef(onGone);
   gone.current = onGone;
@@ -65,6 +66,7 @@ function useFeed(conversationId: string | null, tick: number, onGone: () => void
           return keep(old, { id: here.id!, state: page.state, view: page.conversation, whole: !page.more, cards: grown(known, Boolean(old?.whole), page.cards) });
         });
       }
+      setReadSeq((old) => ({ id: here.id, seq: old.seq + 1, at: Date.now() }));
     } catch (err) {
       // Its project was deleted and opened anew under the same name: a start would go nowhere. Anything else is read again at the next refresh.
       if ((err as ApiError).status === 404 && at.current === here) gone.current();
@@ -77,7 +79,8 @@ function useFeed(conversationId: string | null, tick: number, onGone: () => void
     if (at.current.id !== conversationId) at.current = { id: conversationId, seq: 0, busy: false, again: false };
     void read();
   }, [conversationId, tick, read]);
-  return { feed: feed && feed.id === conversationId ? feed : null, read };
+  const own = readSeq.id === conversationId;
+  return { feed: feed && feed.id === conversationId ? feed : null, feedSeq: own ? readSeq.seq : 0, feedAt: own ? readSeq.at : 0, read };
 }
 
 const agentOf = (desk: Desk, id: string | null | undefined): Entity | undefined => desk.entities.find((e) => (e.agent_id ?? e.id) === id || e.brain_id === id);
@@ -248,8 +251,8 @@ function writers(desk: Desk, canvasId: string): string[] {
  *  the usual for changing code), who plans, and whether it is being asked if the work may go without checks. */
 interface Choice { place: string; worker?: string | null; level?: Level | null; planner?: string | null; unchecked?: boolean }
 
-export function Chat({ desk: outer, tick, mode, setMode, planners, conversations, current, setCurrent, reload, primaryItem, mention, onMentioned, delivery, delivered, canvasId, settling, events, lit, start, small, covered, child, openChild, onTall, sought, onSought }: {
-  desk: Desk; tick: number; mode: ChatMode; setMode: (mode: ChatMode) => void; planners: Entity[]; canvasId: string;
+export function Chat({ desk: outer, tick, lost, mode, setMode, planners, conversations, current, setCurrent, reload, primaryItem, mention, onMentioned, delivery, delivered, canvasId, settling, events, lit, start, small, covered, child, openChild, onTall, sought, onSought }: {
+  desk: Desk; tick: number; lost: boolean; mode: ChatMode; setMode: (mode: ChatMode) => void; planners: Entity[]; canvasId: string;
   conversations: Conversation[]; current: string | null; setCurrent: (id: string | null, from?: string | null) => void; reload: () => Promise<void>;
   primaryItem: InboxItem | null; mention: { path: string } | null; onMentioned: () => void; delivery: React.ReactNode;
   onTall: (px: number) => void; // how much of the canvas the box in the middle takes
@@ -260,7 +263,11 @@ export function Chat({ desk: outer, tick, mode, setMode, planners, conversations
   sought: Sought | null; onSought: () => void; // found by a search: to be brought into sight
   events: ReturnType<typeof useEvents>; lit: boolean; // what happened just now, and whether the lights of the steps run here
 }) {
-  const { feed, read } = useFeed(current, tick, () => setCurrent(null));
+  const { feed, feedSeq, feedAt, read } = useFeed(current, tick, () => setCurrent(null));
+  const readingsRef = useRef<{ id: string | null; state: Readings }>({ id: current, state: NO_READINGS });
+  if (readingsRef.current.id !== current) readingsRef.current = { id: current, state: resetFeed(readingsRef.current.state) };
+  readingsRef.current.state = noteFeed(noteWorkspace(readingsRef.current.state, tick, lost), feedSeq, feedAt);
+  const readings = readingsRef.current.state;
   const openTask = useSame((id: string) => {
     const own = conversations.find((c) => c.conversation_id === current)?.run_ids ?? [];
     if (outer.ws.snap.snapshot?.runs.some((r) => own.includes(r.run_id) && r.tasks.some((t) => t.task_id === id))) openChild(id); else outer.openTask(id);
@@ -521,12 +528,21 @@ export function Chat({ desk: outer, tick, mode, setMode, planners, conversations
   const written = `${lang} ${new Date().toDateString()}`;
   const place = (p: Place) => (p === foundAt ? [<i key="sought" className="sought" hidden />, body(p)] : body(p));
   const body = ({ card, tree, begun }: Place) => <CardBody key={card.seq} written={written} card={card} begun={begun} named={named} desk={desk} planner={planner} onStart={startProposal} started={startedFrom.includes(card.message_id ?? "")} asked={card.questions && outcomes?.[card.message_id!]} answers={card.questions && answered.get(card.message_id)}
-      tree={tree && <TaskTree tree={tree} desk={desk} fresh={fresh} drawn={events.drawn} ended={events.ended} lit={lit} older={older.has(tree.key)} folds={folds}
+      tree={tree && <TaskTree tree={tree} desk={desk} fresh={fresh} drawn={events.drawn} ended={events.ended} scope={`${desk.projectId}:${current ?? ""}`} small={small} hidden={mode === "off" || covered} lit={lit} older={older.has(tree.key)} folds={folds} readings={readings}
         onAsk={() => glide((behavior) => log.current?.querySelector(".asks")?.scrollIntoView({ block: "center", behavior }))}
         onTop={(el) => glide((behavior) => log.current?.scrollTo({ top: el.offsetTop - 60, behavior }))} />}
       finish={card === failedCheck && <Finish key={unfinished} runId={unfinished!} desk={desk} onDone={() => Promise.all([reload(), desk.refresh(), read()])} />} />;
   const waiting = code && !ending && !(away && code.state === "coming");
-  const thinking = waiting ? <div className="m it" key="now"><CodeWaits code={code} stop={brain!.turn_here && brain!.turn_stop === "can" ? stopAnswer : null} again={read} lead={!primaryItem && !delivery} /></div> : brain?.turn_here && <div className="m it" key="now"><p className="busy" aria-live="off">{ending ? T("正在停下…", "Stopping…") : activity(brain.steps?.steps.at(-1) ?? "") || T("正在想…", "Thinking…")}</p>{brain.turn_stop === "too_old" && feed?.cards.at(-1)?.kind === "run_aborted" && <p className="h">{T("这一批已经停了，规划者想完这一轮就停。", "The batch has stopped; the orchestrator stops when this turn ends.")}</p>}{quiet >= 2 && !ending && <p className="h">{T(`${quiet} 分钟没有新动静。一直这样的话，检查这台电脑的网络。`, `Nothing new for ${quiet} minutes. If it stays like this, check this computer's network.`)}</p>}</div>;
+  const busyText = ending ? T("正在停下…", "Stopping…") : activity(brain?.steps?.steps.at(-1) ?? "") || T("正在想…", "Thinking…");
+  const stopHint = brain?.turn_stop === "too_old" && feed?.cards.at(-1)?.kind === "run_aborted" ? T("这一批已经停了，规划者想完这一轮就停。", "The batch has stopped; the orchestrator stops when this turn ends.") : "";
+  const quietHint = quiet >= 2 && !ending ? T(`${quiet} 分钟没有新动静。一直这样的话，检查这台电脑的网络。`, `Nothing new for ${quiet} minutes. If it stays like this, check this computer's network.`) : "";
+  const holds = Boolean(current) && (shownItems.length > 0 || Boolean(asking) || (!running && Boolean(delivery)));
+  const noteHint = [stopHint, quietHint].filter(Boolean).join(" ");
+  const thinking = holds
+    ? <div className="m it slot" key="now">{waiting ? <CodeWaits compact code={code} stop={brain!.turn_here && brain!.turn_stop === "can" ? stopAnswer : null} again={read} lead={!primaryItem && !delivery} />
+      : brain?.turn_here ? noteHint ? <p className="h" title={noteHint}>{noteHint}</p> : <p className="busy" aria-live="off" title={busyText}>{busyText}</p> : null}</div>
+    : waiting ? <div className="m it" key="now"><CodeWaits code={code} stop={brain!.turn_here && brain!.turn_stop === "can" ? stopAnswer : null} again={read} lead={!primaryItem && !delivery} /></div>
+      : brain?.turn_here && <div className="m it" key="now"><p className="busy" aria-live="off">{busyText}</p>{stopHint && <p className="h">{stopHint}</p>}{quietHint && <p className="h">{quietHint}</p>}</div>;
   // Beside the canvas it is folded with a button, where the one that brings it back will be; elsewhere from the menu.
   const aside = !small && mode !== "full", hide = T("收起对话", "Hide the chat");
   const more: (Entry | null)[] = [

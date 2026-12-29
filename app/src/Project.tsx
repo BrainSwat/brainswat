@@ -53,7 +53,7 @@ export function Advanced({ project, desk, save }: { project: Project; desk: Desk
   const guard = config.guardrails ?? {};
   const cmds = (list: Command[] | undefined) => (list ?? []).map((c) => c.cmd).join("\n");
   const hours = (guard.max_run_duration_sec ?? 28800) / 3600;
-  const minutes = (guard.default_task_timeout_sec ?? 900) / 60;
+  const minutes = (guard.default_task_timeout_sec ?? 1800) / 60;
   const machines = desk.ws.nodes.length > 1 || config.closing_check_node_id;
   const put = (path: string, body: unknown) => void save(`${url}/${path}`, "PUT", body);
   const { busy, act } = useAct();

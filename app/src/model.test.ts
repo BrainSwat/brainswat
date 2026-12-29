@@ -26,13 +26,31 @@ const review: InboxItem = { kind: "review", run_id: "r", task_id: "a", task_titl
 it("takes no agent for an orchestrator whose computer was removed", () => {
   const brain = (stood_down: boolean) => [{ brain_id: "b", revoked_at: null, stood_down }] as import("./types").Brain[];
   const planner = { ...agent("x"), role: "brain", brain_id: "b" };
-  expect([model.plansNow(planner, brain(false)), model.plansNow(planner, brain(true))]).toEqual([true, false]);
+  expect([model.plansNow(planner, brain(false), null), model.plansNow(planner, brain(true), null)]).toEqual([true, false]);
+});
+
+it("takes an agent for an orchestrator by its card on this canvas, then by the server's rule for the agent itself", () => { // B236
+  const brains = [{ brain_id: "b", revoked_at: null }] as unknown as import("./types").Brain[];
+  const plans = (own: string | undefined, card: string | undefined, permission = "worktree-rw") => model.plansNow({ ...agent("x"), role: own, brain_id: "b" }, brains, {
+    id: "c", name: "c", cards: [{ entity_id: "x", kind: "agent", x: 0, y: 0, role: card }, { entity_id: "y", kind: "agent", x: 0, y: 0 }],
+    edges: [{ id: "e", source: "x", target: "y", permission, direction: "directed" }],
+  });
+  expect([plans("brain", "worker"), plans("worker", "brain"), plans("brain", undefined), plans("worker", undefined, "delegate")]).toEqual([false, true, true, false]);
+  expect([plans(undefined, undefined), plans(undefined, undefined, "delegate")]).toEqual([false, true]);
+});
+
+it("tells nothing of a planner that was switched off, except a last turn that still runs", () => { // B230
+  const brains = (turn: object | null) => [{ brain_id: "b", managed: true, driver_state: "CIRCUIT_OPEN", revoked_at: null, turn }] as unknown as import("./types").Brain[];
+  const told = (role: string, turn: object | null) => model.agentCard({ ...agent("x"), role, brain_id: "b" }, worker("x"),
+    model.plannerOf({ ...agent("x"), role, brain_id: "b" }, brains(turn), null, "shop"), [], [], [], "shop").lines.map((l) => l.text);
+  expect([told("brain", null), told("worker", null)]).toEqual([["The orchestrator stopped"], ["Ready"]]);
+  expect(told("worker", { project_id: "shop", about: ["brain.message"], started_at: "" })).toEqual(["Answering you"]);
 });
 
 describe("agent card", () => {
   it("names what runs, and is idle only when nothing concerns it", () => {
-    expect(model.agentCard(agent("x"), worker("x"), undefined, [run(task("a", "RUNNING", "x"))], []).lines)
-      .toEqual([{ tone: "run", text: "a" }]);
+    expect(model.agentCard(agent("x"), worker("x"), undefined, [run(task("a", "RUNNING", "x"), task("b", "IN_REVIEW", "x"), task("c", "QUEUED", "x"))], []).lines)
+      .toEqual([{ tone: "run", text: "a", taskId: "a" }, { tone: "run", text: "b: waits for the orchestrator's review", taskId: "b" }, { tone: "idle", text: "1 queued" }]);
     expect(model.agentCard(agent("x"), worker("x"), undefined, [], []).lines).toEqual([{ tone: "ok", text: "Ready" }]);
   });
   it("shows a task that waits for the operator once, as something to settle", () => {

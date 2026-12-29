@@ -14,11 +14,12 @@ export function Place({ agent, desk, onGone }: { agent: Entity; desk: Desk; onGo
   const { busy, act } = useAct();
   const say = useSay();
   const project = desk.entities.find((e) => e.kind === "project" && e.project_id === desk.projectId);
-  const card = canvasOf(desk.ws.state, desk.projectId)?.cards.find((c) => c.entity_id === agent.id);
+  const canvas = canvasOf(desk.ws.state, desk.projectId);
+  const card = canvas?.cards.find((c) => c.entity_id === agent.id);
   const saved = card?.canvas_prompt_override ?? "";
   const [note, setNote] = useState(saved);
   if (!project || !card) return null;
-  const plans = plansNow(agent, desk.ws.brains);
+  const plans = plansNow(agent, desk.ws.brains, canvas);
   const envs = desk.entities.filter((e) => e.kind === "env");
   const away = (env: Entity) => cutOffAt(agent, env, desk.ws.snap.workers, desk.ws.nodes);
   const far = envs.filter(away);
@@ -43,7 +44,7 @@ export function Place({ agent, desk, onGone }: { agent: Entity; desk: Desk; onGo
 export async function takeOff(entity: Entity, desk: Desk): Promise<(() => Promise<void>) | null> {
   if (entity.kind === "project") throw new Error(T("项目不能从自己的画布拿掉。要收起它，用项目设置里的归档。", "A project stays on its own canvas. To put it away, archive it in its settings."));
   if (entity.kind === "agent") {
-    if (plansNow(entity, desk.ws.brains)) throw new Error(T(`${entity.name} 在规划。先在它的设置里让它不再规划。`, `${entity.name} plans. Let it stop planning in its settings first.`));
+    if (plansNow(entity, desk.ws.brains, canvasOf(desk.ws.state, desk.projectId))) throw new Error(T(`${entity.name} 在规划。先在它的设置里让它不再规划。`, `${entity.name} plans. Let it stop planning in its settings first.`));
     const open = (desk.ws.snap.snapshot?.runs ?? []).flatMap((r) => r.tasks).filter((t) => t.target_agent === (entity.agent_id ?? entity.id) && ["QUEUED", "LEASED", "RUNNING", "BLOCKED_DEPS", "AWAITING_APPROVAL"].includes(t.status)).length;
     if (open && !(await sure({ title: T(`把 ${entity.name} 从画布拿掉？`, `Take ${entity.name} off the canvas?`), text: T(`它还有 ${open} 个没做完的任务，拿掉后要改派给别人。`, `It has ${open} unfinished tasks, which need another agent then.`), act: T("拿掉", "Take off"), danger: true }))) return null;
   }

@@ -11,12 +11,13 @@ import { Mark, Since } from "./Marks";
 import { activity, shortCount } from "./model";
 import { levelName } from "./permissionText";
 import { unseenSince } from "./sight";
+import { Scan } from "./Scan";
 import { EVENT_LOOK, standIcon, stateWords } from "./stages";
 import { State, type Stand } from "./State";
 import { lastSteps, useLight, useSteps } from "./steps";
 import { plainTitle } from "./taskTalk";
 import { resultOf, took } from "./TaskWork";
-import { byChecks, count, fold, isOpen, kept, rowOf, type Past, type Row, type Tree } from "./taskTree";
+import { byChecks, count, fold, isOpen, kept, rowOf, turns, wasBroken, type Past, type Readings, type Row, type Said, type Tree } from "./taskTree";
 import type { Task } from "./types";
 import { Icon } from "./ui";
 import { UndoButton } from "./Undo";
@@ -70,6 +71,18 @@ function Now({ is, at }: { is: Stand; at: number }) {
   return <span className={`now ${first.current === null ? "turned" : ""}`}><State key={is} is={is} at={at} size={14} /></span>;
 }
 
+/** Where the task stands, in words. New ones come in; those it was opened with, and those that changed out of sight or while disconnected, are simply there. */
+function Word({ is, text, waits, readings }: Said & { readings: Readings }) {
+  const last = useRef<Said & { n: number; at: number; ws: number; feed: number }>(null);
+  const unseen = last.current !== null && (unseenSince(last.current.at) || wasBroken(last.current, readings));
+  const n = turns(last.current, { is, text, waits }, unseen);
+  useLayoutEffect(() => {
+    const at = readings.feedAt ? Math.min(readings.ws, readings.feedAt) : readings.ws;
+    last.current = { is, text, waits, n, at, ws: readings.ws, feed: readings.feed };
+  });
+  return <span key={n} className={`word ${n ? "turned" : ""}`} title={waits ? text : undefined}>{text}</span>;
+}
+
 /** What the agent does at the moment, the newest step in the place of the one before. */
 function Live({ task }: { task: Task }) {
   const n = useSteps(task.task_id);
@@ -89,8 +102,8 @@ function pastText(p: Past): string {
 }
 const PAST_GLYPH = { failed: "bad", back: "back", granted: "ok" } as const;
 
-function TaskRow({ row, desk, all, trunk, fresh, change, lit, kin, onKin, open, onOpen }: {
-  row: Row; desk: Desk; all: Task[]; trunk: boolean; fresh: boolean; change?: Change; lit: boolean; kin: boolean; onKin: (ids: string[]) => void; open: boolean; onOpen: (on: boolean) => void;
+function TaskRow({ row, desk, all, trunk, fresh, change, drawn, scope, small, hidden, lit, kin, onKin, open, onOpen, readings }: {
+  row: Row; desk: Desk; all: Task[]; trunk: boolean; fresh: boolean; change?: Change; drawn: Change[]; scope: string; small: boolean; hidden: boolean; lit: boolean; kin: boolean; onKin: (ids: string[]) => void; open: boolean; onOpen: (on: boolean) => void; readings: Readings;
 }) {
   const { task, now } = row;
   const { ws, projectId } = desk;
@@ -119,12 +132,13 @@ function TaskRow({ row, desk, all, trunk, fresh, change, lit, kin, onKin, open, 
       {more && <button className="more" aria-expanded={open} aria-label={open ? T("收起经过", "Hide what happened") : T("看经过", "Show what happened")} onClick={() => onOpen(!open)}><Icon name="down" /></button>}</div>
     {before && !open && <p className={`was ${before.kind}`} title={pastText(before)}><Mark glyph={PAST_GLYPH[before.kind]} /><span>{pastText(before)}</span></p>}
     <p className="is"><Now is={undoRuns(task?.undo) ? "run" : now ? standIcon(now) : "gone"} at={now?.step ?? 0} />
-      <span className="by">{who}</span>{word && <span className="word" title={waits ? word : undefined}>{word}</span>}
+      <span className="by">{who}</span>{word && <Word is={now!.is} text={word} waits={waits} readings={readings} />}
       {task && now && (now.is === "work" || now.is === "quiet") ? <Live task={task} /> : what && <span className="step" title={what}>{what}</span>}</p>
     {open && more && <div className="in">
       {row.past.map((p) => <p key={`${p.kind} ${p.at}`} className={p.kind}><Mark glyph={PAST_GLYPH[p.kind]} /><span>{pastText(p)}</span><time>{clock(p.at)}</time></p>)}
       {steps.length > 1 && steps.map((s) => <p key={s.at + s.text}><span>{activity(s.text)}</span></p>)}
       {long && <p><span>{long}</span></p>}</div>}
+    {!small && <Scan drawn={drawn} shown={row.id} scope={scope} hidden={hidden} />}
   </li>;
 }
 
@@ -134,9 +148,9 @@ function Several({ mood, text, open, onOpen }: { mood: "ok" | "rest"; text: stri
     <div className="hd"><button className="ti" aria-expanded={open} onClick={() => onOpen(!open)}>{text}<Icon name="down" /></button></div></li>;
 }
 
-export function TaskTree({ tree, desk, fresh, drawn, ended, lit, older, folds, onAsk, onTop }: {
-  tree: Tree; desk: Desk; fresh: Set<string>; drawn: Change[]; ended: Change[]; lit: boolean;
-  older: boolean; folds: Folds; onAsk: () => void; onTop: (el: HTMLElement) => void;
+export function TaskTree({ tree, desk, fresh, drawn, ended, scope, small, hidden, lit, older, folds, onAsk, onTop, readings }: {
+  tree: Tree; desk: Desk; fresh: Set<string>; drawn: Change[]; ended: Change[]; scope: string; small: boolean; hidden: boolean; lit: boolean;
+  older: boolean; folds: Folds; onAsk: () => void; onTop: (el: HTMLElement) => void; readings: Readings;
 }) {
   const list = useRef<HTMLUListElement>(null);
   const [kin, setKin] = useState<string[]>([]);
@@ -147,8 +161,8 @@ export function TaskTree({ tree, desk, fresh, drawn, ended, lit, older, folds, o
   const rows = tree.branches.map((one) => rowOf(one, tasks, inbox));
   const all = run?.tasks ?? [];
   const change = (id: string) => drawn.filter((c) => c.task?.task_id === id).at(-1);
-  const line = (row: Row) => <TaskRow key={row.id} row={row} desk={desk} all={all} trunk={tree.planned} fresh={fresh.has(row.id)} change={change(row.id)} lit={lit}
-    kin={kin.includes(row.id)} onKin={setKin} open={folds.is[row.id] ?? false} onOpen={(on) => folds.set(row.id, on)} />;
+  const line = (row: Row) => <TaskRow key={row.id} row={row} desk={desk} all={all} trunk={tree.planned} fresh={fresh.has(row.id)} change={change(row.id)} drawn={drawn} scope={scope} small={small} hidden={hidden} lit={lit}
+    kin={kin.includes(row.id)} onKin={setKin} open={folds.is[row.id] ?? false} onOpen={(on) => folds.set(row.id, on)} readings={readings} />;
   if (!tree.planned) return <section className="tree one" aria-label={T("交给它的任务", "The task you gave")} aria-live="off"><ul>{rows.map(line)}</ul></section>;
 
   const n = count(tree, rows, inbox);

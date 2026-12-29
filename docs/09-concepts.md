@@ -4,7 +4,7 @@
 
 ## 1. 核心约定
 
-- **Agent 是实体，Brain 与执行者是角色。** 一个 Agent 就是一个可驱动的 CLI 实例（Codex、AGY、Claude、自定义 CLI）。同一个 Agent 可以既当 Brain 又当执行者（例如 `local-claude-1`）。见 [01 §4.1](01-architecture-overview.md)：Brain 是角色而非位置。
+- **Agent 是实体，Brain 与执行者是角色。** 一个 Agent 就是一个可驱动的 CLI 实例（Codex、AGY、Claude、自定义 CLI）。同一个 Agent 可以既当 Brain 又当执行者（例如 `local-claude-1`）。当不当 Brain 按画布分开：同一个 Agent 可以在一张画布上规划，在另一张上只执行。角色记在画布的 Agent 卡片上（`cards[].role`），卡片上没有时沿用 Agent 自己的 `role`（B236）。见 [01 §4.1](01-architecture-overview.md)：Brain 是角色而非位置。
 - **节点是机器。** 「Worker」只指节点上运行的守护进程，不再用来称呼 Agent。
 - **项目是代码单元。** 「目录」只指项目源码所在的路径，不再作为项目的别名。
 - **画布上的元素叫卡片**，不叫节点。

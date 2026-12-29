@@ -6,7 +6,7 @@ Windows 应用自带 BrainSwat 需要的全部东西，给一台电脑用。它�
 
 要和你的另一台电脑一起干活，在「连接」里[用 Tailscale 配对](add-a-machine.md#用-tailscale-配对)。在手机上用它，见[用手机打开](remote-access.md#用手机打开)。别的电脑的浏览器打不开它：需要时请改[用命令行安装](../quickstart.md#1-安装)。
 
-**它是新做的。** BrainSwat 直接在 Windows 上运行时，Antigravity 和 OpenCode 完成过任务，Codex 和 Claude Code 还没有。应用在 Windows 10 上试过；在一台 Windows 11 电脑上安装和用过，还没有在那里从说目标一直走到交付。
+**它是新做的。** BrainSwat 直接在 Windows 上运行时，Codex、Antigravity 和 OpenCode 都完成过任务，Claude Code 还没有。应用在 Windows 10 上试过；在一台 Windows 11 电脑上用来做真实的活，从说目标一直走到交付。
 
 ## 安装
 
@@ -72,7 +72,7 @@ BrainSwat 先告诉你找到了什么，点「打开项目」才会打开。一�
 
 每个项目可以有[自己的窗口](workbench.md#一个项目一个窗口)。关掉最后一个后，BrainSwat 还在运行：任务栏最右边有它的图标，可能收在那个小箭头里。点图标，窗口就回来。
 
-窗口没有单独的标题栏：按住顶部空白处拖动窗口，双击最大化或还原。旧版界面用的还是 Windows 的标题栏。
+窗口没有单独的标题栏：按住顶部空白处拖动窗口，双击最大化或还原，右键打开窗口菜单。旧版界面用的还是 Windows 的标题栏。
 
 右键图标有这几项：
 

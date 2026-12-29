@@ -113,7 +113,7 @@ export interface Entity {
   env_type?: string; host?: string; port?: number | null; credential_ref?: string; work_dir?: string; worker_node_id?: string; exclusive_only?: boolean;
   status?: { state?: string; detail?: string; last_probed_at?: string; ssh_auth_ok?: boolean | null };
 }
-export interface Card { entity_id: string; kind: string; x: number; y: number; canvas_prompt_override?: string }
+export interface Card { entity_id: string; kind: string; x: number; y: number; canvas_prompt_override?: string; /** What the agent is on this canvas; without it, what the agent itself says. */ role?: string }
 export interface Edge { id: string; source: string; target: string; permission: string; direction?: string; note?: string }
 export interface Canvas { id: string; name: string; cards: Card[]; edges: Edge[] }
 export interface StudioState {
@@ -182,6 +182,11 @@ export interface Delivery {
   details: { path?: string; branch?: string; repository?: string; head?: string; base?: string; node_id?: string;
     pull_request?: { status: string; pr_number: number | null; pr_url: string | null; up_to_date: boolean };
     own_branch?: { branch: string; up_to_date: boolean } };
+}
+/** The latest pull request opened for a repository of a project. */
+export interface ProjectPullRequest {
+  source_id: string | null; folder: string | null; repository: string | null; number: number;
+  url: string; title: string | null; head: string | null; base: string | null; at: string;
 }
 
 export interface FileDiff { path: string; old_path: string; status: string; additions: number; deletions: number; patch: string; truncated: boolean }

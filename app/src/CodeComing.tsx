@@ -17,9 +17,9 @@ const NONE: Move[] = [];
 /** The code of this project that is on its way, and what did not arrive. Only that something begins or ends draws the caller again. */
 export const useMoves = (projectId: string | null): Move[] => useQuery({ ...activitiesQuery, select: (all) => movesOf(all, projectId) }).data ?? NONE;
 
-const Again = ({ id, lead, after }: { id: string; lead?: boolean; after?: () => Promise<unknown> }) => {
+const Again = ({ id, lead, after, inline }: { id: string; lead?: boolean; after?: () => Promise<unknown>; inline?: boolean }) => {
   const { busy, act } = useAct();
-  return <button type="button" className={lead ? "pri" : ""} disabled={busy} onClick={(e) => { e.stopPropagation(); void act(async () => { await retryActivity(id); await after?.(); }); }}>{T("重新下载", "Download again")}</button>;
+  return <button type="button" className={inline ? "link" : lead ? "pri" : ""} disabled={busy} onClick={(e) => { e.stopPropagation(); void act(async () => { await retryActivity(id); await after?.(); }); }}>{T("重新下载", "Download again")}</button>;
 };
 
 /** Below the state of a task whose code is still coming. */
@@ -39,12 +39,20 @@ export function CodeOnCard({ move, title, children }: { move: Move; title: strin
     <div className="foot">{why && <p className="ln why" title={why}><span>{why}</span></p>}{children}{!PHONE && <div className="settle"><div className="acts"><Again id={move.id} /></div></div>}</div></>;
 }
 
-/** In the conversation, where an answer would be thought about. `stop` ends the answer that waits; `again` reads the conversation anew. */
-export function CodeWaits({ code, stop, again, lead }: { code: CodeWait; stop: (() => void) | null; again: () => Promise<unknown>; lead: boolean }) {
+/** In the conversation, where an answer would be thought about. `stop` ends the answer that waits; `again` reads the conversation anew. `compact` keeps it on one line so cards below do not shift. */
+export function CodeWaits({ code, stop, again, lead, compact }: { code: CodeWait; stop: (() => void) | null; again: () => Promise<unknown>; lead: boolean; compact?: boolean }) {
   const { busy, act } = useAct();
   const a: Activity | undefined = useActivities({ id: code.activity ?? "" })[0];
   const title = waitTitle(code), going = code.state !== "failed";
   const halt = stop ?? (code.state === "coming" && a?.can_cancel ? () => void act(async () => { await cancelActivity(a.id); await again(); }) : null);
+  if (compact) {
+    const why = code.error?.message ?? (PHONE ? T("到电脑上点「重新下载」。", "Press “Download again” on the computer.") : "");
+    return <div className={`moving compact ${going ? "" : code.error ? "failed" : "stopped"}`} role="group" aria-label={title}>
+      <b role="status" title={title}>{title}</b>
+      {going ? <>{a && <Far activity={a} label={title} />}{halt && <button type="button" className="link" disabled={busy} onClick={halt}>{T("停止", "Stop")}</button>}</>
+        : <>{why && <span className="why" title={why}>{why}</span>}{code.activity && !PHONE && <Again id={code.activity} lead={lead} after={again} inline />}</>}
+    </div>;
+  }
   return <div className={`moving ${going ? "" : code.error ? "failed" : "stopped"}`} role="group" aria-label={title}>
     <header><b role="status">{title}</b>{going && a && <Far activity={a} label={title} />}</header>
     {a?.from && a.to && <Route from={a.from} to={a.to} />}

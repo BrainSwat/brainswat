@@ -79,6 +79,7 @@ from ma_worker.discovery import (
     verification_programs_digest,
     worker_identity,
 )
+from ma_worker.env_lock import granted_envs
 from ma_worker.env_mcp import _should_route_via_broker, env_out_of_reach
 from ma_worker.env_probe import probe_node_env
 from ma_worker.env_remote import RELAY_MAX_COMMAND_SEC
@@ -1505,7 +1506,7 @@ class WorkerDaemon(WorkerDiagnostics):
                 lines.append(line)
             lines.extend([
                 "",
-                "`python` in these commands is the Worker's interpreter, whose directory is first on your PATH. "
+                "`python` in these commands is the one that `python` starts in your shell. "
                 "Run the commands exactly as shown for self-checks. Avoid absolute interpreter paths, environment "
                 "variable prefixes, pipes, `timeout` wrappers, and extra interpreter flags such as `-B`, since "
                 "some unattended executors reject altered commands.",
@@ -1520,7 +1521,7 @@ class WorkerDaemon(WorkerDiagnostics):
         if self.env_policy_path.is_file():
             try:
                 ep = json.loads(self.env_policy_path.read_text(encoding="utf-8"))
-                granted = (ep.get("agent_envs") or {}).get(task_spec.get("target_agent"), [])
+                granted = granted_envs(ep, str(task_spec.get("target_agent") or ""), str(task_spec.get("project_id") or ""))
                 my_envs = [e for e in granted if not env_out_of_reach(e, ep)]
                 relayed = [e for e in my_envs if _should_route_via_broker(e, str(ep.get("node_id") or ""))]
                 names = [
@@ -1938,7 +1939,7 @@ class WorkerDaemon(WorkerDiagnostics):
         )
 
         limits = spec.get("execution_limits", {})
-        timeout_sec = int(limits.get("timeout_sec", guardrails.get("default_task_timeout_sec", 1200)))
+        timeout_sec = int(limits.get("timeout_sec", guardrails.get("default_task_timeout_sec", 1800)))
         local_fix_limit = (
             0 if spec["sandbox_mode"] == "read-only"
             else int(limits.get("local_fix_rounds", guardrails.get("local_fix_rounds", 2)))
@@ -1958,7 +1959,7 @@ class WorkerDaemon(WorkerDiagnostics):
                 followup = f"{followup}\n\n{language_note}"
 
         env_lock_context = self._env_lock_context_for(
-            str(spec["target_agent"]), task_id=task_id, lease_id=lease_id, attempt_no=attempt_no,
+            str(spec["project_id"]), task_id=task_id, lease_id=lease_id, attempt_no=attempt_no,
         )
         invocation = ExecutionInvocation(
             task_id=task_id,
@@ -1974,10 +1975,11 @@ class WorkerDaemon(WorkerDiagnostics):
             resume_session_id=str(ctx_pack.get("resume_session_id") or ""),
             followup_prompt=followup,
             task_spec=spec,
-            # B63: `ma-env` travels with the task (only when its agent holds an Env), not in the CLI's global config.
+            # B63: `ma-env` travels with the task (only when its project grants an Env), not in the CLI's global config.
             env_mcp=(
                 self._env_mcp_for_agent(
-                    str(spec["target_agent"]), worktree=worktree.path, lock_context=env_lock_context,
+                    str(spec["target_agent"]), str(spec["project_id"]), worktree=worktree.path,
+                    lock_context=env_lock_context,
                 )
                 if getattr(adapter, "per_task_env_mcp", False) else None
             ),

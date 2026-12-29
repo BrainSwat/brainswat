@@ -802,6 +802,13 @@ def register_live_run_routes(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.get("/api/live/projects/{project_id}/pull-requests")
+    async def live_project_pull_requests(project_id: str, response: Response) -> dict[str, Any]:
+        if not sched.get_project(project_id):
+            raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found")
+        response.headers["Cache-Control"] = "no-store"
+        return {"items": sched.latest_pull_requests(project_id)}
+
     @app.get("/api/live/runs/{run_id}/pull-request")
     async def live_get_pr(run_id: str) -> dict[str, Any]:
         row = sched.get_pull_request(run_id)
@@ -1747,6 +1754,7 @@ def register_live_run_routes(
                 from_base=req.get("from_base", False),
                 spec_patch=req.get("spec_patch"),
                 permission_level=req.get("permission_level"),
+                timeout_sec=req.get("timeout_sec"),
                 granted=True,
                 accept_gaps=req.get("accept_gaps") is True,
             )

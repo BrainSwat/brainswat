@@ -333,7 +333,9 @@ def hold(argv: list[str], env: dict[str, str]) -> int:
     """Run a server until it ends (its exit code) or our input does."""
     ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER: what the server leaves behind becomes ours
     # A session of its own: the hang-up that comes when wsl.exe is ended reaches only us, who end the server in order.
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    # A handler, not SIG_IGN: the hang-up still ends nothing here, but exec turns a caught signal back into
+    # the default, so the server and its children get the ordinary hang-up instead of the ignored one.
+    signal.signal(signal.SIGHUP, lambda *_: None)
     server = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
 
     def end() -> None:
@@ -346,9 +348,33 @@ def hold(argv: list[str], env: dict[str, str]) -> int:
             server.kill()
 
     threading.Thread(target=end, daemon=True).start()
+
+    def reap() -> None:
+        # An adopted orphan that ended must not stay a zombie while the server runs: a process group of
+        # nothing but zombies would still look alive. The server's own status belongs to `server.wait()`.
+        while server.poll() is None:
+            time.sleep(0.5)
+            _reap_others(server.pid)
+
+    threading.Thread(target=reap, daemon=True).start()
     code = server.wait()
     _end_the_rest()
     return code if code >= 0 else 128 - code
+
+
+def _reap_others(keep: int) -> None:
+    """Reap children that ended, except `keep`, whose exit status its own wait takes."""
+    while True:
+        try:
+            ended = os.waitid(os.P_ALL, -1, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            return
+        if ended is None or ended.si_pid == keep:
+            return
+        try:
+            os.waitpid(ended.si_pid, 0)
+        except ChildProcessError:
+            pass
 
 
 def _end_the_rest() -> None:

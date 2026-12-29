@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "brainswat"
-version = "0.6.0b3"
+version = "0.6.0b4"
 description = "Your AI engineering team, on one canvas. Give one goal; Claude Code, Codex and your other agents split the work, and your tests decide what passes."
 readme = "README.md"
 license = "Apache-2.0"

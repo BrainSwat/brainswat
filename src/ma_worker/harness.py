@@ -13,10 +13,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ma_core.config import utc_now_iso
+from ma_core.messages import english, msg
 from ma_core.security import redact_secrets
 from ma_core.verification_commands import (
     VerificationCommandError, parse_verification_argv, verification_program_candidates,
 )
+from ma_worker import user_python
 from ma_worker.discovery import _host_os_name, resolve_verification_program, verification_path_entries
 from ma_worker.win_job import run_managed_command
 
@@ -80,11 +82,27 @@ VERIFY_ENV_ALLOWLIST = frozenset({
 VERIFY_ENV_PREFIXES = ("LC_",)
 
 
+def task_python(env: dict[str, str], prepared: str | None = None) -> str:
+    """The Python that `python` means in a task: for its executor, its checks and the checks after a merge.
+
+    The project's prepared environment (F59); then the Worker's own, where that has pytest (BrainSwat run from its source);
+    then the user's; then the Worker's own after all.
+    """
+    if prepared:
+        return prepared
+    if importlib.util.find_spec("pytest") is not None:
+        return sys.executable
+    return user_python.find(env) or sys.executable
+
+
 def prepend_worker_python(
     env: dict[str, str], *, interpreter: str | None = None, preserve_existing_order: bool = False,
 ) -> dict[str, str]:
-    """Put the Worker interpreter's directory first on PATH, optionally keeping its existing position."""
-    bin_dir = str(Path(interpreter or sys.executable).parent)
+    """Make `python` on PATH the one of `task_python`: its directory goes first, optionally keeping its existing position."""
+    python = task_python(env, interpreter)
+    if not interpreter and python != sys.executable:
+        return user_python.put_in_reach(env, python)
+    bin_dir = str(Path(python).parent)
     path_key = next((name for name in env if name.upper() == "PATH"), "PATH") if os.name == "nt" else "PATH"
     entries = env.get(path_key, "").split(os.pathsep)
     normalized_bin = os.path.normcase(os.path.normpath(bin_dir))
@@ -101,9 +119,9 @@ def prepend_worker_python(
 def verification_env(source: dict[str, str] | None = None, *, interpreter: str | None = None) -> dict[str, str]:
     """The allow-listed subset of `source` (default: this process's environment) for verification commands.
 
-    F3: the directory of the Worker's own interpreter (its virtual environment's bin/Scripts, where `[dev]` put pytest)
+    F3: where the Worker's own interpreter is the task's (its virtual environment has the pytest of `[dev]`), its directory
     goes in front of PATH unless PATH already lists it, so a plain `python -m pytest` means that environment even when
-    `ma serve` / `ma-worker` was started by full path without activating it.
+    `ma serve` / `ma-worker` was started by full path without activating it. Otherwise see `task_python`.
     """
     source = dict(os.environ if source is None else source)
     extra = {name.strip().upper() for name in source.get("MA_VERIFY_ENV_PASSTHROUGH", "").split(",") if name.strip()}
@@ -135,7 +153,7 @@ def _resolve_program(
     if not shell and interpreter and name in ("python", "python3"):
         return Path(interpreter)  # F59: the project's own environment, prepared by its prepare commands.
     if not shell and name == "python" and sys.executable:
-        return Path(sys.executable)
+        return Path(task_python(env))
     return resolve_verification_program(program, env=env, cwd=cwd)
 
 
@@ -179,15 +197,24 @@ def _preflight_issues(
     return issues
 
 
+def _has_pytest() -> bool:
+    env = verification_env()
+    python = task_python(env)
+    if python == sys.executable:
+        return importlib.util.find_spec("pytest") is not None
+    answer = user_python.ask(Path(python), env, again=True)  # it may have been installed since
+    return answer is not None and answer.has_pytest
+
+
 def fits_this_computer(command: dict[str, Any], *, configured: bool = True) -> dict[str, Any] | None:
     """The form in which a check that BrainSwat suggests runs on this computer, or None when its program is not here.
 
-    `python` in a check is the Worker's own, which has pytest in a development setup only; elsewhere the user's `pytest`
-    runs. That one does not look for modules in the project's root by itself, so it is told to when the project has no
-    settings of pytest (`configured`) that could say where they are.
+    Where the Python of `task_python` has no pytest, the user's `pytest` runs, which may be installed on its own. That one
+    does not look for modules in the project's root by itself, so it is told to when the project has no settings of pytest
+    (`configured`) that could say where they are.
     """
     cmd = command["cmd"]
-    if cmd.startswith("python -m pytest") and importlib.util.find_spec("pytest") is None:
+    if cmd.startswith("python -m pytest") and not _has_pytest():
         command = {**command, "cmd": cmd.replace("python -m pytest", "pytest" if configured else "pytest -o pythonpath=.", 1)}
     # `npm` is a batch file on Windows and needs a shell there.
     return next((form for form in (command, {**command, "shell": True}) if not _preflight_issues([form])), None)
@@ -206,6 +233,18 @@ _CMD_MISSING = re.compile(
 )
 _SH_SYNTAX = re.compile(r"^(?:/bin/)?sh: (?:line )?[0-9]+: [Ss]yntax error", re.MULTILINE)
 _CMD_SYNTAX = re.compile(r"^.+ was unexpected at this time\.\s*$", re.MULTILINE | re.IGNORECASE)
+
+
+_RUNS_PYTEST = re.compile(r"\s*python3?(?:\.exe)?\s+-m\s+pytest\b")
+_NO_PYTEST = re.compile(r"^(.+): No module named '?pytest'?\s*$", re.MULTILINE)
+
+
+def _no_pytest_hint(cmd: str, shell: bool, output: str) -> str:
+    """Which Python has no pytest, and what helps. Python names itself in that message, with its whole path."""
+    missing = _NO_PYTEST.search(output)
+    if not missing or not any(map(_RUNS_PYTEST.match, verification_command_segments(cmd) if shell else [cmd])):
+        return ""
+    return english(msg("check.no_pytest", python=missing[1]))
 
 
 def _shell_spec_error(exit_code: int, output: str, path: str, *, required: bool) -> str | None:
@@ -257,7 +296,7 @@ class VerificationHarness:
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         interpreter: str | None = None,
     ) -> VerificationRunOutcome:
-        """Run `commands` in order; `interpreter` is a prepared project environment's python (F59), else the Worker's."""
+        """Run `commands` in order; `interpreter` is a prepared project environment's python (F59), else see `task_python`."""
         task_art_dir = self.artifacts_root / project_id / task_id / f"a{attempt_no}"
         task_art_dir.mkdir(parents=True, exist_ok=True)
 
@@ -411,4 +450,6 @@ class VerificationHarness:
             return exit_code, reason, False, reason if required else None, int((time.monotonic() - t0) * 1000)
 
         blocker = _shell_spec_error(exit_code, output, path, required=required) if shell and not timed_out else None
+        if exit_code and (hint := _no_pytest_hint(cmd, bool(shell), output)):
+            output = f"{output.rstrip()}\n\n{hint}\n"
         return exit_code, output, timed_out, blocker, int((time.monotonic() - t0) * 1000)

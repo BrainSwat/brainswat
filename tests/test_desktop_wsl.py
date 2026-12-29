@@ -338,6 +338,34 @@ def test_the_servers_exit_code_comes_through_and_nothing_stays_behind():
     assert gone(left)
 
 
+@posix
+def test_an_adopted_orphan_that_ends_is_reaped_while_the_server_runs():
+    # What the server leaves behind is adopted by the subreaper; when it ends, it must be reaped during
+    # the run, not only after the server ends. `gone` would accept a zombie, so the whole entry must go.
+    with holding("trap 'exit 0' TERM; setsid sh -c 'setsid sh -c \"exit 0\" & echo $!' ; while :; do sleep 0.05; done") as it:
+        orphan = int(it.stdout.readline())
+        for _ in range(100):
+            if not Path(f"/proc/{orphan}").exists():
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the adopted orphan stayed as a zombie while the server ran")
+        it.stdin.close()
+        assert it.wait(30) == 0
+
+
+@posix
+def test_the_servers_children_do_not_ignore_sighup():
+    # hold() itself survives a hang-up, but its children must get the ordinary one: exec turns a caught
+    # handler back into the default, and only SIG_IGN would be handed on. The test process may itself
+    # carry an ignored SIGHUP (the old server passed it down), so the child's own status decides.
+    with holding("grep '^SigIgn:' /proc/self/status") as it:
+        line = it.stdout.readline()
+        assert it.wait(30) == 0
+    mask = int(line.split()[1], 16)
+    assert not mask & (1 << (signal.SIGHUP - 1))
+
+
 def test_files_go_in_and_what_is_said_can_be_kept(ubuntu, monkeypatch):
     monkeypatch.setattr(wsl, "command", lambda name, *argv: [sys.executable, "-c", "import sys; print(len(sys.stdin.buffer.read()))"])
     assert wsl.run("Ubuntu", "x", given=b"12345") == (0, "5" + os.linesep)

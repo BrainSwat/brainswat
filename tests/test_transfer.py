@@ -256,9 +256,10 @@ while not transfer._at_work:
 print(next(iter(transfer._at_work)).pid)
 """
     done = subprocess.run(
-        [sys.executable, "-c", program], capture_output=True, text=True, check=True, timeout=30,
+        [sys.executable, "-c", program], capture_output=True, text=True, timeout=30,
         env=dict(os.environ, NO_PROXY="127.0.0.1", PYTHONPATH=os.pathsep.join(filter(None, sys.path))),
     )
+    assert done.returncode == 0, done.stderr
     with pytest.raises(ProcessLookupError):
         os.kill(int(done.stdout), 0)
 

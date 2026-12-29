@@ -526,7 +526,9 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        // The page is a web address and has no permission to call the plugin's command, so its click handler is off: every
+        // external link is opened here instead, by on_new_window and on_navigation.
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_single_instance::init(|app, args, _| arrive(app, None, to_open(args.into_iter()))))
         .setup(move |app| {
             let words = ask("words", None);

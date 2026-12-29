@@ -273,6 +273,37 @@ async def world(tmp_path, monkeypatch):
     app.state.storage.close()
 
 
+async def test_latest_pr_per_current_source(world):
+    three(world)
+    api, tools, docs = (world.ids[name] for name in ("api", "tools", "docs"))
+    world.sched.create_or_update_run(project_id=PID, run_id="batch", title="Release", goal="Ship it")
+    old, new = "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+    with world.sched.storage.transaction() as conn:
+        for delivery, run, at, result in (("first", None, old, {}), ("second", "batch", new, {"targets": {api: {"base": "dev"}}})):
+            conn.execute(
+                """INSERT INTO project_deliveries (delivery_id, project_id, run_id, integration_commit, status,
+                       result_json, created_at, updated_at, finished_at) VALUES (?, ?, ?, ?, 'DELIVERED', ?, ?, ?, ?)""",
+                (delivery, PID, run, "a" * 40, json.dumps(result), at, at, at),
+            )
+        for delivery, source, number in (("first", api, 1), ("first", tools, 2), ("first", docs, 3), ("second", api, 4)):
+            conn.execute(
+                """INSERT INTO project_delivery_items (delivery_id, project_id, source_id, state, head_branch, pr_number, pr_url)
+                   VALUES (?, ?, ?, 'DONE', 'topic', ?, ?)""",
+                (delivery, PID, source, number, f"https://github.com/acme/repo{number}/pull/{number}"),
+            )
+        conn.execute("INSERT INTO project_delivery_items (delivery_id, project_id, source_id, state)"
+                     " VALUES ('second', ?, ?, 'UNCHANGED')", (PID, tools))
+        conn.execute("UPDATE project_source_items SET removed_at = ? WHERE source_id = ?", (new, docs))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=world.app), base_url="http://localhost") as client:
+        response = await client.get(f"/api/live/projects/{PID}/pull-requests")
+    assert response.json() == {"items": [
+        {"source_id": api, "folder": "api", "repository": "acme/repo4", "number": 4,
+         "url": "https://github.com/acme/repo4/pull/4", "title": "Release", "head": "topic", "base": "dev", "at": new},
+        {"source_id": tools, "folder": "tools", "repository": "acme/repo2", "number": 2,
+         "url": "https://github.com/acme/repo2/pull/2", "title": None, "head": "topic", "base": None, "at": old},
+    ]}
+
+
 def three(world) -> dict[str, Path]:
     """A GitHub repository (private), a local repository without GitHub, and a plain folder."""
     world.connect()

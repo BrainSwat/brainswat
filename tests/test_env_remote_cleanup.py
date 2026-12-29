@@ -37,8 +37,10 @@ ENV = {"id": "env-1", "name": "fake-env-b183", "env_type": "ssh", "host": "lab",
 # Like sshd: the far side has its own session and environment, sees end of input when this process is gone, and the
 # connection stays open until its output is closed. As `docker` and `wsl` it runs the argv after the target instead.
 # The files `output-gone` and `input-gone` beside the log break the connection, one direction at a time.
+# It is the far side's init too: orphans there are reaped by it, and SIGHUP is not ignored, whatever runs these tests
+# (B233: a supervisor that leaves zombies, which keep a process group alive, and hands an ignored SIGHUP down).
 FAKE = """#!{python} -I
-import json, os, select, subprocess, sys, threading
+import ctypes, json, os, select, signal, subprocess, sys, threading, time
 far = json.loads({far!r})
 with open(far["log"], "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
@@ -51,10 +53,25 @@ if name == "ssh":
 else:
     argv = args[args.index("--") + 1:] if name == "wsl" else args[args.index("box") + 1:]
     program = None
+ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
 remote = subprocess.Popen(
     argv, executable=program, env=far["env"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     start_new_session=True,
 )
+def reap():
+    while True:
+        try:
+            ended = os.waitid(os.P_ALL, -1, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            return
+        if ended and ended.si_pid == remote.pid:
+            return  # its status is for `remote.wait()` below, and the connection is over
+        if ended:
+            os.waitpid(ended.si_pid, 0)
+        else:
+            time.sleep(0.02)
+threading.Thread(target=reap, daemon=True).start()
 def pump(source, target, far_end, gone):
     gone = os.path.join(os.path.dirname(far["log"]), gone)
     try:

@@ -1,12 +1,14 @@
 // The accounts and services BrainSwat is connected to, a card for each. The page they stand on is Connections.tsx.
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { Bell, Copy, GitBranch, Globe, KeyRound, Lock, Plus, Send, Trash2 } from "lucide-react";
+import { Bell, Copy, GitBranch, KeyRound, Lock, Plus, Send, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, q } from "./api";
+import { Address, OpenedOnGitHub } from "./github";
+import { githubReposQuery, watchRepoChoice, webUrl } from "./githubRepos";
 import { T, clock } from "./i18n";
 import { get, readNow, useRead } from "./query";
 import { Dialog, useAct, useCopy, useSay } from "./ui";
-import { Tip, sure } from "./controls";
+import { sure } from "./controls";
 import { Icon } from "./icons";
 import { LinkCard, OnOff, Offers } from "./LinkCard";
 import { QrCode } from "./QrCode";
@@ -18,9 +20,6 @@ export interface GitHubStatus {
   login: string | null; user_code: string | null; verification_uri: string | null; retrying: boolean;
   install_url: string | null; revoke_url: string | null; reason: string | null; message: string | null;
 }
-interface Repo { full_name: string; private: boolean; can_push: boolean; clone_url: string; default_branch: string }
-/** The repositories the login reaches. */
-export interface Repos { installations: { account: string; repositories: Repo[]; truncated: boolean; total_count: number }[]; truncated: boolean }
 
 const WHY: Record<string, [string, string]> = {
   expired: ["验证码过期了，请重新开始。", "The code expired. Start again."], denied: ["你在 GitHub 上取消了授权。", "The request was cancelled on GitHub."],
@@ -28,21 +27,23 @@ const WHY: Record<string, [string, string]> = {
   refresh_rejected: ["GitHub 不再接受保存的登录。", "GitHub no longer accepts the saved login."],
   user_lookup_failed: ["授权成功，但读不到账号名，没有保存。请重新开始。", "Approved, but the account name could not be read, so nothing was saved. Start again."],
 };
-const web = (url: string | null) => (url && /^https?:\/\//.test(url) ? url : undefined);
 
 export function useGitHub() {
   const { data, error, read } = useRead<GitHubStatus>("/api/live/github/status", (now) => now?.state === "pending" && 2000);
   return { status: data, error, read };
 }
 
-const reposQuery = queryOptions({ queryKey: ["github-repos"], queryFn: get<Repos>("/api/live/github/repositories"), staleTime: 60_000 });
 /** A few of the repositories it reaches, and the way to GitHub's page where they are chosen. */
 function Reaches({ url }: { url: string | undefined }) {
-  const all = useQuery(reposQuery).data?.installations.flatMap((i) => i.repositories) ?? [];
+  const [opened, setOpened] = useState(false);
+  const all = useQuery(githubReposQuery).data?.installations.flatMap((i) => i.repositories) ?? [];
   if (!url && !all.length) return null;
   const inside = <>{all.slice(0, 3).map((repo) => <span key={repo.full_name} title={repo.full_name}>{repo.private && <Lock size={12} role="img" aria-label={T("私有", "Private")} />}{repo.full_name.replace(/^.*\//, "")}</span>)}
     {all.length > 3 && <span>+{all.length - 3}</span>}{url && <em><Plus size={12} />{T("选仓库", "Choose repositories")}</em>}</>;
-  return url ? <a className="repos" href={url} target="_blank" rel="noreferrer">{inside}</a> : <div className="repos">{inside}</div>;
+  return <div className="reaches">
+    {url ? <a className="repos" href={url} target="_blank" rel="noreferrer" onClick={() => { watchRepoChoice(); setOpened(true); }}>{inside}</a> : <div className="repos">{inside}</div>}
+    {url && opened && <OpenedOnGitHub url={url} />}
+  </div>;
 }
 
 /** What is said and done about the login, also halfway through something else that needs it. */
@@ -55,15 +56,15 @@ export function GitHub({ status, error, read }: ReturnType<typeof useGitHub>) {
   if (!status.enabled) return <><p className="h">{T("GitHub 连接已停用。", "The GitHub connection is switched off.")}</p>
     <button type="button" className="wide" disabled={busy} onClick={() => go("/api/live/integrations/github/enabled", { enabled: true })}>{T("启用", "Switch on")}</button></>;
   if (status.state === "pending") {
-    const code = status.user_code ?? "", url = web(status.verification_uri);
+    const code = status.user_code ?? "", url = webUrl(status.verification_uri);
     return <><p>{T("在 GitHub 的页面输入这个验证码，然后同意授权：", "Enter this code on GitHub's page, then approve:")}</p>
       <button type="button" className="digits" aria-label={T(`复制验证码 ${code}`, `Copy the code ${code}`)} title={T("点一下复制", "Click to copy")} onClick={() => void copy(code)}>{code.split("").map((ch, i) => (ch === "-" ? <i key={i} /> : <b key={i}>{ch}</b>))}<Copy size={14} /></button>
-      {url && <div className="addr"><Globe size={14} aria-hidden="true" /><code>{url.replace(/^https?:\/\//, "")}</code><Tip text={T("复制网址", "Copy the address")}><button type="button" className="ghost only" aria-label={T("复制网址", "Copy the address")} onClick={() => void copy(url)}><Copy size={14} /></button></Tip></div>}
+      {url && <Address url={url} />}
       <p className="h" role="status">{status.retrying ? T("刚才没连上 GitHub，正在重试", "GitHub did not answer, trying again") : T("等你在 GitHub 上同意", "Waiting for you to approve on GitHub")}</p>
       <div className="acts">{url && <a className="btn pri" href={url} target="_blank" rel="noreferrer" onClick={() => void copy(code)}>{T("复制并打开", "Copy and open")}</a>}
         <button type="button" className="ghost" disabled={busy} onClick={() => go("/api/live/github/login/cancel")}>{T("取消", "Cancel")}</button></div></>;
   }
-  if (status.state === "connected") return <><div className="person"><span className="face" aria-hidden="true">{(status.login ?? "?").slice(0, 1).toUpperCase()}</span><b>{status.login}</b></div><Reaches url={web(status.install_url)} /></>;
+  if (status.state === "connected") return <><div className="person"><span className="face" aria-hidden="true">{(status.login ?? "?").slice(0, 1).toUpperCase()}</span><b>{status.login}</b></div><Reaches url={webUrl(status.install_url)} /></>;
   const why = status.reason && status.reason !== "not_connected" ? T(...(WHY[status.reason] ?? [status.message ?? status.reason, status.message ?? status.reason])) : "";
   return <>
     {why ? <p className="err">{why}</p> : <Offers><><Lock size={14} />{T("私有仓库", "Private repositories")}</><><Icon name="merge" size={14} />{T("直接开 PR", "Pull requests")}</>{T("只看得到你选的仓库", "Only the ones you choose")}</Offers>}
@@ -72,10 +73,10 @@ export function GitHub({ status, error, read }: ReturnType<typeof useGitHub>) {
 
 export function GitHubCard(github: ReturnType<typeof useGitHub>) {
   const { status, read } = github, { act } = useAct();
-  const on = Boolean(status?.enabled && status.state === "connected"), revoke = web(status?.revoke_url ?? null);
+  const on = Boolean(status?.enabled && status.state === "connected"), revoke = webUrl(status?.revoke_url);
   const cut = async () => {
     if (await sure({ title: T("断开 GitHub？", "Disconnect GitHub?"), text: T("这台电脑上保存的登录会被删除。", "The login saved on this computer is deleted."), act: T("断开", "Disconnect"), danger: true }))
-      void act(async () => { await api("/api/live/github/disconnect", "POST").finally(read); });
+      void act(async () => { await api("/api/live/github/disconnect", "POST").finally(() => { void read(); void readNow(githubReposQuery.queryKey); }); });
   };
   return <LinkCard mark={<Cat />} name="GitHub" on={on} busy={status?.enabled && status.state === "pending" && T("等你在 GitHub 上同意", "Waiting for you to approve on GitHub")}
     more={[on && revoke !== undefined && { id: "revoke", label: T("到 GitHub 撤销授权", "Revoke the authorisation on GitHub"), icon: <Icon name="window" />, href: revoke }, on && { id: "off", label: T("断开", "Disconnect"), icon: <Icon name="close" />, danger: true, onPick: () => void cut() }]}>

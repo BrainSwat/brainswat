@@ -14,6 +14,7 @@ import { levelName } from "./permissionText";
 import { useReadings } from "./readings";
 import type { Entity, Worker } from "./types";
 import { useAct, useSay } from "./ui";
+import { canvasOf } from "./workspace";
 
 const EFFORTS: Record<string, [string, string]> = {
   off: ["不思考", "Off"], disabled: ["不思考", "Off"], minimal: ["最低", "Minimal"], low: ["低", "Low"], medium: ["中", "Medium"], high: ["高", "High"], xhigh: ["很高", "Very high"], max: ["最高", "Maximum"], ultra: ["极限", "Ultra"],
@@ -62,8 +63,9 @@ export function Plans({ entity, desk }: { entity: Entity; desk: Desk }) {
   const say = useSay();
   const [error, setError] = useState("");
   const wait = useConnecting(entity.id);
-  const plans = plansNow(entity, desk.ws.brains);
-  const others = desk.entities.filter((e) => e.id !== entity.id && plansNow(e, desk.ws.brains));
+  const canvas = canvasOf(desk.ws.state, desk.projectId);
+  const plans = plansNow(entity, desk.ws.brains, canvas);
+  const others = desk.entities.filter((e) => e.id !== entity.id && plansNow(e, desk.ws.brains, canvas));
   const only = plans && !others.length;
   const id = entity.agent_id ?? entity.id;
   const worker = desk.ws.snap.workers.find((w) => w.agent_id === id);
@@ -78,7 +80,7 @@ export function Plans({ entity, desk }: { entity: Entity; desk: Desk }) {
       say(plans ? T(`${entity.name} 不再规划`, `${entity.name} no longer plans`) : T(`${entity.name} 可以规划了，在对话框里选它`, `${entity.name} can plan now: choose it in the chat`));
     } catch (err) { setError((err as Error).message); await desk.refresh(); }
   });
-  return <><Switch label={T("也当规划者", "Orchestrates too")} on={plans} busy={wait} disabled={only || Boolean(no)} onPick={() => void flip()} hint={no ? no : wait ? plans ? T("正在交接…", "Handing over…") : T("正在接通…", "Connecting…") : T("拆任务、分活、审查。可以有好几个。", "Splits the work, hands it out and reviews. There can be several.") + (far ? T(`它在 ${far} 上，那台电脑要开着。`, ` It is on ${far}, which has to stay on.`) : "")} />
+  return <><Switch label={T("也当规划者", "Orchestrates too")} on={plans} busy={wait} disabled={only || Boolean(no)} onPick={() => void flip()} hint={no ? no : wait ? plans ? T("正在交接…", "Handing over…") : T("正在接通…", "Connecting…") : T("拆任务、分活、审查。可以有好几个。只对这个项目的画布生效。", "Splits the work, hands it out and reviews. There can be several. Applies only to this project's canvas.") + (far ? T(`它在 ${far} 上，那台电脑要开着。`, ` It is on ${far}, which has to stay on.`) : "")} />
     {only && <p className="h">{T("它是唯一的规划者。先打开另一个，才能关掉它。", "It is the only one. Switch another on first.")}</p>}
     {error && <p className="err" role="alert">{error}</p>}</>;
 }
@@ -110,7 +112,7 @@ function Bars({ stops, value }: { stops: Stop[]; value: string }) {
 
 /** The three buttons under an agent's name, on the canvas and at the head of its panel. */
 export function Knobs({ entity, worker, desk }: { entity: Entity; worker?: Worker; desk: Desk }) {
-  const plans = plansNow(entity, desk.ws.brains);
+  const plans = plansNow(entity, desk.ws.brains, canvasOf(desk.ws.state, desk.projectId));
   const wait = useConnecting(entity.id);
   const may = levelOnCard(entity, worker, desk);
   const { node, config } = configOf(entity.agent_id ?? entity.id, worker, desk);

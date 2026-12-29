@@ -2,6 +2,42 @@
 
 What each release changes for people who use BrainSwat. Versions follow [PEP 440](https://peps.python.org/pep-0440/): `b` marks a beta.
 
+## 0.6.0b4
+
+What came up in the first days of real use, fixed: tasks that ran out of time, checks that used the wrong Python, code and links that did not arrive, and permissions on servers that got mixed up between projects. Upgrade every computer together with the server.
+
+**Tasks and checks**
+
+- A task has 30 minutes in a new project, up from 15. Projects you already have keep their limit; it is in the project's settings, under "Advanced".
+- A task that ran out of time gets twice the time when it is done again, up to two hours. It used to get the same time, and to fail at the same place. The orchestrator can also set the time of a large task.
+- Fixed: in an installed BrainSwat, `python` in the check commands was the one that comes with BrainSwat, which has neither pytest nor your packages. It is your own now, the one your terminal starts, for the agents and for every check. An environment set up under "Prepare the environment first" still comes first. When pytest is missing, the output names the Python that was used and says what to do.
+- Fixed: after BrainSwat fetched code, Git could tidy up in the background while the next merge was already writing, which may have made a merge fail now and then. It finishes first now, in BrainSwat's own repositories only.
+
+**Agents and the orchestrator**
+
+- Fixed on Windows: Codex installed with npm ended as soon as it got a task, if its configuration has a `shell_environment_policy`.
+- "Orchestrates too" now applies only to the canvas of the project you are in. Switching it off in one project used to stop the agent from planning in all of them and to remove its connections there, and switching it on again did not bring those back. Unfinished work in another project no longer keeps you from switching it off. Connections that were already lost have to be drawn again.
+- Fixed: an orchestrator that had stopped went on showing that on its card after you switched "Orchestrates too" off, and did not try again when you switched it on. When it is busy elsewhere, you now read with which project, and when Codex could not connect, that the proxy is the first thing to look at.
+- Fixed in WSL: BrainSwat did not clear away programs that had ended, so that a stopped task could look as if it was still running.
+
+**Several computers and servers**
+
+- Fixed: when projects give an agent different permissions on the same server, those of another project could apply: commands were refused that should have run, or ran where only looking was allowed. A task and an orchestrator's turn now go by those of their own project only, and archived projects no longer count. Upgrade the server and every computer: while only one side is upgraded, the combined permissions of all projects can still apply.
+- Fixed: a computer behind a proxy could not fetch the code when it worked for another computer. Pairing looked fine, and the task failed after about a minute.
+- Fixed: one damaged canvas made requests about servers fail for all the others.
+
+**GitHub**
+
+- Open a pull request that BrainSwat made straight from the notice, from a button at the bottom of the project's card, or from "Recent pull requests" in the project's "Status" tab, where its link can be copied too.
+- After connecting GitHub, it is clear that you still have to choose which repositories BrainSwat may reach, with a button for it under "Open a project" too. The list renews itself when you come back from the browser.
+- Fixed in the Windows program: "Choose repositories", "Copy and open" and other links could still do nothing. The notes of 0.6.0b3 called this fixed, and it was not. If no browser opens, a button copies the address.
+
+**The workbench**
+
+- Click a task's title on an agent's card, or in its details, to open the conversation of that task.
+- Things move where it helps: the conversation and the settings of a card spring into place, the words for where a task stands come in softly, and a band of light crosses a task when it is handed in (blue), merged or finished (green), or fails (red). Only what changes while you watch moves, and nothing does with "reduce motion" switched on in your system.
+- Cards that wait for you no longer jump up and down when "Thinking…" comes and goes.
+
 ## 0.6.0b3
 
 Open and change projects freely, see code on its way, let the orchestrator ask you with choices, pages for projects, computers and connections, the Windows program in WSL, and a first program for macOS. Upgrade every Worker together with the server.
@@ -118,7 +154,7 @@ BrainSwat on your phone, pictures for the orchestrator, undo of a task you appro
 
 **BrainSwat for Windows**
 
-- The window has no title bar of its own any more. The workbench reaches the top edge, with the buttons to minimise, maximise and close in its top right corner, in the colours you chose for BrainSwat. Drag the window by any empty space at the top; double-click there to maximise it. In a browser nothing changes.
+- The window has no title bar of its own any more. The workbench reaches the top edge, with the buttons to minimise, maximise and close in its top right corner, in the colours you chose for BrainSwat. Drag the window by any empty space at the top; double-click there to maximise it, right-click for the window's menu. In a browser nothing changes.
 - On a small screen a new window fits between the edges; until now its right and bottom edge could lie outside.
 
 ## 0.6.0b1

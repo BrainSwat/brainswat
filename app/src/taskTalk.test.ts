@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import type { Run, TaskDetail } from "./types";
+import type { Conversation, Run, TaskDetail } from "./types";
 
 vi.hoisted(() => {
   Object.assign(globalThis, { localStorage: { getItem: () => "en", setItem: () => undefined }, navigator: { language: "en", userAgent: "", platform: "" } });
@@ -78,6 +78,24 @@ describe("a task as a conversation", () => {
     expect(talk.anotherOpen(runs, ["old", "new"], "old", ["ACTIVE"])).toBe(true);
     expect(talk.anotherOpen(runs, ["old", "new"], "new", ["ACTIVE"])).toBe(false);
     expect(talk.anotherOpen(runs, ["old"], "old", ["ACTIVE"])).toBe(false);
+  });
+
+  it("finds the non-legacy conversation that owns a task, or null when missing or not read yet", () => {
+    const runs = [
+      { run_id: "r1", tasks: [{ task_id: "t1" }] },
+      { run_id: "r2", tasks: [{ task_id: "t2" }] },
+      { run_id: "r3", tasks: [{ task_id: "t3" }] },
+    ] as Run[];
+    const convs = [
+      { conversation_id: "old", run_ids: ["r1"], legacy: true },
+      { conversation_id: "c1", run_ids: ["r1"], legacy: false },
+      { conversation_id: "c2", run_ids: ["r2"], legacy: true },
+    ] as Conversation[];
+    expect(talk.conversationOfTask("t1", runs, convs)).toBe("c1");
+    expect(talk.conversationOfTask("t2", runs, convs)).toBeNull();
+    expect(talk.conversationOfTask("t3", runs, convs)).toBeNull();
+    expect(talk.conversationOfTask("missing", runs, convs)).toBeNull();
+    expect(talk.conversationOfTask("t1", runs, null)).toBeNull();
   });
 });
 

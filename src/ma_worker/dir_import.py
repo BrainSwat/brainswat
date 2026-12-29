@@ -304,6 +304,18 @@ def snapshot_repo(local_root: Path, directory: str) -> Path:
     return Path(local_root) / "imports" / f"{digest}.git"
 
 
+def _configure_snapshot_repo(repo: Path) -> None:
+    for key, value in (
+        ("core.autocrlf", "false"),
+        ("core.longpaths", "true"),
+        ("core.safecrlf", "false"),
+        # B228: keep automatic maintenance in the foreground, before the next fetch and object write.
+        ("gc.autoDetach", "false"),
+        ("maintenance.autoDetach", "false"),
+    ):
+        _git(["--git-dir", str(repo), "config", key, value])
+
+
 def _preview_repository(path: str, settings: ImportSettings) -> dict[str, Any]:
     head = _git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd=path, check=False)
     if head.returncode:
@@ -447,8 +459,7 @@ def snapshot_directory(
     if not (repo / "HEAD").is_file():
         repo.parent.mkdir(parents=True, exist_ok=True)
         _git(["init", "--quiet", "--bare", str(repo)])
-        for key, value in (("core.autocrlf", "false"), ("core.longpaths", "true"), ("core.safecrlf", "false")):
-            _git(["--git-dir", str(repo), "config", key, value])
+    _configure_snapshot_repo(repo)
     (repo / "info").mkdir(exist_ok=True)
     (repo / "info" / "attributes").write_text(SNAPSHOT_ATTRIBUTES, encoding="utf-8")
     if parent and _git(
@@ -697,8 +708,7 @@ def export_to_directory(
     if not (repo / "HEAD").is_file():
         repo.parent.mkdir(parents=True, exist_ok=True)
         _git(["init", "--quiet", "--bare", str(repo)])
-        for key, value in (("core.autocrlf", "false"), ("core.longpaths", "true"), ("core.safecrlf", "false")):
-            _git(["--git-dir", str(repo), "config", key, value])
+    _configure_snapshot_repo(repo)
     (repo / "info").mkdir(exist_ok=True)
     (repo / "info" / "attributes").write_text(SNAPSHOT_ATTRIBUTES, encoding="utf-8")
     _fetch_integration(["--git-dir", str(repo)], remote_url, remote_ref, commit, auth_env, run)

@@ -201,6 +201,22 @@ return out;
         self.assertEqual(res["failed"], {**unchanged, "requests": True, "brainId": "lead"})
         self.assertEqual(res["passed"], {**unchanged, "requests": True, "brainId": "lead", "role": "brain", "prompt": "", "savedRole": "brain"})
 
+    def test_the_role_on_the_card_goes_before_the_agents_own_and_is_the_one_that_changes(self) -> None:
+        """B236: the same rule as the server's `canvas_role`; the agent's role, which its other canvases follow, stays."""
+        res = _run_page(
+            """
+const agent = show({ id: "lead", role: "brain" });
+const card = appState.data.canvases[0].cards[0];
+card.role = "worker";
+const before = getCanvasAgentRoleInfo(agent).isBrain;
+setAnswer(true);
+await provisionAgentAsBrain(agent, "lead");
+await poll("PASSED");
+return { before, after: getCanvasAgentRoleInfo(agent).isBrain, saved: broker.saved.canvases[0].cards[0].role, own: agent.role };
+""",
+        )
+        self.assertEqual(res, {"before": False, "after": True, "saved": "brain", "own": "brain"})
+
 
 if __name__ == "__main__":
     unittest.main()

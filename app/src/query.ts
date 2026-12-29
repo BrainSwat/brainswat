@@ -6,7 +6,7 @@ import { ApiError, api, q } from "./api";
 import { watchLang } from "./i18n";
 import { paced } from "./paced";
 import { keep } from "./same";
-import type { MachineNode, Snapshot } from "./types";
+import type { MachineNode, ProjectPullRequest, Snapshot } from "./types";
 import { useWays } from "./ways";
 
 /** The server said no and will say it again. */
@@ -76,3 +76,12 @@ export const useSnapshot = (): Snapshot | undefined => useQuery(snapshotQuery(us
 
 /** What runs here. */
 export const aboutQuery = queryOptions({ queryKey: ["about"], queryFn: get<{ version: string; build: string | null; system: string; new_issue_url: string; docs_url: string }>("/api/live/about"), staleTime: Infinity });
+
+/** The latest opened pull request of each repository in a project, newest first. */
+export const pullRequestsQuery = (projectId: string | null) => queryOptions({
+  queryKey: ["pull-requests", projectId],
+  queryFn: async (at) => (projectId === null ? [] : (await get<{ items: ProjectPullRequest[] }>(`/api/live/projects/${q(projectId)}/pull-requests`)(at)
+    .catch((err) => { if (err instanceof ApiError && err.status === 404) return { items: [] }; throw err; })).items),
+  enabled: projectId !== null,
+});
+export const usePullRequests = (projectId: string | null): ProjectPullRequest[] => useQuery(pullRequestsQuery(projectId)).data ?? [];

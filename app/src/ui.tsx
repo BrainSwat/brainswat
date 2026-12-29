@@ -1,45 +1,103 @@
 import { createPortal } from "react-dom";
 import { ApiError, report } from "./api";
-import { topDialog } from "./controls";
+import { Menu, topDialog } from "./controls";
 import { PHONE } from "./frame";
 import { Icon } from "./icons";
 import { State } from "./State";
-import { Fragment, createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { T } from "./i18n";
 import { blocks, follow, inline, type Block, type Inline } from "./markdown";
 
 export { Dialog } from "./controls";
 export { Icon } from "./icons";
 
+/** Only an `https://` web address becomes a link to open. */
+export function safeHttps(url: string | null | undefined): string | null {
+  if (!url || !url.startsWith("https://")) return null;
+  try { return new URL(url).protocol === "https:" ? url : null; } catch { return null; }
+}
+
+export interface ToastLink { label: string; url: string }
+
 /** `failed`: stays until it is closed or the next action begins. `"keep"`: no failure, but it stays until it is closed. `"broken"`: a
-    failure of BrainSwat itself, which can only be reported. A function: takes back what was done. */
-type Say = (text: string, failed?: boolean | "keep" | "broken" | (() => void)) => void;
+    failure of BrainSwat itself, which can only be reported. `{ copy }`: stays like a failure, with a button that copies that address.
+    `{ open }`: stays like `"keep"` without covering popups, with a link (or menu of links) to open. A function: takes back what was done. */
+type SayHow = boolean | "keep" | "broken" | { copy: string } | { open: ToastLink[] } | (() => void);
+export type Say = (text: string, failed?: SayHow) => void;
 const Toast = createContext<Say>(() => undefined);
 export const useSay = () => useContext(Toast);
 
+export interface ToastNotice {
+  text: string;
+  stays?: boolean;
+  keep?: boolean;
+  broken?: boolean;
+  copy?: string;
+  links?: ToastLink[];
+  undo?: () => void;
+}
+
+export function toastFor(text: string, how?: SayHow): ToastNotice {
+  const undo = typeof how === "function" ? how : undefined;
+  const copy = typeof how === "object" && how !== null && "copy" in how ? how.copy : undefined;
+  const opened = typeof how === "object" && how !== null && "open" in how ? how.open.filter((item) => safeHttps(item.url) !== null) : undefined;
+  const links = opened?.length ? opened : undefined;
+  if (links) return { text, stays: true, keep: true, broken: false, copy: undefined, links, undo: undefined };
+  const bad = undo || (typeof how === "object" && how !== null && "open" in how) ? false : how;
+  return { text, stays: Boolean(bad), keep: bad === "keep", broken: bad === "broken", copy, links: undefined, undo };
+}
+
+export function ToastBox({ shown, box, copied = null, onCopy, onOpen, onUndo, onReport, onClose }: {
+  shown: ToastNotice;
+  box?: RefObject<HTMLDivElement | null>;
+  copied?: "ok" | "no" | null;
+  onCopy?: () => void;
+  onOpen?: () => void;
+  onUndo?: () => void;
+  onReport?: () => void;
+  onClose?: () => void;
+}) {
+  const { text, stays, links } = shown;
+  return <div id="toast" ref={box} popover={links ? undefined : "manual"} role={stays && !shown.keep ? "alert" : "status"} className={`${text ? "on" : ""} ${links ? "links" : stays ? "bad" : shown.undo ? "undo" : ""}`}>
+    {text && <State is={stays && !shown.keep ? "bad" : "ok"} />}
+    <span>{text}{copied === "no" && <><br />{T("复制不了，请选中文字自己复制", "Cannot copy; select the text and copy it yourself")}</>}</span>
+    {shown.copy && <button type="button" className="ghost s" onClick={onCopy}><Icon name={copied === "ok" ? "check" : "copy"} size={14} />{copied === "ok" ? T("已复制", "Copied") : T("复制网址", "Copy the address")}</button>}
+    {links?.length === 1 && <a className="btn ghost s" href={links[0]!.url} target="_blank" rel="noopener noreferrer" onClick={() => onOpen?.()}>{T("打开", "Open")}<Icon name="window" size={14} /></a>}
+    {links && links.length > 1 && <Menu align="end" trigger={<button type="button" className="ghost s">{T("打开", "Open")}<Icon name="down" size={14} /></button>}
+      entries={links.map((item, i) => ({ id: `${i}-${item.url}`, label: item.label, icon: <Icon name="pr" size={14} />, href: item.url, onPick: () => onOpen?.() }))} />}
+    {shown.undo && <button type="button" className="ghost s" onClick={onUndo}><Icon name="back" size={14} />{T("撤销", "Undo")}</button>}
+    {shown.broken && !PHONE && <button type="button" className="ghost s" onClick={onReport}>{T("反馈问题", "Report it")}</button>}
+    {stays && <button type="button" className="ghost only" onClick={(e) => { e.stopPropagation(); onClose?.(); }} aria-label={T("关闭", "Close")}><Icon name="close" /></button>}
+  </div>;
+}
+
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [shown, setShown] = useState<{ text: string; within?: Element; keep?: boolean; broken?: boolean; undo?: () => void }>({ text: "" });
+  const [shown, setShown] = useState<ToastNotice & { within?: Element; copied?: "ok" | "no" }>({ text: "" });
   const { text, within } = shown;
-  const stays = shown.within !== undefined;
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const box = useRef<HTMLDivElement>(null);
   const kept = useRef(false);
   const close = () => { kept.current = false; setShown({ text: "" }); };
-  // Dialogs lie above the page; what is shown last lies above them.
-  useEffect(() => { if (text) { try { box.current?.hidePopover(); box.current?.showPopover(); } catch { /* an old browser shows it in the page */ } } }, [shown]);
+  // Dialogs lie above the page; what is shown last lies above them. Link toasts stay out of the top layer so menus open over them.
+  useEffect(() => { if (text && !shown.links) { try { box.current?.hidePopover(); box.current?.showPopover(); } catch { /* an old browser shows it in the page */ } } }, [shown]);
   const say: Say = (next, how) => {
-    const undo = typeof how === "function" ? how : undefined, bad = undo ? false : how;
+    const notice = toastFor(next, how);
     if (!next && kept.current) return;
-    kept.current = bad === "keep";
-    // A failure stays until it is read: inside the open dialog, as nothing outside of one can be clicked.
-    setShown({ text: next, within: bad ? topDialog() ?? document.body : undefined, keep: bad === "keep", broken: bad === "broken", undo });
+    kept.current = Boolean(notice.keep);
     clearTimeout(timer.current);
-    if (!bad) timer.current = setTimeout(() => setShown({ text: "" }), undo ? 8000 : 3500);
+    // A failure stays until it is read: inside the open dialog, as nothing outside of one can be clicked.
+    setShown({ ...notice, within: notice.stays && !notice.links ? topDialog() ?? document.body : undefined });
+    if (!notice.stays) timer.current = setTimeout(() => setShown({ text: "" }), notice.undo ? 8000 : 3500);
   };
-  const toast = <div id="toast" ref={box} popover="manual" role={stays && !shown.keep ? "alert" : "status"} className={`${text ? "on" : ""} ${stays ? "bad" : shown.undo ? "undo" : ""}`}>{text && <State is={stays && !shown.keep ? "bad" : "ok"} />}<span>{text}</span>
-    {shown.undo && <button type="button" className="ghost s" onClick={() => { clearTimeout(timer.current); close(); shown.undo!(); }}><Icon name="back" size={14} />{T("撤销", "Undo")}</button>}
-    {shown.broken && !PHONE && <button type="button" className="ghost s" onClick={() => { close(); report(); }}>{T("反馈问题", "Report it")}</button>}
-    {stays && <button type="button" className="ghost only" onClick={(e) => { e.stopPropagation(); close(); }} aria-label={T("关闭", "Close")}><Icon name="close" /></button>}</div>;
+  const copyAddress = () => {
+    const url = shown.copy;
+    if (!url) return;
+    // The toast may have changed while the copy was under way: show the outcome only if this is still the one.
+    void toClipboard(url).then((ok) => setShown((now) => (now.copy === url ? { ...now, copied: ok ? "ok" : "no" } : now)));
+  };
+  const toast = <ToastBox shown={shown} box={box} copied={shown.copied} onCopy={copyAddress} onOpen={() => setTimeout(close, 0)}
+    onUndo={() => { clearTimeout(timer.current); const undo = shown.undo; close(); undo?.(); }}
+    onReport={() => { close(); report(); }} onClose={close} />;
   return <Toast.Provider value={say}>{children}{within ? createPortal(toast, within) : toast}</Toast.Provider>;
 }
 

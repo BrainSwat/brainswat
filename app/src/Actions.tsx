@@ -3,6 +3,7 @@ import { api, q } from "./api";
 import { onTheComputer } from "./phoneText";
 import { T, clock } from "./i18n";
 import { bringsText, failsTogether, headline, notStarted, ruleOf, takeovers } from "./model";
+import { unreachable } from "./unreachable";
 import { topUp } from "./balance";
 import { isRefused, refusedText } from "./signIn";
 import { requestMeans } from "./tailnetText";
@@ -16,7 +17,7 @@ import { handover, startText, type Start } from "./startText";
 
 export interface Desk {
   ws: Workspace; projectId: string; entities: Entity[]; refresh: () => Promise<void>;
-  openTask: (taskId: string) => void; seeChanges: (taskId: string) => void; /** The tasks whose changes are on screen, and BATCH for a whole batch. */ reviewing: ReadonlySet<string>; /** The operator has decided about a task. */ settled: (taskId: string) => void; browse: () => void; /** Opens "Add to the canvas". */ add: () => void; openChat: (conversationId?: string) => void; openMemory: () => void; openMachines: () => void; openTailscale: () => void; /** Merged work waits to be delivered. */ unsent: boolean;
+  openTask: (taskId: string) => void; openTaskTalk: (taskId: string) => void; seeChanges: (taskId: string) => void; /** The tasks whose changes are on screen, and BATCH for a whole batch. */ reviewing: ReadonlySet<string>; /** The operator has decided about a task. */ settled: (taskId: string) => void; browse: () => void; /** Opens "Add to the canvas". */ add: () => void; openChat: (conversationId?: string) => void; openMemory: () => void; openMachines: () => void; openTailscale: () => void; /** Merged work waits to be delivered. */ unsent: boolean;
 }
 
 const LABELS: Record<string, [string, string]> = {
@@ -155,7 +156,7 @@ export function itemDetail(item: InboxItem, desk: Desk): string {
     case "brain_stalled": {
       if (item.resume_at) return T(`${clock(item.resume_at)} 自动继续。`, `It goes on by itself at ${clock(item.resume_at)}.`);
       const said = item.paused_reason ? T(`它最后说：「${item.paused_reason}」`, `It last said: “${item.paused_reason}”`) : "";
-      return [isRefused(item) && T("重新登录，再点「继续」，它会接着做没做完的。", "Sign in again, then press Resume: it goes on with what is left."), trouble(item.paused_reason)?.text ?? said].filter(Boolean).join(T("", " "));
+      return [isRefused(item) && T("重新登录，再点「继续」，它会接着做没做完的。", "Sign in again, then press Resume: it goes on with what is left."), trouble(item.paused_reason)?.text ?? [unreachable(item.paused_reason), said].filter(Boolean).join(T("", " "))].filter(Boolean).join(T("", " "));
     }
     case "run_paused": {
       const failed = failuresInARow(item.paused_reason);

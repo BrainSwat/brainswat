@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ma_studio.compiler import _find_canvas, compile_agent_prompt
+from ma_studio.models import canvas_role
 from ma_studio.sync_engine import is_brain_agent
 
 
@@ -164,7 +165,7 @@ def _compile_policy(
                         direct_env_perms[neighbor_id] = "inspect-only"
 
         # An "auto" card without a delegate edge is no planner here: every Claude Code executor would be listed.
-        if dispatch_targets or (dispatch_targets is not None and agent.get("role") == "brain"):
+        if dispatch_targets or (dispatch_targets is not None and canvas_role(agent, canvas) == "brain"):
             brain_dispatch.setdefault(agent.get("brain_id") or aid, set()).update(dispatch_targets)
         authorized_env_list = [
             {**envs_catalog[eid], "permission": eperm}

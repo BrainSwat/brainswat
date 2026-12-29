@@ -34,6 +34,8 @@ from ma_worker.brain_provision import (
 )
 from ma_worker.claude_provider import run_env
 from ma_worker.brain_supervisor import CLAUDE_BRAIN_PERMISSIONS, quota_from_text
+from ma_worker.env_lock import ENV_LOCK_CONTEXT_VAR, ENV_PROJECT_VAR, NO_PROJECT
+from ma_worker.env_transfer import ENV_WORKTREE_VAR
 from ma_worker.progress import summarize_action
 from ma_worker.push_guard import push_guard, with_git_settings
 from ma_worker.skills import CLAUDE_SETTINGS, lay_out
@@ -610,6 +612,11 @@ async def run_brain_turn(
             codex_server=codex_server, dsh_server=dsh_server, pictures=pictures, files=files,
         )
         own_env = adapter.own_env()
+        # What a globally registered `ma-env` (AGY) knows of where it is: no task, and the project of this turn.
+        for name in (ENV_LOCK_CONTEXT_VAR, ENV_WORKTREE_VAR):
+            own_env.pop(name, None)
+        if "turn_project" in payload:  # an older Broker does not say
+            own_env[ENV_PROJECT_VAR] = str(payload["turn_project"] or NO_PROJECT)
         guard = await asyncio.to_thread(push_guard, payload.get("broker_url") or broker_url, invocation.worktree_path)
         own_env["GIT_CONFIG_PARAMETERS"] = with_git_settings(own_env.get("GIT_CONFIG_PARAMETERS", ""), guard)
         managed = await spawn_managed_process(

@@ -869,7 +869,7 @@ class ExecutorPromptOrderTests(unittest.TestCase):
             )
             initial = prompt_file.read_text(encoding="utf-8")
             self_check_guidance = (
-                "`python` in these commands is the Worker's interpreter, whose directory is first on your PATH. "
+                "`python` in these commands is the one that `python` starts in your shell. "
                 "Run the commands exactly as shown for self-checks. Avoid absolute interpreter paths, environment "
                 "variable prefixes, pipes, `timeout` wrappers, and extra interpreter flags such as `-B`, since "
                 "some unattended executors reject altered commands."

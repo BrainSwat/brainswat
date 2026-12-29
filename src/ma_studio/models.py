@@ -83,6 +83,15 @@ def canvases_by_project(state: dict[str, Any]) -> dict[str, list[str]]:
     return placed
 
 
+def canvas_role(agent: dict[str, Any], canvas: dict[str, Any] | None) -> str:
+    """The Agent's role on a canvas: "brain", "worker" or "auto" (B236). What its card there says goes first; a card that
+    says nothing, as all did before, follows the Agent's own role. Every reader of a role asks here; whether an "auto"
+    Agent plans is `sync_engine.is_brain_agent`. Studio's clients follow the same rule."""
+    card = next((card for card in (canvas or {}).get("cards") or [] if card.get("entity_id") == agent.get("id")), {})
+    role = card.get("role") or agent.get("role")
+    return role if role in ("brain", "worker") else "auto"
+
+
 def resolve_project_canvases(state: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[str, str | None]:
     """The canvas that governs each placed project (F61): permissions are compiled from that canvas only.
 
@@ -143,6 +152,8 @@ def _state_validator():
     inventory = state["properties"]["inventory"]
     inventory["required"] = schema["properties"]["inventory"]["required"]
     inventory["properties"]["projects"]["items"]["properties"]["task_language"] = {"enum": ["", *TASK_LANGUAGES]}
+    card = state["properties"]["canvases"]["items"]["properties"]["cards"]["items"]
+    card["properties"]["role"] = {"enum": ["auto", "brain", "worker"]}
     return Draft202012Validator(state)
 
 
@@ -154,7 +165,8 @@ def _validate_state(state: dict[str, Any]) -> None:
     if error.validator == "required":
         raise StudioStateError(f"{path}: {error.message}")
     if error.validator == "enum":
-        raise StudioStateError(f"{path} must be zh-CN, en or empty")
+        allowed = "auto, brain or worker" if error.path[-1] == "role" else "zh-CN, en or empty"
+        raise StudioStateError(f"{path} must be {allowed}")
     raise StudioStateError(f"{path} must be of type {error.validator_value}")
 
 

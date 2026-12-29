@@ -19,6 +19,8 @@
 --card:0 0 0 1px var(--line),0 1px 2px light-dark(#1a1a120a,#0004),0 6px 20px -6px light-dark(#1a1a1217,#0008);--card-hot:0 0 0 1px var(--line2),0 2px 4px light-dark(#1a1a120d,#0004),0 14px 32px -8px light-dark(#1a1a122e,#000b);--mark:0 0 0 1px var(--line2),0 4px 14px -4px light-dark(#1a1a1226,#000a);
 --lift:0 1px 2px light-dark(#1a1a120d,#0000004d);--float:0 0 0 1px var(--line),0 4px 8px light-dark(#1a1a120a,#0006),0 16px 40px light-dark(#1a1a1221,#0009);
 --quick:120ms;--open:200ms;--move:320ms;--ease:cubic-bezier(.2,.8,.2,1);--slide:260ms;--drawer:cubic-bezier(.32,.72,0,1);
+/* a column comes a little too far (3 % of its width) and settles, and leaves without that; words that take the place of others */
+--spring:cubic-bezier(.3,1.3,.5,1);--spring-time:500ms;--leave:cubic-bezier(.4,0,1,1);--leave-time:220ms;--crisp:cubic-bezier(.2,0,0,1);--swap:160ms;--scan:600ms;--scan-ease:cubic-bezier(.3,.1,.3,1);
 /* the controls: soft, told apart by their ground instead of a border */
 --h:34px;--b:light-dark(#ecece8,#2c2c29);--b-hot:light-dark(#e3e3de,#363633);--b-down:light-dark(#d9d9d3,#3f3f3b);--p-hot:light-dark(#33332e,#fff);--shut:#c42b1c;--shut-down:#a92518;
 --y:#cc4b00;--y-hot:#b94300;--y-ink:#fff;--d:light-dark(#fbe9e7,#3d1f1c);--d-hot:light-dark(#f7dad6,#4c2723);--d-ink:light-dark(#b3261e,#ff9a91);

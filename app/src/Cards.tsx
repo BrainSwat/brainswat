@@ -5,7 +5,7 @@ import { ItemActions, agentName, type Desk } from "./Actions";
 import { AgentSignIn } from "./AgentSignIn";
 import { CodeBar, CodeOnCard } from "./CodeComing";
 import { forPlanner, forProject, forTask, type Move } from "./codeText";
-import { CHECKS_FAILED, STEPS, agentNow, asksBack, batch, isReviewed, phase, planning, worksFor, type Change, type Phase } from "./flow";
+import { CHECKS_FAILED, STEPS, agentNow, asksBack, batch, isReviewed, phase, planning, worksFor, type Change, type Phase, type Planning, type Told } from "./flow";
 import { T, clock, shortClock } from "./i18n";
 import { Mark, Rail, Since } from "./Marks";
 import { activity, availability, headline, noQuota, shortCount, turnTrouble, type Line } from "./model";
@@ -48,9 +48,14 @@ export function detail(task: Task, now: Phase, all: Task[], desk: Desk): string 
   }
 }
 
+/** Accessible name for a button on a card that opens a task's conversation. */
+const taskTalkLabel = (shown: string): string => T(`${shown}，打开任务对话`, `${shown}, open task conversation`);
+
 /** One line of a card; what does not fit is in its title. */
-const Row = ({ children, glyph, when, mood }: { children: string; glyph?: Glyph; when?: string | null; mood?: string }) => <p className={`ln ${mood ?? ""}`} title={children}>
-  {glyph && <Mark glyph={glyph} />}<span>{children}</span>{when && <time className="when" title={clock(when)}>{shortClock(when)}</time>}</p>;
+const Row = ({ children, glyph, when, mood, onClick, label }: {
+  children: string; glyph?: Glyph; when?: string | null; mood?: string; onClick?: () => void; label?: string;
+}) => <p className={`ln ${mood ?? ""}`} title={children}>
+  {glyph && <Mark glyph={glyph} />}{onClick ? <button type="button" className="go-task" data-card-act aria-label={label} onClick={onClick}>{children}</button> : <span>{children}</span>}{when && <time className="when" title={clock(when)}>{shortClock(when)}</time>}</p>;
 /** What the operator is asked for, on the sign above a card. */
 const asksFor = (item: InboxItem): string => (item.kind === "review" ? T("等你批准", "Needs your OK") : item.kind === "permission" ? T("等你允许", "Needs your permission") : T("等你", "Needs you"));
 const Tag = ({ mood, glyph, text, fresh }: { mood: string; glyph: Glyph; text: string; fresh?: boolean }) => <span className={`flag m-${mood} ${fresh ? "fresh" : ""}`}><Mark glyph={glyph} />{text}</span>;
@@ -59,6 +64,29 @@ const Tag = ({ mood, glyph, text, fresh }: { mood: string; glyph: Glyph; text: s
 function Buttons({ item, desk, more, onMore }: { item: InboxItem; desk: Desk; more: number; onMore: () => void }) {
   return <div className="settle"><ItemActions item={item} desk={desk} primary={false} most={2} />
     {more > 0 && <button className="more" onClick={onMore}>{T(`还有 ${more} 件`, `${more} more`)}</button>}</div>;
+}
+
+/** Which task an agent card's `.stage` shows, or null when it rests or shows the planner's own turn. */
+export function cardTask({ item, main, does, trouble, ended, codeRunning }: {
+  item?: InboxItem; main: Told | null; does: Planning | null; trouble: unknown; ended?: Change; codeRunning?: boolean;
+}): string | null {
+  if (item) return main && (main.task.task_id === item.task_id || item.task_ids?.includes(main.task.task_id)) ? main.task.task_id : null;
+  if (codeRunning || does) return null;
+  if (main && !(trouble && main.phase.step < 0)) return main.task.task_id;
+  if (!trouble && ended?.task && EVENT_LOOK[ended.kind].mood === "ok") return ended.task.task_id;
+  return null;
+}
+
+/** The task currently shown on an agent card, using the same precedence as `AgentBody`. */
+export function shownTask(entity: Entity, worker: Worker | undefined, brain: Brain | undefined, desk: Desk, runs: Run[], items: InboxItem[], ended: Change | undefined, moves: Move[]): string | null {
+  const { ws, projectId } = desk;
+  const id = entity.agent_id ?? entity.id;
+  const item = items[0];
+  const { main } = agentNow(id, runs, ws.inbox, item?.task_id ?? item?.task_ids?.[0]);
+  return cardTask({
+    item, main, does: planning(brain, projectId), trouble: availability(entity, worker, ws.nodes, Boolean(brain)),
+    ended, codeRunning: Boolean(brain && forPlanner(moves, id)?.state === "running"),
+  });
 }
 
 export function AgentBody({ entity, worker, brain, desk, runs, items, ended, onOpen, plain, moves }: {
@@ -85,7 +113,7 @@ export function AgentBody({ entity, worker, brain, desk, runs, items, ended, onO
 
   const about = (task: Task, now: Phase, foot: ReactNode, word?: string) => <>
     {flag}
-    <div className="tt"><b title={task.title}>{task.title}</b>{count > 0 && <span className="plus" title={also}>+{count}</span>}<Again task={task} />{now.step >= 0 && ["run", "hold"].includes(now.mood) && <Since at={task.progress?.started_at} label={T("这一次", "This attempt")} />}</div>
+    <div className="tt"><button type="button" className="go-task" data-card-act title={task.title} aria-label={taskTalkLabel(task.title)} onClick={() => desk.openTaskTalk(task.task_id)}>{task.title}</button>{count > 0 && <button type="button" className="plus" data-card-act title={also} aria-label={T(`+${count}，${also}，打开 Agent 详情`, `+${count}, ${also}, open agent details`)} onClick={onOpen}>+{count}</button>}<Again task={task} />{now.step >= 0 && ["run", "hold"].includes(now.mood) && <Since at={task.progress?.started_at} label={T("这一次", "This attempt")} />}</div>
     <div className={`stage m-${now.mood}`}><Rail key={task.task_id} task={task} now={now} />
       <span className="word">{word ?? stateWords(now, { checked: task.progress?.verification, reviewed: isReviewed(task, brainOf(desk, runs, task), projectId) })}</span></div>
     <div className="foot">{foot}</div>
@@ -97,12 +125,14 @@ export function AgentBody({ entity, worker, brain, desk, runs, items, ended, onO
   }
   if (item && main) return about(main.task, main.phase, buttons);
   const code = brain && forPlanner(moves, id);
-  if (code?.state === "running") return <>{flag}<CodeOnCard move={code} title={T("在取代码", "Getting the code")}>{main && <Row>{`${main.task.title} · ${stateWords(main.phase)}`}</Row>}</CodeOnCard></>;
+  const mainLine = main ? `${main.task.title} · ${stateWords(main.phase)}` : "";
+  const ownRow = main && <Row label={taskTalkLabel(mainLine)} onClick={() => desk.openTaskTalk(main.task.task_id)}>{mainLine}</Row>;
+  if (code?.state === "running") return <>{flag}<CodeOnCard move={code} title={T("在取代码", "Getting the code")}>{ownRow}</CodeOnCard></>;
   if (does) {
     const b = batch(plannedBy(brain, runs), ws.inbox);
-    return <>{flag}<div className="tt"><b>{PLANNING_SAYS[does]()}</b><Since at={brain!.turn?.started_at} label={T("这一轮", "This turn")} /></div>
+    return <>{flag}<div className="tt"><b>{PLANNING_SAYS[does](ws.snap.projects.find((p) => p.project_id === brain!.turn!.project_id)?.name)}</b><Since at={brain!.turn?.started_at} label={T("这一轮", "This turn")} /></div>
       <div className="stage m-run"><span className="busy-bar" aria-hidden="true" /></div>
-      <div className="foot">{brain!.turn?.step && <Row>{activity(brain!.turn.step)}</Row>}{main ? <Row>{`${main.task.title} · ${stateWords(main.phase)}`}</Row> : b.tasks.length > 0 && <Tally tasks={b.tasks.map((t) => t.phase)} />}</div></>;
+      <div className="foot">{brain!.turn?.step && <Row>{activity(brain!.turn.step)}</Row>}{ownRow ?? (b.tasks.length > 0 && <Tally tasks={b.tasks.map((t) => t.phase)} />)}</div></>;
   }
   if (main && !(trouble && main.phase.step < 0)) {
     const own = forTask(moves, worker?.node_id, main.phase);
@@ -163,9 +193,10 @@ function Resting({ entity, worker, brain, desk, runs, trouble, waiting, also, si
   const now: Line = trouble ?? turnTrouble(brain) ?? noQuota(worker, brain) ?? (names.length ? { tone: "idle", text: T(`在「${names[0]}」项目里工作`, `Works for “${names[0]}”`) }
     : plans ? { tone: "idle", text: plans } : { tone: "ok", text: T("空闲", "Ready") });
   const facts = mine.length > 0 ? T(`做完 ${mine.length} 个任务`, `${mine.length} ${mine.length === 1 ? "task" : "tasks"} done`) : "";
+  const waitText = waiting ? T(`等着做「${waiting.title}」`, `Next: “${waiting.title}”`) : "";
   return <><div className={`tt calm ${now.tone}`} title={now.text}>{now.tone === "ok" ? <State is="idle" /> : now.tone === "wait" ? <State is="bad" /> : null}<b>{now.text}</b></div>
-    <div className="foot">{signIn ? signIn : plans && !trouble && open.tasks.length > 0 ? <Tally tasks={open.tasks.map((t) => t.phase)} /> : waiting ? <><Row>{T(`等着做「${waiting.title}」`, `Next: “${waiting.title}”`)}</Row>{also && <Row>{also}</Row>}</> : last && <>
-      <Row glyph="ok" when={last.updated_at}>{last.title}</Row>{facts && <Row>{facts}</Row>}</>}{!waiting && !last && !plans && <Row mood="faint">{brain ? T("说一个目标，它来拆任务", "Name a goal and it splits the work") : T("在这个项目里还没有做过任务", "No tasks in this project yet")}</Row>}</div></>;
+    <div className="foot">{signIn ? signIn : plans && !trouble && open.tasks.length > 0 ? <Tally tasks={open.tasks.map((t) => t.phase)} /> : waiting ? <><Row label={taskTalkLabel(waitText)} onClick={() => desk.openTaskTalk(waiting.task_id)}>{waitText}</Row>{also && <Row>{also}</Row>}</> : last && <>
+      <Row glyph="ok" when={last.updated_at} label={taskTalkLabel(last.title)} onClick={() => desk.openTaskTalk(last.task_id)}>{last.title}</Row>{facts && <Row>{facts}</Row>}</>}{!waiting && !last && !plans && <Row mood="faint">{brain ? T("说一个目标，它来拆任务", "Name a goal and it splits the work") : T("在这个项目里还没有做过任务", "No tasks in this project yet")}</Row>}</div></>;
 }
 
 /** The project: how far the open batches are, task by task, what is checked or merged now, and what was merged last. */

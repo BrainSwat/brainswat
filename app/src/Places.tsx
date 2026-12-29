@@ -3,7 +3,9 @@ import { Combobox } from "@base-ui/react/combobox";
 import { keepPreviousData, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { Check, ChevronsUpDown, FolderGit2, FolderOpen, GitBranch, Link2, Lock, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { GitAccounts, GitHub, useGitHub, type Repos } from "./Connect";
+import { GitAccounts, GitHub, useGitHub } from "./Connect";
+import { OpenedOnGitHub } from "./github";
+import { githubReposQuery, watchRepoChoice, webUrl } from "./githubRepos";
 import { Folders } from "./Folders";
 import { ChooseFolder } from "./OpenFolder";
 import { State } from "./State";
@@ -12,7 +14,7 @@ import { Segments, Select } from "./controls";
 import { SHELL } from "./frame";
 import { T, clock, shortClock } from "./i18n";
 import { canOpen, foldersOf, innerLeft, isAddress, list, openingLine, previewed, repoName, rowProblem, sourceOf, type Found, type Preview, type Row } from "./placeText";
-import { get, readNow, useSnapshot } from "./query";
+import { readNow, useSnapshot } from "./query";
 import { size } from "./sizes";
 import type { CheckedPlace, ImportJob, MachineNode } from "./types";
 import { Icon } from "./ui";
@@ -148,19 +150,32 @@ export interface Picked { rows: Row[]; finding: Finding }
 export const NONE: Picked = { rows: [], finding: { from: "folder", text: "", node: "" } };
 
 /** The repositories the login reaches, to tick. */
-function Mine({ installUrl, has, onAdd, onRemove }: { installUrl: string | null; has: (place: string) => boolean; onAdd: (place: string) => void; onRemove: (place: string) => void }) {
+export function Mine({ installUrl, has, onAdd, onRemove }: { installUrl: string | null; has: (place: string) => boolean; onAdd: (place: string) => void; onRemove: (place: string) => void }) {
   const [find, setFind] = useState("");
-  const { data, error, refetch } = useQuery({ queryKey: ["github", "repositories"], queryFn: get<Repos>("/api/live/github/repositories"), staleTime: 60_000 });
+  const [openedEmpty, setOpenedEmpty] = useState(false);
+  const [openedMore, setOpenedMore] = useState(false);
+  const { data, error, refetch } = useQuery(githubReposQuery);
+  const url = webUrl(installUrl);
   if (error) return <div><p className="err">{error.message}</p><div className="acts"><button type="button" onClick={() => void refetch()}>{T("再试一次", "Try again")}</button></div></div>;
   if (!data) return <p className="h">{T("正在读取仓库…", "Reading your repositories…")}</p>;
   const all = data.installations.flatMap((i) => i.repositories), word = find.trim().toLowerCase();
+  if (!all.length) {
+    return <div className="ghnone">
+      <p className="h">{T("登录成功了，但还没有在 GitHub 上选 BrainSwat 能看到的仓库。", "Signed in, but you have not chosen on GitHub which repositories BrainSwat may reach yet.")}</p>
+      {url && <div className="acts"><a className="btn pri" href={url} target="_blank" rel="noreferrer" onClick={() => { watchRepoChoice(); setOpenedEmpty(true); }}>{T("选仓库", "Choose repositories")}</a></div>}
+      {url && openedEmpty && <OpenedOnGitHub url={url} />}
+    </div>;
+  }
   const shown = all.filter((r) => r.full_name.toLowerCase().includes(word));
   const cut = data.truncated || data.installations.some((i) => i.truncated);
   return <><label className="find1"><Search size={14} aria-hidden /><input type="text" value={find} autoFocus onChange={(e) => setFind(e.target.value)} placeholder={T("找仓库", "Find a repository")} aria-label={T("找仓库", "Find a repository")} /></label>
     {shown.length > 0 && <div className="repos1">{shown.map((r) => { const on = has(r.clone_url); return <button type="button" key={r.full_name} aria-pressed={on} onClick={() => (on ? onRemove : onAdd)(r.clone_url)}><FolderGit2 size={16} aria-hidden /><b>{r.full_name}</b>
       {r.private && <Lock size={12} role="img" aria-label={T("私有", "Private")} />}<small>{!r.can_push && T("只读", "Read only")}</small><i className="tick">{on && <Icon name="check" size={12} />}</i></button>; })}</div>}
-    {(cut || !shown.length) && <p className="h">{!all.length ? T("这个登录还看不到仓库。", "This login reaches no repository yet. ") : cut ? T("仓库太多，没有全部列出；没列出的用 Git 地址打开。", "Not all are listed; open the others by their Git address. ") : T("没有这样的仓库。", "No repository like that. ")}
-      {installUrl && <a href={installUrl} target="_blank" rel="noreferrer">{T("在 GitHub 上选它能看到哪些", "Choose on GitHub which ones it reaches")}</a>}</p>}</>;
+    {(cut || !shown.length || url) && <div className="ghmore">
+      <p className="h">{cut ? T("仓库太多，没有全部列出；没列出的用 Git 地址打开。", "Not all are listed; open the others by their Git address. ") : !shown.length ? T("没有这样的仓库。", "No repository like that. ") : T("没看到想要的仓库？", "Don't see the one you want? ")}
+        {url && <a href={url} target="_blank" rel="noreferrer" onClick={() => { watchRepoChoice(); setOpenedMore(true); }}>{T("去 GitHub 选仓库", "Choose repositories on GitHub")}</a>}</p>
+      {url && openedMore && <OpenedOnGitHub url={url} />}
+    </div>}</>;
 }
 
 /** Where the code is. `others`: computers that could hand over a folder of theirs. */

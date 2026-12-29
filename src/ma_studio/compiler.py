@@ -9,7 +9,7 @@ from typing import Any
 
 from ma_studio.agent_notes import note_lines
 from ma_studio.agent_prompts import agent_prompt
-from ma_studio.models import TASK_LANGUAGES
+from ma_studio.models import TASK_LANGUAGES, canvas_role
 
 
 PERMISSION_LABELS: dict[str, str] = {
@@ -171,7 +171,7 @@ def compile_agent_prompt(
         raise ValueError(f"Agent '{agent_id}' is not placed on canvas '{canvas['id']}'")
 
     agent = inv_map[agent_id]
-    is_brain = as_brain or agent.get("role") == "brain"
+    is_brain = as_brain or canvas_role(agent, canvas) == "brain"
     depth = str(agent.get("visibility_depth") or "2")
 
     direct_edges = _outgoing_edges_for(canvas, agent_id)

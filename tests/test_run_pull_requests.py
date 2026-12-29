@@ -60,6 +60,49 @@ def merge(sched, root):
     assert sched.accept_and_merge_task(project_id="shop", task_id="item")["merged"]
 
 
+def record_pr(sched, number, status="OPENED", requested_by="operator", url=URL):
+    run = f"batch-{number}"
+    sched.create_or_update_run(project_id="shop", run_id=run, title=run, goal="Ship it")
+    at = f"2026-01-0{number}T00:00:00Z"
+    with sched.storage.transaction() as conn:
+        conn.execute(
+            """INSERT INTO run_pull_requests (run_id, project_id, status, "commit", head_branch, base_branch,
+                   pr_number, pr_url, requested_by, created_at, updated_at)
+               VALUES (?, 'shop', ?, ?, ?, 'main', ?, ?, ?, ?, ?)""",
+            (run, status, "a" * 40, run, number, url, requested_by, at, at),
+        )
+
+
+async def test_latest_opened_project_pr(app):
+    sched = app.state.scheduler
+    record_pr(sched, 1)
+    url = "https://git.example.org/old/shop/pull/2"
+    record_pr(sched, 2, requested_by="auto", url=url)
+    for number, status in enumerate(("PENDING", "PUBLISHING", "FAILED"), 3):
+        record_pr(sched, number, status)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        response = await client.get("/api/live/projects/shop/pull-requests")
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"items": [{
+        "source_id": None, "folder": None, "repository": "old/shop", "number": 2, "url": url,
+        "title": "batch-2", "head": "batch-2", "base": "main", "at": "2026-01-02T00:00:00Z",
+    }]}
+
+
+async def test_project_without_pr(app):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        assert (await client.get("/api/live/projects/shop/pull-requests")).json() == {"items": []}
+        assert (await client.get("/api/live/projects/missing/pull-requests")).status_code == 404
+
+
+async def test_project_pr_filters_insecure_links(app):
+    record_pr(app.state.scheduler, 1, url="https://git.example.org/unknown")
+    record_pr(app.state.scheduler, 2, url="http://github.com/example/shop/pull/2")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        (item,) = (await client.get("/api/live/projects/shop/pull-requests")).json()["items"]
+    assert item["number"] == 1 and item["repository"] is None
+
+
 async def test_publish_completed_run(app, tmp_path, caplog):
     sched = app.state.scheduler
     sched.set_land_verification_commands("shop", [{"name": "full", "cmd": "pytest", "required": True}])

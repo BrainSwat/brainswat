@@ -80,7 +80,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "team.planner_failed": ("规划者 {agent} 没有接通：{reason}", "The orchestrator {agent} could not be connected: {reason}"),
     "team.last_planner": ("它是唯一的规划者。先让另一个 Agent 来规划", "It is the only orchestrator. Let another Agent plan first"),
     "team.planner_has_runs": (
-        "{agent} 还有没做完的批次。等它做完或停止后再改", "{agent} still has unfinished work. Wait for it, or stop it, first",
+        "{agent} 在这张画布的项目里还有没做完的批次。等它做完或停止后再改",
+        "{agent} still has unfinished work in the projects of this canvas. Wait for it, or stop it, first",
     ),
     "team.planner_elsewhere": (
         "它所在的电脑是用连接命令接入的，不能在这里让它规划。让那台电脑加入这台电脑，它就可以",
@@ -777,6 +778,13 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "skills.in_project": (
         "项目代码里已经有 {path}，放不下勾选的同名技能。请给其中一个改名。",
         "The project's code already holds {path}, so the ticked skill of that name has no place. Rename one of them.",
+    ),
+    "check.no_pytest": (
+        "这条检查用的 Python 里没有 pytest：{python}。两种办法：在终端里运行 \"{python}\" -m pip install pytest 给它装上；"
+        "或者在项目的「设置」→「高级」→「开工前先准备环境」里填安装依赖的命令，之后的任务就用准备好的环境。",
+        "The Python that ran this check has no pytest: {python}. Either install it there, with "
+        "\"{python}\" -m pip install pytest in a terminal, or enter the commands that install the project's dependencies "
+        "under \"Settings\" → \"Advanced\" → \"Prepare the environment first\": the tasks after that use that environment.",
     ),
     "skills.not_fetched": ("没有拿到勾选的技能：{error}", "The ticked skills could not be fetched: {error}"),
     "skills.not_for": ("{agent} 用不了添加的技能。", "{agent} cannot use skills that you add."),

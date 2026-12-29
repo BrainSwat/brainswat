@@ -40,9 +40,9 @@ import { SkillsPage } from "./Skills";
 import { Search } from "./Search";
 import type { Sought } from "./found";
 import { CANVAS, COMPUTERS, CONNECTIONS, DELIVER, MEMORY, PROJECTS, SETTINGS, SKILLS, close, compare, fileTab, first as always, isOpen, isTwo, join, open as put, pin, reviewTab, show, split, tabsOf, type Layout, type Tab } from "./tabs";
-import { plainTitle } from "./taskTalk";
+import { conversationOfTask, plainTitle } from "./taskTalk";
 import type { Conversation, Team } from "./types";
-import { Dialog, Icon, useAct, useSay } from "./ui";
+import { Dialog, Icon, useAct, useSay, type Say } from "./ui";
 import { keep, useSame } from "./same";
 import { useRead } from "./query";
 import { Slide } from "./Slide";
@@ -70,6 +70,12 @@ function Reopen({ small, waits, open }: { small: boolean; waits: boolean; open: 
 
 /** Something is typed or added in the box of a new conversation. */
 const begun = (projectId: string) => hasDraft(placeOf(projectId, null)) || hasFiles(placeOf(projectId, null));
+
+/** The notice shown when the desktop program could not open a link in a browser. */
+export const noBrowser = (url: string): Parameters<Say> => [
+  T(`没有浏览器打开。把网址复制到浏览器里：${url}`, `No browser opened. Copy the address into one: ${url}`),
+  { copy: url },
+];
 
 export function App() {
   useSyncExternalStore(watchLang, () => lang);
@@ -121,7 +127,7 @@ export function App() {
     return () => window.removeEventListener(ARRIVED, look);
   }, []);
   useEffect(() => { // the window program could not open a link in a browser
-    const tell = (e: Event) => say(T(`没有浏览器打开。把网址复制到浏览器里：${(e as CustomEvent<string>).detail}`, `No browser opened. Copy the address into one: ${(e as CustomEvent<string>).detail}`), true);
+    const tell = (e: Event) => say(...noBrowser((e as CustomEvent<string>).detail));
     window.addEventListener("bswat-no-browser", tell);
     return () => window.removeEventListener("bswat-no-browser", tell);
   }, [say]);
@@ -170,7 +176,7 @@ export function App() {
 
   const board = ws && projectId ? canvasOf(ws.state, projectId) : null;
   const entities = useMemo(() => (ws && board ? board.cards.flatMap((c) => entityOf(ws.state, c.entity_id) ?? []) : []), [ws?.state, board]);
-  const planners = entities.filter((e) => plansNow(e, ws?.brains ?? []));
+  const planners = entities.filter((e) => plansNow(e, ws?.brains ?? [], board));
   const planner = planners[0];
   const project = projects.find((p) => p.project_id === projectId);
   // Its team was set up once: whoever is taken off later stays off, and the page says what is missing.
@@ -246,8 +252,18 @@ export function App() {
   const openMemory = () => goto(MEMORY);
   const toComputers = () => (PHONE ? setComputers(true) : goto(COMPUTERS));
   const toConnections = (part?: "tailscale") => { if (PHONE) return setComputers(true); setSentTo(part ? { part } : null); goto(CONNECTIONS); };
+  const openTaskTalk = (taskId: string) => {
+    const talk = conversationOfTask(taskId, runs, conversations);
+    if (!talk) { setTask(taskId); return; }
+    if (small) setTabs((l) => show(l, CANVAS.id));
+    setTask(null);
+    setCurrent(talk);
+    setInside({ conversation: talk, task: taskId });
+    setSelected(null);
+    setMode((m) => (m === "off" ? "side" : m));
+  };
   const desk: Desk | null = projectId ? {
-    ws, projectId, entities, refresh, unsent: Boolean(delivery.waiting), openTask: setTask, reviewing: new Set(fronts.flatMap((t) => (t.kind === "review" ? [t.task] : t.kind === "deliver" ? [BATCH] : []))),
+    ws, projectId, entities, refresh, unsent: Boolean(delivery.waiting), openTask: setTask, openTaskTalk, reviewing: new Set(fronts.flatMap((t) => (t.kind === "review" ? [t.task] : t.kind === "deliver" ? [BATCH] : []))),
     seeChanges: (id) => { setTask(null); setSelected(null); uncover(); setTabs((l) => put(l, reviewTab(id))); }, settled: (id) => setTabs((l) => settle(l, reviewTab(id).id)),
     add: () => { setMode((m) => (m === "full" ? "side" : m)); setTabs((l) => show(l, CANVAS.id)); setSelected(ADDING); },
     browse: () => { setFiles(true); if (small) setSelected(null); else if (shut) setShut(false); }, openMachines: toComputers, openTailscale: () => toConnections("tailscale"),
@@ -350,7 +366,7 @@ export function App() {
       <Slide name="side" edge="left" limits={side} width={sideW} open={!shut} label={T("侧栏的宽度", "Width of the sidebar")} restMin={MIDDLE + TALK.min + 8} onReset={() => { setSideW(null); setShut(false); }}
         onEnd={(open, px) => { if (px) setSideW(px); if (open === shut) setShut(!open); }} column={framed && !small && ((folded, turning) =>
           <Side ways={ways} name={project?.name} elsewhere={elsewhere} shut={folded} turning={turning} setShut={setShut} files={files && board && tree ? { tree: () => tree(openFile), close: () => setFiles(false) } : null} popup={board && tree && (() => tree(openFile))} fresh={!current} onNew={() => talkTo(null)} need={need}>
-        {desk && <Conversations all={talks} current={current} pick={talkTo} desk={desk} reload={reload} child={child} openChild={(id) => { openChild(id); setSelected(null); setMode((m) => (m === "off" ? "side" : m)); }} />}</Side>)}>
+        {desk && <Conversations all={talks} current={current} pick={talkTo} desk={desk} reload={reload} child={child} openChild={(id) => { openChild(id); setSelected(null); setMode((m) => (m === "off" ? "side" : m)); }} events={events} />}</Side>)}>
       <main ref={stage} className={`${tabsOf(seen).length > 1 ? "rowed" : ""} ${canvasSeen ? "" : "over"}`} style={{ "--right": `${right}px`, "--talk": `${talkW}px` } as React.CSSProperties}>
         <div className="banners">{word && <div className="banner" role="status"><State is="bad" /><span>{word}</span></div>}{quits}{example.banner}<Exposed /></div>
         <Slide name="talk" edge="right" limits={TALK} width={talkW} open={right > 0} still={small || !board || begin || mode === "full"} label={T("对话的宽度", "Width of the conversation")} restMin={MIDDLE} frame={stage} column={() => null} cover={small || !board || begin || selected ? undefined : { on: mode === "full", tell: setOver }}
@@ -359,7 +375,7 @@ export function App() {
             stays={(id) => id === DELIVER.id && Boolean(delivery.hand?.going)}>{inTab}</Middle></Slide>
         {board && desk && <>
           {mode === "off" && !selected && <Reopen small={small} waits={inbox.length > 0 || Boolean(delivery.waiting)} open={() => setMode("side")} />}
-          <Chat desk={desk} tick={tick} events={events} lit={inTalk} mode={over === null ? mode : over ? "full" : "side"} setMode={setMode} planners={planners} canvasId={board.id} start={begin} small={small} covered={covered} child={child} openChild={openChild}
+          <Chat desk={desk} tick={tick} lost={lost} events={events} lit={inTalk} mode={over === null ? mode : over ? "full" : "side"} setMode={setMode} planners={planners} canvasId={board.id} start={begin} small={small} covered={covered} child={child} openChild={openChild}
             sought={sought} onSought={() => setSought(null)} conversations={talks} current={current} setCurrent={setCurrent} reload={reload}
             mention={mention} onMentioned={() => setMention(null)} primaryItem={lead ? null : first} delivery={delivery.waiting && !begin ? desk.reviewing.has(BATCH) ? <Reviewing /> : delivery.button(!first && !lead) : null} delivered={delivery.delivered} settling={fresh === projectId} onTall={setTall} />
           <Panel entity={entity} toSettings={projectCard !== undefined} adding={selected === ADDING} desk={desk} onClose={() => setSelected(null)} delivery={delivery.button(false)} />

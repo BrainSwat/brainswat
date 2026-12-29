@@ -1,6 +1,6 @@
 // How every state looks and what it is called: one table for the canvas, and for the chat when it shows the same.
 // A colour is the mood's CSS variable `--m-<mood>` in app.css, where the durations are too (`--t-quick`, `--t-draw`).
-import type { Flow, Is, Kind, Mood, Phase, Planning, Step } from "./flow";
+import type { Change, Flow, Is, Kind, Mood, Phase, Planning, Step } from "./flow";
 import { T } from "./i18n";
 import type { Stand } from "./State";
 
@@ -66,10 +66,14 @@ export const EVENT_LOOK: Record<Kind, { mood: Mood; glyph: Glyph; line: "give" |
   batchPaused: { mood: "you", glyph: "hold", line: null, say: () => T("这一批暂停了", "This batch is paused") },
 };
 
-export const PLANNING_SAYS: Record<Planning, () => string> = {
+export const PLANNING_SAYS: Record<Planning, (project?: string) => string> = {
   plan: () => T("正在拆任务", "Splitting the work"), review: () => T("正在审查结果", "Reviewing results"), talk: () => T("正在回你的话", "Answering you"),
-  wrap: () => T("正在给这一批收尾", "Closing the batch"), solve: () => T("正在处理出问题的地方", "Sorting out a problem"), elsewhere: () => T("在忙另一个项目", "Busy with another project"),
+  wrap: () => T("正在给这一批收尾", "Closing the batch"), solve: () => T("正在处理出问题的地方", "Sorting out a problem"), elsewhere: (project) => (project ? T(`在忙「${project}」项目`, `Busy with “${project}”`) : T("在忙另一个项目", "Busy with another project")),
 };
+
+const SCANNED: readonly Kind[] = ["handin", "merged", "kept", "failed", "stopped"];
+/** Which colour of light band sweeps a row or card for this change, or null when it stays quiet. */
+export const scanMood = (change: Pick<Change, "kind">): Mood | null => (SCANNED.includes(change.kind) ? EVENT_LOOK[change.kind].mood : null);
 
 /** How long a drawn line and the outcome on a card stay, in milliseconds. */
 export const LINE_STAYS = 2600;

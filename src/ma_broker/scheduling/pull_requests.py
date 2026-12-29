@@ -9,6 +9,7 @@ switched-on, connected integration opens pull requests on (`ma_core.integrations
 from __future__ import annotations
 
 import asyncio
+import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -44,6 +45,42 @@ class PullRequestsMixin:
 
     def get_pull_request(self, run_id: str) -> dict[str, Any] | None:
         return self.storage.query_one("SELECT * FROM run_pull_requests WHERE run_id = ?", (run_id,))
+
+    def latest_pull_requests(self, project_id: str) -> list[dict[str, Any]]:
+        """Use the recorded links, since the project's destination may have changed."""
+        if self.source_items(project_id):
+            rows = self.storage.query_all(
+                """WITH ranked AS (
+                       SELECT i.source_id, s.folder, i.pr_number AS number, i.pr_url AS url, r.title,
+                              i.head_branch AS head, d.updated_at AS at, d.result_json,
+                              ROW_NUMBER() OVER (PARTITION BY i.source_id ORDER BY d.updated_at DESC, d.rowid DESC) AS rn
+                       FROM project_delivery_items i
+                       JOIN project_deliveries d ON d.delivery_id = i.delivery_id
+                       JOIN project_source_items s ON s.source_id = i.source_id
+                       LEFT JOIN runs r ON r.run_id = d.run_id AND r.project_id = d.project_id
+                       WHERE i.project_id = ? AND s.removed_at IS NULL
+                         AND i.pr_url GLOB 'https://*' AND i.pr_number IS NOT NULL
+                   )
+                   SELECT source_id, folder, number, url, title, head, at, result_json
+                   FROM ranked WHERE rn = 1 ORDER BY at DESC, source_id""", (project_id,),
+            )
+            for row in rows:
+                result = self.storage.loads(row.pop("result_json"), {})
+                targets = result.get("targets") or {}
+                row["base"] = (targets.get(row["source_id"]) or {}).get("base")
+        else:
+            rows = self.storage.query_all(
+                """SELECT NULL AS source_id, NULL AS folder, p.pr_number AS number, p.pr_url AS url, r.title,
+                          p.head_branch AS head, p.base_branch AS base, p.updated_at AS at
+                   FROM run_pull_requests p JOIN runs r ON r.run_id = p.run_id
+                   WHERE p.project_id = ? AND p.status = 'OPENED' AND p.pr_url GLOB 'https://*'
+                     AND p.pr_number IS NOT NULL
+                   ORDER BY p.updated_at DESC, p.rowid DESC LIMIT 1""", (project_id,),
+            )
+        for row in rows:
+            match = re.match(r"https://[^/?#\s]+/([\w.-]+/[\w.-]+)/pull/\d+(?:[/?#]|$)", row["url"])
+            row["repository"] = match[1] if match else None
+        return rows
 
     def pull_request_target(self, project: dict[str, Any]) -> dict[str, Any]:
         """Where this project's pull requests go, from what is recorded now, and whether they are on. Reads this

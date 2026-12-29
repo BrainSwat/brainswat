@@ -1153,9 +1153,13 @@ async def test_a_turn_reply_about_another_projects_run_is_filed_under_that_proje
     scheduler.post_operator_message(BRAIN, OTHER, "那边呢", run_id="run-other")
     (turn,) = scheduler.schedule_brain_turns()
     assert len(_payload(scheduler, turn)["event_seqs"]) == 2
+    assert _payload(scheduler, turn)["turn_project"] is None, "about two projects: the Env grants of neither count"
     _finish(scheduler, turn, session_id="sess-2", turn_reply="两边都看了")
     (message,) = [m for m in scheduler.list_brain_messages(BRAIN) if m["kind"] == "turn_reply"]
     assert (message["project_id"], message["run_id"]) == (OTHER, "run-other")
+    scheduler.post_operator_message(BRAIN, OTHER, "只问那边", run_id="run-other")
+    (turn,) = scheduler.schedule_brain_turns()
+    assert _payload(scheduler, turn)["turn_project"] == OTHER
 
 
 async def test_a_conversation_turn_acts_only_on_the_runs_of_its_conversation(broker, tmp_path):

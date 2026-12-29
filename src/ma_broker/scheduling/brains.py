@@ -807,13 +807,13 @@ class BrainsMixin:
             ))
         return events
 
-    def open_runs_of_brain(self, brain_id: str) -> list[str]:
-        """The unfinished runs that belong to this Brain, in every project."""
+    def open_runs_of_brain(self, brain_id: str, project_ids: set[str] | None = None) -> list[str]:
+        """The unfinished runs that belong to this Brain, in every project or in the given ones."""
         placeholders = ",".join("?" * len(OPEN_RUN_STATUSES))
         return [row["run_id"] for row in self.storage.query_all(
-            f"SELECT run_id FROM runs WHERE owner_brain_id = ? AND status IN ({placeholders})",
+            f"SELECT run_id, project_id FROM runs WHERE owner_brain_id = ? AND status IN ({placeholders})",
             (brain_id, *OPEN_RUN_STATUSES),
-        )]
+        ) if project_ids is None or row["project_id"] in project_ids]
 
     def _require_brain_run_owner(
         self, conn: Connection, project_id: str, brain_id: str | None, *,

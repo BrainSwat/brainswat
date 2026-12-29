@@ -8,9 +8,9 @@ Connect your GitHub account to open private repositories and to get pull request
 
 ## Connect GitHub
 
-1. Open "Connections" at the bottom left and click "Connect GitHub". When you open a private repository's address, the same button is offered there.
-2. Click "Copy and open", paste the code on GitHub's page, and approve.
-3. Choose which repositories BrainSwat may reach. "Choose repositories" changes that later.
+1. Open "Connections" at the bottom left and click "Connect GitHub". The same button is offered under "Open a project" → "GitHub", or when you open a private repository's address.
+2. Click "Copy and open", paste the code on GitHub's page, and approve. This signs you in only; BrainSwat cannot see your repositories yet.
+3. Back in BrainSwat, click "Choose repositories" on the GitHub card (or under "Open a project" → "GitHub") and pick in the browser which repositories BrainSwat may reach; if the browser does not open, use "Copy the address" underneath and paste it into your browser. When you come back to BrainSwat, the list updates by itself. Click "Choose repositories" again later to change it.
 
 The login is saved in one file on the computer that runs BrainSwat and renewed by itself. Agents never get it.
 
@@ -26,6 +26,8 @@ In "Open project", pick a repository from your list or paste its address. BrainS
 - **A folder on your computer whose `origin` is on GitHub:** delivering merges into your local branch as always and pushes that branch to `origin`. To get pull requests on top, open the project's card → "Settings" → "Where the code comes from" → "Pull request settings" and turn on "Open pull requests". Tick "Open one by itself when a batch is finished", because otherwise one can only be opened by hand in the classic view.
 
 In a project made of [several places](several-places.md#deliver), later deliveries update the same pull request. An update keeps a title or text that somebody edited by hand.
+
+Open a created pull request straight from the notice when it opens, or later from the pull request button at the bottom of the project card or "Recent pull requests" under the project's "Status" tab, where you can also copy its link.
 
 In a project opened from a Git address, BrainSwat never pushes to the original branch. It never force-pushes anywhere.
 

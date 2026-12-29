@@ -3,7 +3,7 @@ import type { Desk } from "./Actions";
 import { AgentMark, QuotaRing, productOf } from "./Agent";
 import { BIN_AFTER, BIN_TAKES, Bin, binBox, binWatch, middleOf, type Held } from "./Bin";
 import { Knobs } from "./Knobs";
-import { AgentBody, ProjectBody } from "./Cards";
+import { AgentBody, ProjectBody, shownTask } from "./Cards";
 import { ADDING } from "./AddPanel";
 import { useMoves } from "./CodeComing";
 import { codeLine, forPlanner, forTask } from "./codeText";
@@ -15,8 +15,11 @@ import { PHONE } from "./frame";
 import { T } from "./i18n";
 import { Lines, type Line, type useEvents } from "./Lines";
 import { useWires } from "./Link";
-import { RUNNING, itemsFor, plansNow, shortCount, tokensUsed } from "./model";
+import { RUNNING, itemsFor, plannerOf, plansNow, shortCount, tokensUsed } from "./model";
 import { TaskOrder } from "./Order";
+import { Scan } from "./Scan";
+import { CardPullRequests } from "./PullRequests";
+import { usePullRequests } from "./query";
 import { edgePath, freeSpot, orderOf, spread, type Box } from "./sequence";
 import type { Canvas as Board, Entity } from "./types";
 import { Icon, useAct, useSay } from "./ui";
@@ -38,6 +41,7 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
   const { ws, projectId } = desk;
   const commands = useCanvasCommands();
   const moves = useMoves(projectId);
+  const prs = usePullRequests(projectId);
   const area = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
@@ -85,7 +89,7 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
   const [moved, setMoved] = useState<Record<string, { x: number; y: number }>>({});
   const [held, setHeld] = useState<Held | null>(null); // the card on its way to the bin
   const [heights, setHeights] = useState<Record<string, number>>({});
-  const planners = new Set(board.cards.map((c) => entityOf(ws.state, c.entity_id)).filter((e) => e && plansNow(e, ws.brains)).map((e) => e!.id));
+  const planners = new Set(board.cards.map((c) => entityOf(ws.state, c.entity_id)).filter((e) => e && plansNow(e, ws.brains, board)).map((e) => e!.id));
   // A phone shows the cards in two columns, big enough to read; where they stand on the canvas stays as it is.
   const rank = (e: Entity) => (planners.has(e.id) ? 0 : e.kind === "project" ? 1 : 2);
   // At rest the cards are low, so their rows stand closer; where they are saved stays as it is. They close up towards one
@@ -250,8 +254,8 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
 
   const press = (e: Pointer) => {
     const target = e.target as HTMLElement;
-    const node = target.closest("[data-task]"); // a press on a task opens it, a pull moves the view: on a phone they fill the width
-    if (e.button !== 0 || (!node && target.closest("button, a, textarea, input, select, form"))) return;
+    const holdBtn = target.closest("[data-task], [data-card-act]"); // a press opens its own target; a pull drags the card or view instead
+    if (e.button !== 0 || (!holdBtn && target.closest("button, a, textarea, input, select, form"))) return;
     const id = target.closest<HTMLElement>("[data-card]")?.dataset.card;
     const from = { x: e.clientX, y: e.clientY };
     const card = id !== undefined && !phone && !PHONE ? nodes.find((n) => n.entity.id === id)! : null;
@@ -289,15 +293,22 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
       window.removeEventListener("pointercancel", end);
       window.removeEventListener("keydown", escape, true);
     };
+    const swallowClick = () => {
+      const swallow = (c: MouseEvent) => { c.stopPropagation(); c.preventDefault(); };
+      window.addEventListener("click", swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", swallow, true));
+    };
     const escape = (k: KeyboardEvent) => {
       if (k.key !== "Escape" || !card || !at) return;
       k.preventDefault();
       k.stopImmediatePropagation(); // the page's own Escape closes something; `isCovered` keeps it off when it comes first
       quit();
+      if (holdBtn) window.addEventListener("pointerup", swallowClick, { once: true });
       putBack(card.entity.id);
     };
     const end = (up: globalThis.PointerEvent) => {
       quit();
+      if (holdBtn && at) swallowClick();
       if (card && at) {
         if (up.type !== "pointerup") { putBack(card.entity.id); return; }
         if (there && over) {
@@ -309,12 +320,7 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
       }
       setDragging(false);
       setHeld(null);
-      if (node) {
-        const swallow = (c: MouseEvent) => { c.stopPropagation(); c.preventDefault(); };
-        if (at) { window.addEventListener("click", swallow, { capture: true, once: true }); setTimeout(() => window.removeEventListener("click", swallow, true)); }
-        return;
-      }
-      if (!at) { if (up.type === "pointerup") onSelect(id && id !== selected ? id : null); return; }
+      if (!at) { if (!holdBtn && up.type === "pointerup") onSelect(id && id !== selected ? id : null); return; }
       if (card) {
         const place = { x: Math.round(at.x), y: Math.round(floor + (at.y - floor) / low) };
         saveCards(board.id, { [card.entity.id]: place }).then(desk.refresh, (err: Error) => { setMoved({}); say(err.message, true); });
@@ -331,7 +337,7 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
     if (held?.id === id && (held.stage === "in" || held.stage === "gone")) return null; // its lines go with it
     return node ? { x: node.x, y: node.y, w: W, h: heights[id] ?? 120 } : null;
   };
-  const brainFor = (entity?: Entity) => ws.brains.find((b) => b.brain_id === entity?.brain_id && !b.revoked_at);
+  const brainFor = (entity?: Entity) => plannerOf(entity, ws.brains, board, projectId);
   const given = new Set(board.edges.filter((e) => e.permission === "delegate" && brainFor(entityOf(ws.state, e.source))).map((e) => e.target));
   const lines = board.edges.flatMap((edge): Line[] => {
     const [a, b, from, to] = [box(edge.source), box(edge.target), entityOf(ws.state, edge.source), entityOf(ws.state, edge.target)];
@@ -362,7 +368,7 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
         <div id="world" ref={world} className={`${glide ? "ez" : ""} ${plain ? "atrest" : ""} ${dragging ? "held" : "gliding"} ${wires.pulling ? "pulling" : ""}`} data-far={far || undefined} style={{ transform: `translate(${view.x}px,${view.y}px) scale(${view.k})` }}>
           <Lines lines={lines} events={events.drawn} far={far} lit={lights && !away} runs={runs}
             cards={[...nodes.map((n) => ({ x: n.x, y: n.y, w: W, h: heights[n.entity.id] ?? 120 })), ...(group ? [group] : [])]} />
-          {order && group && <TaskOrder order={order} at={group} desk={desk} lit={lit} onLit={setLit} onFold={() => fold(false)} />}
+          {order && group && <TaskOrder order={order} at={group} desk={desk} lit={lit} onLit={setLit} onFold={() => fold(false)} drawn={events.drawn} hidden={hidden || away} phone={phone} />}
           {nodes.map(({ entity, x, y }) => {
             const worker = ws.snap.workers.find((w) => w.agent_id === (entity.agent_id ?? entity.id));
             const brain = brainFor(entity);
@@ -387,8 +393,9 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
                       {checks.length ? <span title={[T("每个任务都要通过的检查", "What every task has to pass"), ...checks].join("\n")}><Icon name="flask" size={12} />{T(`${checks.length} 条检查`, `${checks.length} ${checks.length === 1 ? "check" : "checks"}`)}</span> : project?.integration_commit && <span>{T("还没有验收命令", "No check command yet")}</span>}</>
                       : entity.kind === "project" ? T("项目", "Project") : <span>{envWhere(entity, ws.nodes)}</span>}</p></div></div>}
                 {entity.kind === "agent" && !PHONE && <Knobs entity={entity} worker={worker} desk={desk} />}
-                {entity.kind === "agent" ? <AgentBody {...body} plain={plain} entity={entity} worker={worker} brain={brain} />
-                  : mine ? <ProjectBody {...body} project={project} delivery={delivery} deliver={deliver} plain={plain} />
+                {entity.kind === "agent" ? <><AgentBody {...body} plain={plain} entity={entity} worker={worker} brain={brain} />
+                  {!phone && <Scan drawn={events.drawn} shown={shownTask(entity, worker, brain, desk, runs, items, ended, moves)} reading={runs} scope={projectId} hidden={hidden || away} />}</>
+                  : mine ? <><ProjectBody {...body} project={project} delivery={delivery} deliver={deliver} plain={plain} /><CardPullRequests prs={prs} /></>
                     : entity.kind === "env" && <EnvBody env={entity} commands={commands} desk={desk} />}
                 {wires.handle(entity)}
               </div>

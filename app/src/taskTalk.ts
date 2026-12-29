@@ -1,7 +1,7 @@
 // A task shown as a conversation of its own: what was said and done in it, in order, and what a message to it does now.
 import { T } from "./i18n";
 import { step } from "./TaskWork";
-import type { Attempt, Run, TaskDetail } from "./types";
+import type { Attempt, Conversation, Run, TaskDetail } from "./types";
 
 export interface Step { id: string; text: string; tone: "" | "ok" | "wait"; at: string; failed?: { name: string; detail?: string }[] }
 export type Entry =
@@ -101,4 +101,12 @@ export function noteState(status: string): { held: boolean; text: string } {
 export function anotherOpen(runs: Run[], runIds: string[], taskRun: string, open: string[]): boolean {
   const own = runs.find((r) => r.run_id === taskRun);
   return !(own && open.includes(own.status)) && runs.some((r) => r.run_id !== taskRun && runIds.includes(r.run_id) && open.includes(r.status));
+}
+
+/** The non-legacy conversation whose batches include `taskId`, if conversations have been read. */
+export function conversationOfTask(taskId: string, runs: readonly Run[], conversations: readonly Conversation[] | null): string | null {
+  if (!conversations) return null;
+  const run = runs.find((r) => r.tasks.some((t) => t.task_id === taskId));
+  if (!run) return null;
+  return conversations.find((c) => !c.legacy && c.run_ids.includes(run.run_id))?.conversation_id ?? null;
 }

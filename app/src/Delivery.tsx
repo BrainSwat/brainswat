@@ -11,7 +11,7 @@ import { get, readNow } from "./query";
 import type { DeliverTab, Handover } from "./Review";
 import { REFUSED } from "./placeText";
 import type { Delivery, Project } from "./types";
-import { Dialog, useAct, useSay } from "./ui";
+import { Dialog, useAct, useSay, type ToastLink } from "./ui";
 
 /** `own_branch`: the branch of its own a result can go to where it cannot be merged or proposed. At a Git address it has a
     `base`, which stays as it is. `ahead`: whether there is anything to deliver to such an address, as far as is known here. */
@@ -120,6 +120,7 @@ function useOneDelivery(projectId: string | null, commit: string | null, idle: b
   const deliver = () => void act(async () => {
     const url = `/api/live/projects/${q(projectId!)}`;
     let done = T("已交付", "Delivered");
+    let opened: ToastLink[] | undefined;
     if (plan!.kind === "land") {
       let job = await api<LandJob>(`${url}/integration/land-main`, "POST", {});
       while (job.status === "running") {
@@ -135,6 +136,7 @@ function useOneDelivery(projectId: string | null, commit: string | null, idle: b
       while (["PENDING", "PUBLISHING"].includes(pr.status)) { await pause(1500); pr = await api<PullRequest>(path); }
       if (pr.status !== "OPENED") throw new Error(pr.error || T("没能开出 Pull Request", "The pull request could not be opened"));
       done = T(`已开出 Pull Request #${pr.pr_number}`, `Pull request #${pr.pr_number} is open`);
+      if (pr.pr_url) opened = [{ label: pr.pr_number ? `PR #${pr.pr_number}` : T("Pull Request", "Pull request"), url: pr.pr_url }];
     } else if (plan!.kind === "write_back") {
       await api(`${url}/integration/export`, "POST");
     } else {
@@ -147,8 +149,8 @@ function useOneDelivery(projectId: string | null, commit: string | null, idle: b
       }
     }
     tab.close();
-    say(done);
-    await Promise.all([refresh(), load()]);
+    say(done, opened ? { open: opened } : undefined);
+    await Promise.all([refresh(), load(), ...(plan!.kind === "pull_request" ? [readNow(["pull-requests", projectId])] : [])]);
   }).finally(() => setStep(""));
 
   /** Without a check command nothing goes into the main branch; a branch of its own is always open to it. */

@@ -149,6 +149,7 @@ TABLE: dict[tuple[str, str], Rule] = {
     ("GET", "/api/live/projects/{project_id}/sources"): _LOOK,
     ("GET", "/api/live/projects/{project_id}/delivery"): Rule(query={"run_id": _id}),
     ("GET", "/api/live/projects/{project_id}/deliveries/{delivery_id}"): _LOOK,
+    ("GET", "/api/live/projects/{project_id}/pull-requests"): _LOOK,
     ("GET", "/api/live/projects/{project_id}/integration/land-main"): _LOOK,
     ("GET", "/api/live/projects/{project_id}/upstream/job"): _LOOK,
     ("GET", "/api/live/runs/{run_id}/pull-request"): _LOOK,

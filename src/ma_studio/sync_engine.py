@@ -13,6 +13,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any
 
+from ma_studio.agent_prompts import agent_prompt
 from ma_studio.compiler import _default_in_english, compile_agent_prompt, compile_canvas_prompts
 from ma_studio.models import canvas_role, resolve_project_canvases
 
@@ -55,8 +56,10 @@ class BrainInstructions:
 
 def compile_brain_instructions(
     state: dict[str, Any], agent_id: str, *, brain_repo_hint: dict[str, str] | None = None,
+    on: set[str] | None = None,
 ) -> BrainInstructions | None:
-    """The Brain's block on every canvas where it is a Brain, in canvas order; None when it is a Brain nowhere.
+    """The Brain's block on every canvas where it is a Brain, in canvas order; None when it is a Brain nowhere. `on`: only
+    these canvases, because the Agent is another planner on the others (F111).
 
     An executor gets the block of the task's project with each task, but a Brain reads one text for all its
     canvases, so the text must not depend on which canvas Studio shows. With one canvas it is exactly that canvas's
@@ -71,7 +74,7 @@ def compile_brain_instructions(
     canvases = [
         canvas for canvas in state.get("canvases", [])
         if any(card.get("kind") == "agent" and card.get("entity_id") == agent_id for card in canvas.get("cards", []))
-        and is_brain_agent(agent, canvas, set(agents))
+        and is_brain_agent(agent, canvas, set(agents)) and (on is None or canvas["id"] in on)
     ]
     if not canvases:
         return None
@@ -102,11 +105,12 @@ def compile_brain_instructions(
                 "out of the section below: do not plan, dispatch or review their work with this canvas's teammates "
                 "and rules.\n\n"
             )
-        # The role text and the duties do not depend on the canvas: the first section carries them, the others
-        # point to it. Repeated, they were close to half of a two-canvas Brain's text.
+        # The duties do not depend on the canvas, and the role text only where the operator rewrote it on one: the first
+        # section carries them, the others point to it. Repeated, they were close to half of a two-canvas Brain's text.
         block = compile_agent_prompt(
             section_state, agent_id, canvas["id"], brain_repo_hint=brain_repo_hint,
             duties_in=str(_default_in_english(canvases[0]["name"])) if sections else None, as_brain=True,
+            same_role=agent_prompt(agent, canvas, set(agents)) == agent_prompt(agent, canvases[0], set(agents)),
         )
         sections.append(note + block.markdown)
     markdown = "\n".join(sections)

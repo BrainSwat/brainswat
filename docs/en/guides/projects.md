@@ -8,6 +8,8 @@ Click "Open a project" and choose a folder, a repository on GitHub, or type a Gi
 
 Much code takes a while. You see how much has arrived and can stop it. It goes on when you close the window; the page "Projects" shows it. If the code does not arrive, you are told why, and can try again or take it off the list with ×. Nothing is kept of a project that was not opened.
 
+Private keys, sign-in files and `.env` files (also `.env.local` and the like) in a plain folder stay where they are, and are named; examples such as `.env.example` come along. Later syncs and deliveries do not read, overwrite or delete these files in your folder either. If your project needs a `.env` to run, write a command that makes one under the project's "Settings" → "Check commands" → "Advanced" → "Prepare the environment first".
+
 ## The branch
 
 For a repository you choose the branch before you open it. The default branch is marked, and so is the one checked out in a local folder. In a repository with many branches the list shows the newest 200 (at an address: the first 200 by name); type a part of the name to find any other. Branch names with characters other than letters, digits, `.`, `_`, `-` and `/` cannot be used yet.

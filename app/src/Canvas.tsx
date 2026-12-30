@@ -10,7 +10,7 @@ import { codeLine, forPlanner, forTask } from "./codeText";
 import { envWhere } from "./env";
 import { EnvMark } from "./Envs";
 import { EnvBody, useCanvasCommands } from "./EnvCommands";
-import { agentNow, envLine, otherLine, plannerLine, projectLine, type LineState } from "./flow";
+import { agentNow, envLine, otherLine, planning, plannerLine, projectLine, type LineState } from "./flow";
 import { PHONE } from "./frame";
 import { T } from "./i18n";
 import { Lines, type Line, type useEvents } from "./Lines";
@@ -24,7 +24,7 @@ import { edgePath, freeSpot, orderOf, spread, type Box } from "./sequence";
 import type { Canvas as Board, Entity } from "./types";
 import { Icon, useAct, useSay } from "./ui";
 import { takeOff } from "./Team";
-import { entityOf, saveCards } from "./workspace";
+import { saveCards } from "./workspace";
 import { isCovered } from "./controls";
 
 const W = 264;
@@ -89,7 +89,8 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
   const [moved, setMoved] = useState<Record<string, { x: number; y: number }>>({});
   const [held, setHeld] = useState<Held | null>(null); // the card on its way to the bin
   const [heights, setHeights] = useState<Record<string, number>>({});
-  const planners = new Set(board.cards.map((c) => entityOf(ws.state, c.entity_id)).filter((e) => e && plansNow(e, ws.brains, board)).map((e) => e!.id));
+  const entityAt = (id: string) => desk.entities.find((e) => e.id === id);
+  const planners = new Set(board.cards.map((c) => entityAt(c.entity_id)).filter((e) => e && plansNow(e, ws.brains, board)).map((e) => e!.id));
   // A phone shows the cards in two columns, big enough to read; where they stand on the canvas stays as it is.
   const rank = (e: Entity) => (planners.has(e.id) ? 0 : e.kind === "project" ? 1 : 2);
   // At rest the cards are low, so their rows stand closer; where they are saved stays as it is. They close up towards one
@@ -98,7 +99,7 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
   const floor = useMemo(() => (some ? Math.min(...board.cards.map((c) => c.y)) : 0), [board.id, plain, some]);
   const low = plain && !phone ? 0.6 : 1;
   const cards = board.cards.flatMap((card) => {
-    const entity = entityOf(ws.state, card.entity_id);
+    const entity = entityAt(card.entity_id);
     return entity ? [{ entity, x: moved[card.entity_id]?.x ?? card.x, y: moved[card.entity_id]?.y ?? floor + (card.y - floor) * low }] : [];
   });
   const tops = phone ? null : spread(cards.filter((c) => !moved[c.entity.id]).map((c) => ({ id: c.entity.id, x: c.x, y: c.y, w: W, h: heights[c.entity.id] ?? 120 })));
@@ -338,9 +339,9 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
     return node ? { x: node.x, y: node.y, w: W, h: heights[id] ?? 120 } : null;
   };
   const brainFor = (entity?: Entity) => plannerOf(entity, ws.brains, board, projectId);
-  const given = new Set(board.edges.filter((e) => e.permission === "delegate" && brainFor(entityOf(ws.state, e.source))).map((e) => e.target));
+  const given = new Set(board.edges.filter((e) => e.permission === "delegate" && brainFor(entityAt(e.source))).map((e) => e.target));
   const lines = board.edges.flatMap((edge): Line[] => {
-    const [a, b, from, to] = [box(edge.source), box(edge.target), entityOf(ws.state, edge.source), entityOf(ws.state, edge.target)];
+    const [a, b, from, to] = [box(edge.source), box(edge.target), entityAt(edge.source), entityAt(edge.target)];
     if (!a || !b || !from || !to) return [];
     const line = (kind: Line["kind"], entity: Entity, state: LineState): Line[] => [{ id: edge.id, d: edgePath(a, b), kind, agent: entity.agent_id ?? entity.id, planner: from.brain_id, step: brainFor(from)?.turn?.step, state }];
     const agent = from.agent_id ?? from.id;
@@ -360,7 +361,7 @@ export function Canvas({ board, desk, selected, onSelect, covered, hidden, sever
   const far = farOf(view.k);
   const usedBy = (id: string, entity: Entity) => { const n = tokensUsed(runs, id, entity.brain_id); return n ? `${shortCount(n)} token` : ""; };
   const going = runs.flatMap((r) => r.tasks).filter((t) => RUNNING.includes(t.status)).map((t) => t.target_agent);
-  const busyNow = (entity: Entity, mine: boolean) => (mine ? false : going.includes(entity.agent_id ?? entity.id) || Boolean(brainFor(entity)?.turn));
+  const busyNow = (entity: Entity, mine: boolean) => (mine ? false : going.includes(entity.agent_id ?? entity.id) || Boolean(planning(brainFor(entity), projectId)));
 
   return (
     <>

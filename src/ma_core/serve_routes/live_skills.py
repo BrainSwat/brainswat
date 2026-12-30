@@ -30,7 +30,7 @@ from ma_broker.scheduler import BrokerScheduler
 from ma_broker.scheduling.source_places import PlaceError, fetch_commits, inspect_place, parse_place
 from ma_core.config import BrokerConfig
 from ma_core.messages import tr
-from ma_core.serve_routes._support import _require_registered_project
+from ma_core.serve_routes._support import _require_registered_project, planner_on
 from ma_core.skill_bin import lead_there, put_back, removable, removed, take_away
 from ma_core.skills import (
     HANDED_TO, HOME_FOLDERS, PROJECT_FOLDERS, SKILLS_CAPABILITY, Files, Found, SkillRefused, describe, finds, place_name,
@@ -119,7 +119,7 @@ def register_live_skill_routes(
             executor["agent_id"]: (worker, executor)
             for worker in sched.list_workers(include_offline=True) for executor in worker["executors"]
         }
-        brains = {brain["brain_id"]: brain for brain in sched.list_brains()}
+        brains, own = {brain["brain_id"]: brain for brain in sched.list_brains()}, sched.canvas_planners()
         here = get_embedded_node_id()
         found = []
         for card in canvas["cards"]:
@@ -129,7 +129,7 @@ def register_live_skill_routes(
             agent_id = entity.get("agent_id") or entity["id"]
             worker, executor = places.get(agent_id, ({}, None))
             cli, planner = _cli(entity, executor), is_brain_agent(entity, canvas, set(entities))
-            brain = brains.get(entity.get("brain_id") or "", {})
+            brain = brains.get(planner_on(entity, canvas["id"], own) or "", {})
             why = None
             if cli not in HANDED_TO:
                 why = "cli"

@@ -36,3 +36,5 @@ button:is(.shot,.pic){display:block;min-height:0;padding:0;border-radius:var(--r
 /* changes, line by line */
 .names{margin:4px 0 0;padding:0;list-style:none}.names li{display:flex;align-items:center;gap:8px;min-height:24px}
 .welcome{margin-bottom:24px;text-align:center}.welcome .logo{display:inline-block;margin-bottom:12px}.welcome .logo svg{width:44px;height:44px}.welcome h1{font:var(--med) var(--t24) var(--sans)}.welcome p{margin-top:8px;color:var(--ink2)}
+/* out of sight, minimised or in another tab: nothing moves, and it goes on where it was */
+html.background *,html.background *::before,html.background *::after{animation-play-state:paused!important}

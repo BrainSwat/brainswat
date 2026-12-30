@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from ma_worker import harness, private_node
+from ma_worker import harness, private_node, user_python
 from ma_worker.adapters import agy_adapter, base, claude_code_adapter, codex_adapter, custom_cli_adapter
 from ma_worker.adapters.mock_adapter import MockAdapter
 
@@ -147,3 +147,28 @@ def test_a_check_without_pytest_names_the_python_and_both_ways_out(installed_cop
     hint = result["output_tail"].splitlines()[-1]
     assert f'"{sys.executable}" -m pip install pytest' in hint
     assert "Prepare the environment first" in hint
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fake executables are POSIX shell scripts")
+def test_a_python_started_by_a_batch_file_answers(tmp_path):
+    """pyenv-win: `python.bat` passes on only the first line of an argument (B239)."""
+    shim = tmp_path / "python"
+    shim.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$1" "$(printf %s "$2" | head -n 1)"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    answer = user_python.ask(shim, dict(os.environ))
+    assert answer and answer.executable == sys.executable and answer.has_pytest and sys.prefix in answer.folders
+    assert not set(user_python._ASK) & set('"%\n'), "what a batch file reads for itself"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fake executables are POSIX shell scripts")
+def test_without_any_python_of_its_own_the_computer_needs_one_first(installed_copy, tmp_path, monkeypatch):
+    """B238: nothing can be installed into the Python that comes with BrainSwat, so that is not what the hint says."""
+    (installed_copy["user"] / "python3").unlink()
+    ours = tmp_path / "ours" / "python"
+    ours.parent.mkdir()
+    ours.write_text(f'#!/bin/sh\necho "$0: No module named pytest" >&2; exit 1\n', encoding="utf-8")
+    ours.chmod(0o755)
+    monkeypatch.setattr(harness.sys, "executable", str(ours))
+    monkeypatch.setattr(harness.importlib.util, "find_spec", lambda name: None)
+    hint = check(tmp_path, "python -m pytest -q")["output_tail"].splitlines()[-1]
+    assert "Install Python (python.org), restart BrainSwat" in hint and "pip install" not in hint

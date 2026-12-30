@@ -63,7 +63,7 @@ export function UpdateDialog({ now, newer, hide, onClose }: { now: string | null
     {kind === "mac" && <div className="acts"><a className="btn pri" href={page} target="_blank" rel="noreferrer">{T("去下载", "Download it")}</a></div>}
     {steps && <><h3>{T("怎么更新", "How to update")}</h3>
       {work?.busy && <p className="warn">{T("现在有任务在跑。重新启动会让它们断掉，之后重跑，并算作用掉一次重试。最好等做完再更新。", "Work is going on. A restart cuts it off; it runs again afterwards and uses up one retry. Better wait until it is done.")}</p>}
-      <ol className="byhand">{byHand(steps).map((step) => <li key={step.text}>{step.text}{step.command && <Command text={step.command} />}</li>)}</ol></>}
+      <ol className="steps1">{byHand(steps).map((step) => <li key={step.text}>{step.text}{step.command && <Command text={step.command} />}</li>)}</ol></>}
     {hide && !asked && <div className="acts foot"><button type="button" className="ghost" onClick={hide}>{T("这个版本不再提醒", "Do not show this version again")}</button></div>}
   </Dialog>;
 }

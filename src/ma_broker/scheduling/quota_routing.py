@@ -442,7 +442,11 @@ class QuotaRoutingMixin:
         """The best substitute for the task's exhausted target: (Agent ID, remaining percent, moved spec)."""
         target = row["target_agent"]
         target_profiles = executors.get(target) or []
-        kinds = {(executor.get("executor_type"), executor.get("model_hint") or "") for _, executor in target_profiles}
+        def kind(agent_id: str, executor: dict[str, Any]) -> tuple[Any, str]:
+            settings = self.agent_settings(agent_id, row["project_id"], conn)
+            return executor.get("executor_type"), (settings["model"] if settings else executor.get("model_hint") or "")
+
+        kinds = {kind(target, executor) for _, executor in target_profiles}
         if len(kinds) != 1:
             return None
         hosts = {host_os for host_os, _ in target_profiles}
@@ -465,7 +469,7 @@ class QuotaRoutingMixin:
                 windows = (executor.get("account") or {}).get("windows") or []
                 left = remaining_quota_percent(windows)
                 if (
-                    (executor.get("executor_type"), executor.get("model_hint") or "") not in kinds
+                    kind(agent_id, executor) not in kinds
                     or host_os not in hosts
                     or not capabilities <= set(executor.get("capabilities") or [])
                     or spec.get("sandbox_mode") not in executor.get("supported_sandboxes", [spec.get("sandbox_mode")])

@@ -15,7 +15,7 @@ from sqlite3 import Connection
 from typing import Any
 
 from ma_broker.scheduling.brain_stall import epoch_iso
-from ma_broker.scheduling.brain_turns import OWN_FOLDER_CAPABILITY, TURN_EXECUTORS
+from ma_broker.scheduling.brain_turns import ONE_PLANNER_EXECUTORS, OWN_FOLDER_CAPABILITY, TURN_EXECUTORS
 from ma_broker.scheduling.common import NO_TEXT, TOKEN_ENDED, StateConflictError, message_text
 from ma_broker.scheduling.lifecycle import OPEN_RUN_STATUSES
 from ma_broker.scheduling.message_files import FILES_PER_MESSAGE
@@ -24,6 +24,7 @@ from ma_core.config import utc_now_iso
 from ma_core.messages import columns, msg, stored, tr
 
 
+_OPEN_RUNS = ", ".join("?" for _ in OPEN_RUN_STATUSES)
 IDENTIFIER_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{1,31}")
 
 
@@ -68,19 +69,23 @@ class BrainsMixin:
                    self_approve_after_review, created_at, revoked_at, last_seen_at, managed, managed_workdir,
                    managed_node_id, driver_state,
                    driver_detail, driver_detail_i18n, session_id, short_id, driver_updated_at, turn_executor, turn_failures,
-                   lease_holder, lease_expires_at, last_await_at, stalled_since, quota_resume_at,
+                   lease_holder, lease_expires_at, last_await_at, stalled_since, quota_resume_at, agent_id, canvas_id,
                    driver_diag_id IS NOT NULL AND driver_state != 'STOPPED' AS legacy_driver, token_hash
             FROM brains ORDER BY brain_id
             """
         )
         cutoff = time.time() - 600
         turns, at_rest = self.running_turns(), self.turns_at_rest()
+        shared_waits = self._quota_waits(time.time())
         for row in rows:
             row["turn"] = turns.get(row["brain_id"])
             row["rests_since"] = epoch_iso(at_rest.get(row["brain_id"]))
             # B65: set by the watchdog sweep (`brain_stall.py`); times as ISO like the rest of the Studio views.
             resume_at = row.pop("quota_resume_at")
-            row["quota_resume_at"] = epoch_iso(resume_at) if row["turn_executor"] and row["driver_state"] == "FAILED" else None
+            row["quota_resume_at"] = epoch_iso(resume_at) if row["turn_executor"] and row["driver_state"] == "FAILED" \
+                else epoch_iso(shared_waits.get(row["brain_id"]))
+            row["waits_for_place"] = "brain.waits_for_place" in (row["driver_detail_i18n"] or "") \
+                and row["driver_state"] == "IDLE"
             row["stalled"] = row["stalled_since"] is not None
             row["stalled_since"] = epoch_iso(row["stalled_since"])
             row["last_await_at"] = epoch_iso(row["last_await_at"])
@@ -162,41 +167,121 @@ class BrainsMixin:
         )
 
     def _brain_agent_id(self, brain_id: str) -> str:
-        """Use the Agent bound during activation, or the Brain ID for manually issued tokens."""
+        """The Agent this planner is, or the Brain ID for a manually issued token."""
+        row = self.storage.query_one("SELECT agent_id FROM brains WHERE brain_id = ?", (brain_id,))
+        if row and row["agent_id"]:
+            return row["agent_id"]
         activation = self._brain_activation(brain_id)
         return (activation and activation["agent_id"]) or brain_id
 
+    def canvas_planners(self) -> dict[tuple[str, str], str]:
+        """Who plans on which canvas (F111): `{(agent, canvas): Brain ID}`. An Agent plans on each canvas as a planner of
+        its own, with its own session, state and turns. One that is not here is one planner on all its canvases: a CLI
+        that can hold one registration only (AGY), a session the operator runs themselves, or one from before 0.6.0b5
+        that has not been divided yet."""
+        return {
+            (row["agent_id"], row["canvas_id"]): row["brain_id"]
+            for row in self.storage.query_all(
+                "SELECT agent_id, canvas_id, brain_id FROM brains WHERE canvas_id IS NOT NULL AND revoked_at IS NULL"
+            )
+        }
+
+    def planners_to_divide(self) -> list[dict[str, Any]]:
+        """Planners at work that are still one for all canvases of their Agent and need not be (F111)."""
+        return [row for row in self.storage.query_all(
+            "SELECT brain_id, agent_id, managed_node_id, lease_holder, turn_executor, token_hash FROM brains WHERE canvas_id IS NULL"
+            " AND agent_id IS NOT NULL AND revoked_at IS NULL AND managed = 1 AND turn_executor IS NOT NULL ORDER BY brain_id"
+        ) if row["turn_executor"] not in ONE_PLANNER_EXECUTORS and not row["token_hash"].startswith(TOKEN_ENDED)]
+
+    def bind_planner(self, brain_id: str, agent_id: str | None, canvas_id: str | None) -> None:
+        """Record which Agent a planner is and, when it plans on one canvas only, which one."""
+        with self.storage.transaction() as conn:
+            conn.execute(
+                "UPDATE brains SET agent_id = COALESCE(?, agent_id), canvas_id = COALESCE(?, canvas_id) WHERE brain_id = ?",
+                (agent_id, canvas_id, brain_id),
+            )
+
+    def divide_planner(self, brain_id: str, into: str, *, canvas_id: str, project_ids: list[str]) -> None:
+        """Before 0.6.0b5 an Agent was one planner in all its projects. `into`, activated already, takes the projects of
+        `canvas_id` over: their conversations with what is unread, their batches and the switches the operator set. Its
+        sessions are new ones. Refused while a turn of `brain_id` runs."""
+        with self.storage.transaction() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            old = conn.execute("SELECT * FROM brains WHERE brain_id = ?", (brain_id,)).fetchone()
+            if old["lease_holder"]:
+                raise StateConflictError(f"Brain '{brain_id}' is in a turn")
+            conn.execute(
+                "UPDATE brains SET canvas_id = ?, project_ids_json = ?, allow_self_edit = ?, allow_self_approve = ?,"
+                " allow_effort_choice = ?, self_approve_after_review = ? WHERE brain_id = ?",
+                (canvas_id, self.storage.dumps(sorted(project_ids)), old["allow_self_edit"], old["allow_self_approve"],
+                 old["allow_effort_choice"], old["self_approve_after_review"], into),
+            )
+            events: list[dict[str, Any]] = []
+            for project_id in project_ids:
+                both = (into, project_id, brain_id)
+                for talk in conn.execute(
+                    "SELECT * FROM conversations WHERE project_id = ? AND brain_id = ?", (project_id, brain_id),
+                ).fetchall():
+                    events += self._give_conversation_in_tx(
+                        conn, talk, into, agents=self.storage.loads(talk["allowed_agents_json"], None),
+                    )
+                conn.execute("UPDATE brain_messages SET brain_id = ? WHERE project_id = ? AND brain_id = ?", both)
+                conn.execute("UPDATE tasks SET dispatcher = ? WHERE project_id = ? AND dispatcher = ?", both)
+                conn.execute("UPDATE memory_notes SET author = ? WHERE project_id = ? AND author = ?", both)
+                for run in conn.execute(
+                    f"SELECT * FROM runs WHERE project_id = ? AND owner_brain_id = ? AND status IN ({_OPEN_RUNS})",
+                    (project_id, brain_id, *OPEN_RUN_STATUSES),
+                ).fetchall():
+                    events += self._give_run_in_tx(
+                        conn, project_id=project_id, run_id=run["run_id"], title=run["title"], goal=run["goal"],
+                        before=brain_id, brain_id=into, conversation_id=run["conversation_id"],
+                    )
+                conn.execute("UPDATE runs SET owner_brain_id = ? WHERE project_id = ? AND owner_brain_id = ?", both)
+            left = [pid for pid in self.storage.loads(old["project_ids_json"], []) if pid not in project_ids]
+            conn.execute("UPDATE brains SET project_ids_json = ? WHERE brain_id = ?", (self.storage.dumps(left), brain_id))
+            if old["driver_state"] == "FAILED" and not old["quota_resume_at"]:  # what it was to try again may be gone
+                conn.execute(
+                    "UPDATE brains SET driver_state = 'IDLE', driver_detail = ?, driver_detail_i18n = ? WHERE brain_id = ?",
+                    (*columns(msg("brain.idle")), brain_id),
+                )
+        self._broadcast_events(events)
+
     def set_brain_instructions(self, compiled: dict[str, dict[str, str] | None]) -> list[str]:
-        """Store what Studio compiled for each Agent: `{"markdown", "prompt_hash"}`, or None for an Agent that is a
-        Brain on no canvas. An Agent that is not named keeps its row (its canvas did not compile). Returns the
-        Agents whose instructions changed; their sessions get the new text with their next turn.
+        """Store what Studio compiled for each planner (by Brain ID, or by Agent where none is activated yet):
+        `{"markdown", "prompt_hash"}`, or None for one that plans on no canvas. One that is not named keeps its row (its
+        canvas did not compile). Returns those whose instructions changed; their sessions get the new text with their
+        next turn.
         """
         changed: list[str] = []
         with self.storage.transaction() as conn:
             stored_hashes = {
-                row["agent_id"]: row["prompt_hash"]
-                for row in conn.execute("SELECT agent_id, prompt_hash FROM brain_instructions")
+                row["brain_id"]: row["prompt_hash"]
+                for row in conn.execute("SELECT brain_id, prompt_hash FROM brain_instructions")
             }
-            for agent_id, item in compiled.items():
+            for brain_id, item in compiled.items():
                 if item is None:
-                    if agent_id in stored_hashes:
-                        conn.execute("DELETE FROM brain_instructions WHERE agent_id = ?", (agent_id,))
-                        changed.append(agent_id)
-                elif stored_hashes.get(agent_id) != item["prompt_hash"]:
+                    if brain_id in stored_hashes:
+                        conn.execute("DELETE FROM brain_instructions WHERE brain_id = ?", (brain_id,))
+                        changed.append(brain_id)
+                elif stored_hashes.get(brain_id) != item["prompt_hash"]:
                     conn.execute(
-                        "INSERT INTO brain_instructions (agent_id, markdown, prompt_hash, updated_at) VALUES (?, ?, ?, ?)"
-                        " ON CONFLICT(agent_id) DO UPDATE SET markdown = excluded.markdown,"
+                        "INSERT INTO brain_instructions (brain_id, markdown, prompt_hash, updated_at) VALUES (?, ?, ?, ?)"
+                        " ON CONFLICT(brain_id) DO UPDATE SET markdown = excluded.markdown,"
                         " prompt_hash = excluded.prompt_hash, updated_at = excluded.updated_at",
-                        (agent_id, item["markdown"], item["prompt_hash"], utc_now_iso()),
+                        (brain_id, item["markdown"], item["prompt_hash"], utc_now_iso()),
                     )
-                    changed.append(agent_id)
+                    changed.append(brain_id)
         return changed
 
     def brain_instructions(self, brain_id: str, *, conn: Connection | None = None) -> dict[str, str] | None:
-        """The current instructions of the Brain's Agent, or None when no canvas has that Agent as a Brain."""
-        query = "SELECT markdown, prompt_hash FROM brain_instructions WHERE agent_id = ?"
-        agent_id = self._brain_agent_id(brain_id)
-        row = conn.execute(query, (agent_id,)).fetchone() if conn is not None else self.storage.query_one(query, (agent_id,))
+        """The planner's current instructions, or None when it plans on no canvas."""
+        ask = (lambda query, params: conn.execute(query, params).fetchone()) if conn is not None else self.storage.query_one
+        query = "SELECT markdown, prompt_hash FROM brain_instructions WHERE brain_id = ?"
+        row = ask(query, (brain_id,))
+        if row is None:
+            own = ask("SELECT canvas_id FROM brains WHERE brain_id = ?", (brain_id,))
+            if own is None or own["canvas_id"] is None:  # compiled before Studio knew its Brain ID
+                row = ask(query, (self._brain_agent_id(brain_id),))
         return {"markdown": row["markdown"], "prompt_hash": row["prompt_hash"]} if row else None
 
     def read_brain_instructions(self, brain_id: str | None) -> dict[str, Any]:
@@ -220,7 +305,7 @@ class BrainsMixin:
                 raise StateConflictError(tr("brain.token_ended"))
             activation = self._brain_activation(brain_id) or {}
             settings = self.storage.loads(activation.get("payload_json"), {})
-            agent_id = activation.get("agent_id") or brain_id
+            agent_id = self._brain_agent_id(brain_id)
             legacy = brain["driver_diag_id"] and not brain["turn_executor"] and brain["driver_state"] != "STOPPED"
             if legacy:
                 if enabled and workdir is not None and workdir.strip() != brain["managed_workdir"]:

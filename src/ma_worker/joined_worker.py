@@ -44,7 +44,7 @@ REMOVED_REASONS = frozenset({"node_retired", "credentials_revoked"})  # as `ma_c
 CAPABILITIES = (
     "verification.direct_exec", "project.prepare_commands", "brain.review_fetch", "brain.code_copy", "brain.own_folder",
     "brain.turn_stop", "brain.turn_files", "code.transfers", "task.other_branch",
-    "task.model_choice", PERMISSION_CAPABILITY, SKILLS_CAPABILITY, ENV_COMMAND_CAPABILITY,
+    "task.model_choice", "task.project_model", PERMISSION_CAPABILITY, SKILLS_CAPABILITY, ENV_COMMAND_CAPABILITY,
 )
 # Everything else is refused, also what a later version of the host may add.
 ALLOWED_DIAGNOSTICS = frozenset({

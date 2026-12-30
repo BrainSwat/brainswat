@@ -244,7 +244,12 @@ def _no_pytest_hint(cmd: str, shell: bool, output: str) -> str:
     missing = _NO_PYTEST.search(output)
     if not missing or not any(map(_RUNS_PYTEST.match, verification_command_segments(cmd) if shell else [cmd])):
         return ""
-    return english(msg("check.no_pytest", python=missing[1]))
+    # The Python an installed BrainSwat brings can be given nothing: it is used where the computer has none of its own.
+    ours = (
+        os.path.normcase(missing[1]) == os.path.normcase(sys.executable) and importlib.util.find_spec("pip") is None
+        and user_python.find(dict(os.environ)) is None
+    )
+    return english(msg("check.no_python") if ours else msg("check.no_pytest", python=missing[1]))
 
 
 def _shell_spec_error(exit_code: int, output: str, path: str, *, required: bool) -> str | None:

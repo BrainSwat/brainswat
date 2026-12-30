@@ -22,6 +22,7 @@ import httpx
 
 from ma_core.messages import english, msg
 from ma_core.security import redact_secrets
+from ma_git.held_files import leave_out, of_agy
 from ma_git.transfer import TransferError
 from ma_network.tailscale_doctor import check_tailscale_health
 from ma_worker.adapters.agy_adapter import AGY_ENV_MCP_GLOBAL_NOTE, AgyCliOrSdkAdapter
@@ -715,6 +716,7 @@ class WorkerDiagnostics:
         items = [item for item in payload["code"] if BRAIN_ID_PATTERN.fullmatch(str(item["project_id"]))]
         await asyncio.to_thread(self.workspace.drop_code_copies, brain_id, payload.get("project_ids") or [])
         copies: dict[str, Path] = {}
+        left_out: dict[str, list[str]] = {}
         for item in items:
             project_id, commit = item["project_id"], str(item["integration_commit"])
             if project_id in missing:
@@ -726,6 +728,8 @@ class WorkerDiagnostics:
                     missing[project_id] = msg("brain.code_no_commit", commit=commit)
                     continue
                 copy = await self.workspace.refresh_code_copy(brain_id, project_id, commit, deadline=deadline)
+                if payload.get("cli") == "agy":  # it would run them, also of a folder it is only to read (B248)
+                    left_out[project_id] = await asyncio.to_thread(leave_out, copy, of_agy)
                 if isinstance(adapter, CodexCliAdapter):
                     file = await asyncio.to_thread(self.workspace.a_tracked_file, copy)
                     if not await asyncio.to_thread(
@@ -779,7 +783,9 @@ class WorkerDiagnostics:
         prompt = str(payload.get("prompt") or "")
         if items:
             reasons = {project_id: english(reason) for project_id, reason in missing.items()}
-            prompt += "\n" + code_prompt(items, copies, git_dirs, reasons, resumed=bool(payload.get("session_id")))
+            prompt += "\n" + code_prompt(
+                items, copies, git_dirs, reasons, resumed=bool(payload.get("session_id")), left_out=left_out,
+            )
         return {
             **payload, "prompt": prompt,
             "timeout_sec": max(60, int(payload.get("timeout_sec") or 900) - int(time.monotonic() - started)),

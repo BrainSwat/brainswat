@@ -25,6 +25,7 @@ pub const TOLD_FIRST: &str = "window.bswatWindow='windows'";
 /// How many pixels of the screen one of the page is, or nothing where the page draws no buttons.
 const ASK: &str = "document.documentElement.hasAttribute('data-shell')?devicePixelRatio:0";
 const TELL: u32 = WM_APP + 1;
+const SEEN: u32 = WM_APP + 2;
 
 struct Buttons {
     window: WebviewWindow,
@@ -36,6 +37,7 @@ struct Buttons {
     hot: Cell<u32>,
     down: Cell<u32>,
     tracking: Cell<bool>,
+    seen: Cell<bool>,
     /// What this page was told last.
     told: RefCell<Option<String>>,
 }
@@ -52,7 +54,7 @@ pub fn attach(window: &WebviewWindow) {
             let active = GetForegroundWindow() == parent;
             let buttons = Box::new(Buttons {
                 window: it, parent, active: Cell::new(active), drawn: Cell::new(true), text: Cell::new(1.0), hot: Cell::new(0), down: Cell::new(0),
-                tracking: Cell::new(false), told: RefCell::default(),
+                tracking: Cell::new(false), seen: Cell::new(true), told: RefCell::default(),
             });
             let Ok(child) = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, PCWSTR::null(), WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 0, 0, Some(parent), None, instance, None) else { return };
             SetWindowLongPtrW(child, GWLP_USERDATA, Box::into_raw(buttons) as isize);
@@ -126,6 +128,17 @@ fn is_button(hit: u32) -> bool {
     matches!(hit, HTMINBUTTON | HTMAXBUTTON | HTCLOSE)
 }
 
+/// Minimised or hidden, nobody sees the page. WebView2 is to be told, or it goes on drawing; the page as well, whose
+/// animations stand still then (app/src/sight.ts).
+fn seen(buttons: &Buttons, on: bool) {
+    if buttons.seen.replace(on) != on {
+        let _ = buttons.window.with_webview(move |view| unsafe {
+            let _ = view.controller().SetIsVisible(on);
+        });
+        let _ = buttons.window.eval(format!("window.dispatchEvent(new CustomEvent('bswat-seen',{{detail:{on}}}))"));
+    }
+}
+
 /// The words the page's styles go by.
 fn words(maximised: bool, active: bool, hot: u32, down: u32) -> String {
     let name = |hit| match hit { HTMINBUTTON => "min", HTMAXBUTTON => "max", HTCLOSE => "close", _ => "" };
@@ -197,6 +210,10 @@ unsafe extern "system" fn answer(child: HWND, message: u32, wparam: WPARAM, lpar
             tell(buttons);
             return LRESULT(0);
         }
+        SEEN => {
+            seen(buttons, wparam.0 != 0);
+            return LRESULT(0);
+        }
         WM_NCDESTROY => {
             SetWindowLongPtrW(child, GWLP_USERDATA, 0);
             drop(Box::from_raw(buttons as *const Buttons as *mut Buttons));
@@ -211,7 +228,14 @@ unsafe extern "system" fn beside(parent: HWND, message: u32, wparam: WPARAM, lpa
     let done = DefSubclassProc(parent, message, wparam, lparam);
     let child = HWND(child as *mut _);
     match message {
-        WM_SIZE | WM_DPICHANGED | WM_STYLECHANGED => place(child),
+        WM_SIZE | WM_DPICHANGED | WM_STYLECHANGED | WM_SHOWWINDOW => {
+            place(child);
+            // As it stands after this message: a window shown again may still be minimised.
+            if message == WM_SIZE || message == WM_SHOWWINDOW {
+                let on = !IsIconic(parent).as_bool() && (message != WM_SHOWWINDOW || wparam.0 != 0);
+                let _ = PostMessageW(Some(child), SEEN, WPARAM(on as usize), LPARAM(0));
+            }
+        }
         WM_ACTIVATE => {
             if let Some(buttons) = of(child) {
                 buttons.active.set(wparam.0 as u32 & 0xffff != WA_INACTIVE);

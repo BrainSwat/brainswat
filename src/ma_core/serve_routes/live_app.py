@@ -28,6 +28,10 @@ class NewsRequest(BaseModel):
     blocked: bool = False  # Windows shows no notifications, as the program sees it: a server in WSL cannot look itself
 
 
+class WindDown(Switch):
+    now: bool = False
+
+
 def register_live_app_routes(app: FastAPI, *, sched: BrokerScheduler, updates: Updates) -> None:
     def state() -> dict[str, Any]:
         joined = getattr(app.state, "joined", None)  # the computers this one works for (`ma_core/joined.py`)
@@ -37,9 +41,9 @@ def register_live_app_routes(app: FastAPI, *, sched: BrokerScheduler, updates: U
         for kind, count in (joined.work() if joined is not None else {}).items():
             work[kind] += count
         busy = bool(work["busy"] or work["tasks"] or work["planning"] or work["other"])
-        return {"instance": os.environ.get(INSTANCE_ENV), **work, "busy": busy}
+        return {"instance": os.environ.get(INSTANCE_ENV), **work, "busy": busy and not told["stop_now"]}
 
-    told = {"blocked": False}
+    told = {"blocked": False, "stop_now": False}
 
     def notifications() -> dict[str, bool] | None:
         """None: this server belongs to no Windows application. `blocked`: Windows itself is set to show none."""
@@ -54,8 +58,11 @@ def register_live_app_routes(app: FastAPI, *, sched: BrokerScheduler, updates: U
         return {**state(), "port": request.url.port or 80, "data_dir": str(sched.config.data_dir.resolve())}
 
     @app.post("/api/live/app/winding-down")
-    async def live_app_wind_down(body: Switch) -> dict[str, Any]:
+    async def live_app_wind_down(body: WindDown) -> dict[str, Any]:
+        """`now`: do not wait for what is under way either. The program, which asks every few seconds, finds nothing to
+        wait for and ends as it does when the work is done."""
         sched.wind_down(body.on)
+        told["stop_now"] = body.on and body.now
         if (joined := getattr(app.state, "joined", None)) is not None:
             joined.hold(body.on)
         return state()

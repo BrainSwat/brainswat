@@ -217,6 +217,7 @@ def test_an_agent_plans_on_one_canvas_and_only_works_on_another(tmp_path, monkey
     from fastapi.testclient import TestClient
 
     from helpers import mock_executor, sample_project_cfg
+    from ma_core.serve_routes import live_team
 
     app = create_unified_app(BrokerConfig(data_dir=tmp_path / "data", port=8634, network_mode="local"), auto_seed_project=False)
     sched, store = app.state.scheduler, app.state.studio_store
@@ -280,8 +281,17 @@ def test_an_agent_plans_on_one_canvas_and_only_works_on_another(tmp_path, monkey
     assert canvas("blog") == blog and sched.get_topology_policy("blog") == policy and policy["brain_dispatch"] == both
     assert sched.open_runs_of_brain("local-codex-1") == [run_id] and sched.resolve_brain_token(tokens["local-codex-1"])
 
+    # Planning here again, it is one of its own (F111): the one in the other project goes on undisturbed.
+    diag = {"diag_id": "d1", "status": "PASSED"}
+    monkeypatch.setattr(live_team, "queue_brain_activation", lambda *a, **k: (
+        sched.issue_brain_token(k["brain_id"], k["name"], k["project_ids"])
+        and (sched.bind_planner(k["brain_id"], k["agent_id"], k["canvas_id"]) or diag)))
+    monkeypatch.setattr(sched, "get_diagnostic", lambda diag_id: diag)
     assert put("shop", True) == 200
-    assert dispatch("shop") == both and projects() == ["blog", "shop"] and canvas("blog") == blog
+    (own,) = [brain for brain in sched.list_brains() if brain["canvas_id"]]
+    assert (own["agent_id"], own["canvas_id"], own["project_ids"]) == ("local-codex-1", canvas("shop")["id"], ["shop"])
+    assert dispatch("shop") == {"local-claude-1": ["local-codex-1"], own["brain_id"]: ["local-claude-1"]}
+    assert projects() == ["blog"] and canvas("blog") == blog and sched.open_runs_of_brain("local-codex-1") == [run_id]
 
 
 def test_beginning_to_plan_changes_no_other_canvas_and_can_be_taken_back():
@@ -337,7 +347,8 @@ def test_changing_the_planner(tmp_path, monkeypatch):
     }])
     diag = {"diag_id": "d1", "status": "FAILED", "result": {"summary": "no codex"}}
     monkeypatch.setattr(live_team, "queue_brain_activation", lambda *a, **k: (
-        sched.issue_brain_token(k["brain_id"], k["name"], k["project_ids"]) and diag))
+        sched.issue_brain_token(k["brain_id"], k["name"], k["project_ids"])
+        and (sched.bind_planner(k["brain_id"], k["agent_id"], k["canvas_id"]) or diag)))
     monkeypatch.setattr(sched, "get_diagnostic", lambda diag_id: diag)
     before = client.get("/api/state").json()["canvases"]
     assert "no codex" in put("local-codex-1", True).json()["detail"]

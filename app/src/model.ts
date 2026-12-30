@@ -143,6 +143,7 @@ export function availability(entity: Entity, worker: Worker | undefined, nodes: 
 export function turnTrouble(brain: Brain | undefined): Line | null {
   if (!brain?.managed || brain.turn) return null;
   if (brain.driver_state === "CIRCUIT_OPEN") return { tone: "wait", text: T("规划者停下来了", "The orchestrator stopped") };
+  if (brain.waits_for_place) return { tone: "idle", text: T("排队中", "Queued") }; // `driver_detail` says for what
   return brain.driver_state === "FAILED" && !outOfQuota(brain) ? { tone: "wait", text: T("这一轮没做完，稍后再试", "Its last turn failed; it tries again soon") } : null;
 }
 

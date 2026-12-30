@@ -74,6 +74,12 @@ export const promptToStore = (text: string, standard: string): string => (plain(
 
 interface Preview { role: string; compiled_markdown: string }
 
+/** The built-in prompt where it was rewritten for this project's canvas; "" while it is the default. */
+function promptHere(agent: Entity, desk: Desk): string {
+  const text = canvasOf(desk.ws.state, desk.projectId)?.cards.find((x) => x.entity_id === agent.id)?.base_prompt || agent.base_prompt || "";
+  return text.trim() ? text : "";
+}
+
 function PromptDialog({ agent, desk, onClose }: { agent: Entity; desk: Desk; onClose: () => void }) {
   const { busy, act } = useAct();
   const say = useSay();
@@ -88,13 +94,13 @@ function PromptDialog({ agent, desk, onClose }: { agent: Entity; desk: Desk; onC
   const { default_agent_prompts: defaults } = desk.ws.state._computed as { default_agent_prompts?: Record<string, Record<string, string>> };
   const presets = defaults?.[preview?.role ?? ""] ?? {};
   const standard = presets[agent.provider?.type ?? ""] ?? presets["*"] ?? "";
-  const saved = agent.base_prompt?.trim() ? agent.base_prompt : "";
+  const saved = promptHere(agent, desk);
   const text = draft ?? (saved || standard);
   const next = text.trim() ? promptToStore(text, standard) : "";
   const changed = draft !== null && next !== plain(saved);
   const close = async () => { if (!changed || await sure({ title: T("丢掉没保存的改动？", "Discard your changes?"), text: T("改写的内容还没保存，关掉就没了。", "What you wrote is not saved and will be lost."), act: T("丢掉", "Discard"), danger: true })) onClose(); };
   const store = (value: string, done: string) => void act(async () => {
-    await editState((s) => { const a = s.inventory.agents!.find((x) => x.id === agent.id); if (a) a.base_prompt = value; });
+    await editState((s) => { const c = canvasOf(s, desk.projectId)?.cards.find((x) => x.entity_id === agent.id); if (c) c.base_prompt = value; });
     await desk.refresh();
     await load();
     setDraft(null);
@@ -104,7 +110,7 @@ function PromptDialog({ agent, desk, onClose }: { agent: Entity; desk: Desk; onC
   const whole = (preview?.compiled_markdown ?? "").trim();
   const cut = preview?.role !== "brain" && whole.length > LIMIT;
   return <Dialog title={T(`${agent.name} 的内置提示词`, `Built-in prompt of ${agent.name}`)} onClose={close} wide>
-    <p className="h">{T("改写以后，它不再随版本更新，并且对用到这个 Agent 的所有项目生效。只想补充这个项目的要求，用设置里的「给它的说明」。", "A rewritten prompt no longer follows updates, and it applies to every project that uses this agent. To add something for this project only, use “Instructions for it” in its settings.")}</p>
+    <p className="h">{T("只在这个项目里生效。改写以后，它不再随版本更新。只想补充几句要求，用设置里的「给它的说明」。", "This holds in this project only. A rewritten prompt no longer follows updates. To add a few requests, use “Instructions for it” in its settings.")}</p>
     <div className="seg"><button type="button" aria-pressed={view === "edit"} onClick={() => setView("edit")}>{T("改写", "Edit")}</button>
       <button type="button" aria-pressed={view === "whole"} onClick={() => setView("whole")}>{T("它收到的全文", "All it receives")}</button></div>
     {error ? <p className="err" role="alert">{error}</p> : !preview ? <p className="h">{T("正在读…", "Reading…")}</p> : view === "edit" ? <>
@@ -127,7 +133,7 @@ export function AgentAdvanced({ agent, desk, label, onLabel }: { agent: Entity; 
   const [open, setOpen] = useState(false);
   return <details><summary>{T("高级", "Advanced")}</summary>
     <div className="lbl">{T("内置提示词", "Built-in prompt")}</div>
-    <p className="h">{agent.base_prompt?.trim() ? T("你改写过，不再随版本更新。", "You rewrote it; it no longer follows updates.") : T("用默认的，随版本更新。", "The default, which follows updates.")}</p>
+    <p className="h">{promptHere(agent, desk) ? T("你改写过，不再随版本更新。", "You rewrote it; it no longer follows updates.") : T("用默认的，随版本更新。", "The default, which follows updates.")}</p>
     <div className="acts"><button type="button" onClick={() => setOpen(true)}>{T("查看或改写…", "View or rewrite…")}</button></div>
     {onLabel && <AccountName label={label ?? ""} onSave={onLabel} />}
     {open && <PromptDialog agent={agent} desk={desk} onClose={() => setOpen(false)} />}

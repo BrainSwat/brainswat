@@ -333,7 +333,8 @@ async def test_the_worker_fetches_the_code_and_the_prompt_reads_it(scheduler, tm
     assert "+changed by impl" in shown.stdout
 
     claude, _ = turn_command(
-        ClaudeCodeCliAdapter("planner", claude_bin="claude"), "claude_code", SimpleNamespace(resume_session_id="", skills_dir=None), "",
+        ClaudeCodeCliAdapter("planner", claude_bin="claude"), "claude_code",
+        SimpleNamespace(resume_session_id="", skills_dir=None, model=None, reasoning_effort=None), "",
         claude_config=tmp_path / "mcp.json", review_dirs=dirs,
     )
     allowed = claude[claude.index("--allowedTools") + 1:claude.index("--disallowedTools")]

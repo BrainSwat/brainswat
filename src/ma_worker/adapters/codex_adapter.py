@@ -447,7 +447,7 @@ class CodexCliAdapter(ExecutorAdapter):
         # No `--trust`: it persists trust for the worktree in the user's ~/.codex/config.toml, and a trusted
         # project's own config (which an agent-written branch could supply) may run MCP commands outside the
         # sandbox. Everything a run needs is passed per invocation instead.
-        model, effort = self.model_hint, self.effort_for(invocation)
+        model, effort = self.model_for(invocation), self.effort_for(invocation)
         exe = shutil.which(self.codex_bin) or self.codex_bin
         sandbox = "read-only" if invocation.sandbox_mode == "read-only" else "workspace-write"
         if invocation.permission_level == FULL:
@@ -786,7 +786,7 @@ class CodexCliAdapter(ExecutorAdapter):
 
     async def collect_summary(self, handle: ExecutionHandle) -> ExecutorOutputSummary:
         sid = str((handle.backend_ref or {}).get("session_id") or "")
-        model = self.model_hint or _rollout_model(sid)
+        model = self.model_for(handle.invocation) or _rollout_model(sid)
         metadata = {"session_id": sid, "model": model, "reasoning_effort": self.effort_for(handle.invocation)}
         if handle.cancelled:
             return ExecutorOutputSummary(executor_status="CANCELLED", summary="Cancelled", **metadata)

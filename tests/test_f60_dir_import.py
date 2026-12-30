@@ -126,6 +126,8 @@ def test_a_node_refuses_its_home_folder_as_a_project(node, monkeypatch):
     (".ssh/config", ".ssh/"), ("backup/.AWS/credentials", "backup/.AWS/"), (".gnupg/a/b", ".gnupg/"), (".ssh", ".ssh"),
     (".claude/.credentials.json", ".claude/.credentials.json"), (".claude/projects/x/y.jsonl", ".claude/projects/"),
     (".codex/auth.json", ".codex/auth.json"), ("certs/Server.PEM", "certs/Server.PEM"), ("deploy/id_ed25519", "deploy/id_ed25519"),
+    (".env", ".env"), ("web/.ENV.local", "web/.ENV.local"), (".env.production", ".env.production"),
+    (".env.example", None), (".env.sample", None), (".env/lib/site.py", None), ("src/env.py", None), (".envrc", None),
     # a project's own: settings and commands of its agents, a public key, code whose name only begins like a key
     (".claude/settings.json", None), (".claude/commands/test.md", None), (".codex/config.toml", None),
     ("id_rsa.pub", None), ("id_mapping.py", None), ("docs/pem.md", None), ("src/projects/a.py", None),
@@ -247,6 +249,65 @@ def test_key_files_stay_out_of_a_plain_directory_and_are_never_written_over(node
         _take_back(app, worker, broker, keyed, preview["commit"], is_git=False)
     assert (refused.value.code, refused.value.as_dict()["blocked"]) == ("in_the_way", ["certs/server.pem"])
     assert (app / "certs" / "server.pem").read_text(encoding="utf-8") == "certs/server.pem\n"
+
+
+def test_env_files_stay_out_of_a_plain_directory(node):
+    home, worker = node
+    app = home / "app"
+    for name in ("main.py", ".env", ".env.example", "web/.env.local", ".env.d/x", "py/.env/lib/a.py"):
+        (app / name).parent.mkdir(parents=True, exist_ok=True)
+        (app / name).write_text(f"{name}\n", encoding="utf-8")
+    preview = preview_import(str(app), worker)
+    assert preview["key_files"] == key_files_in(str(app)) == [".env", "web/.env.local"]
+    held = _git("--git-dir", str(snapshot_repo(worker, str(app))), "ls-tree", "-r", "--name-only", preview["commit"]).split()
+    assert held == [".env.d/x", ".env.example", "main.py", "py/.env/lib/a.py"]
+
+
+def test_what_the_user_puts_into_a_key_file_the_project_has_stays_theirs(node, tmp_path):
+    """B243. A task makes a `.env`, or an older import brought one: BrainSwat reads, replaces and deletes no key file."""
+    home, worker = node
+    app = home / "app"
+    app.mkdir()
+    (app / "main.py").write_text("1\n", encoding="utf-8")
+    settings, commit = load_import_settings(worker), preview_import(str(app), worker)["commit"]
+    repo, broker, secret = snapshot_repo(worker, str(app)), tmp_path / "broker.git", app / ".env"
+    _git("init", "-q", "--bare", str(broker))
+    _git("--git-dir", str(repo), "push", "-q", str(broker), f"{commit}:refs/heads/agent/integration")
+
+    def task(name: str, env: str | None, code: str) -> str:
+        def change(work: Path) -> None:
+            (work / "main.py").write_text(code, encoding="utf-8")
+            (work / ".env").write_text(env, encoding="utf-8") if env else (work / ".env").unlink()
+
+        return _integration_commit(broker, tmp_path, name, change)
+
+    def synced(base: str) -> dict:
+        return snapshot_directory(str(app), settings, worker, inside_repo=None, parent=base)
+
+    first = task("first", "KEY=\n", "2\n")
+    _take_back(app, worker, broker, first, commit, is_git=False)
+    assert secret.read_text(encoding="utf-8") == "KEY=\n"  # nothing was there
+
+    secret.write_text("KEY=real\n", encoding="utf-8")
+    assert synced(first)["changed"] is False
+    (app / "main.py").write_text("3\n", encoding="utf-8")
+    later = synced(first)
+    assert later["changed"] and _git("--git-dir", str(repo), "show", f"{later['commit']}:.env") == "KEY="
+
+    second = task("second", "KEY=\n", "4\n")
+    _take_back(app, worker, broker, second, first, is_git=False)
+    assert (secret.read_text(encoding="utf-8"), (app / "main.py").read_text(encoding="utf-8")) == ("KEY=real\n", "4\n")
+
+    third = task("third", "KEY=\nMORE=\n", "5\n")
+    with pytest.raises(ImportRefused) as refused:
+        _take_back(app, worker, broker, third, second, is_git=False)
+    assert refused.value.as_dict()["blocked"] == [".env"] and (app / "main.py").read_text(encoding="utf-8") == "4\n"
+    secret.write_bytes(b"KEY=\n")  # as the project knew it, also on Windows: no loss
+    _take_back(app, worker, broker, third, second, is_git=False)
+    assert secret.read_text(encoding="utf-8") == "KEY=\nMORE=\n"
+
+    _take_back(app, worker, broker, task("fourth", None, "6\n"), third, is_git=False)
+    assert secret.read_text(encoding="utf-8") == "KEY=\nMORE=\n" and (app / "main.py").read_text(encoding="utf-8") == "6\n"
 
 
 def test_a_directory_over_the_limits_is_refused_before_anything_is_built(node):

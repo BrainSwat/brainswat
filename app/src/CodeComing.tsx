@@ -17,7 +17,7 @@ const NONE: Move[] = [];
 /** The code of this project that is on its way, and what did not arrive. Only that something begins or ends draws the caller again. */
 export const useMoves = (projectId: string | null): Move[] => useQuery({ ...activitiesQuery, select: (all) => movesOf(all, projectId) }).data ?? NONE;
 
-const Again = ({ id, lead, after, inline }: { id: string; lead?: boolean; after?: () => Promise<unknown>; inline?: boolean }) => {
+export const Again = ({ id, lead, after, inline }: { id: string; lead?: boolean; after?: () => Promise<unknown>; inline?: boolean }) => {
   const { busy, act } = useAct();
   return <button type="button" className={inline ? "link" : lead ? "pri" : ""} disabled={busy} onClick={(e) => { e.stopPropagation(); void act(async () => { await retryActivity(id); await after?.(); }); }}>{T("重新下载", "Download again")}</button>;
 };

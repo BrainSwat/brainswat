@@ -22,6 +22,7 @@ from ma_core.instruction_files import (
 )
 from ma_core.task_scope import scope_matches
 from ma_git.commit_text import AUTHOR
+from ma_git.task_copy import make_safe, own_git_dir
 from ma_git.transfer import STALL_SEC, Watch
 from ma_git.worktree_manager import (
     MAX_HYGIENE_FINDINGS, HygieneResult, WorktreeManager, _git, has_commit, remove_tree,
@@ -484,6 +485,13 @@ class GitWorkspace:
         if not (base_present and previous_present):
             return "Merge resolution incomplete: the worktree lost the merge with the pinned attempt or integration commit."
         return None
+
+    def own_git_dir(self, project_id: str, worktree: Path) -> Path | None:
+        return own_git_dir(self.manager.repos_dir / project_id, worktree)
+
+    async def make_safe(self, project_id: str, worktree: Path) -> None:
+        """B245: before the Worker's own git looks at what an agent left."""
+        await asyncio.to_thread(make_safe, self.manager.repos_dir / project_id, worktree)
 
     def check_hygiene(self, claim: dict[str, Any], worktree: PreparedWorktree) -> HygieneResult:
         spec = claim["task_spec"]

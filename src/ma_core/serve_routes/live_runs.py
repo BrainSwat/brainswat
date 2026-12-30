@@ -18,7 +18,7 @@ from time import monotonic
 from typing import Any, Callable, Literal
 
 from fastapi import Body, FastAPI, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sse_starlette.sse import EventSourceResponse
 
 from ma_broker.scheduler import BrokerScheduler, PolicyViolationError, StateConflictError
@@ -44,6 +44,7 @@ from ma_core.serve_routes._support import (
     load_project_template,
     new_project_manifest,
     queue_brain_activation,
+    resolve_planner,
 )
 from ma_core.land_jobs import LandJobBusy, LandJobs
 from ma_core.messages import localize, msg, text, tr
@@ -116,6 +117,13 @@ class AgentPermissionRequest(BaseModel):
     accept: str | None = None  # a level: what the agent cannot hold at it is accepted from now on
     withdraw: str | None = None  # a level: what was accepted at it is not any more, so its next task asks again
     confirm: StrictBool = False  # required with the ceiling `full`
+
+
+class AgentSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: str | None = Field(default=None, max_length=200)
+    effort: str | None = Field(default=None, max_length=40)
 
 
 class OperatorMessageRequest(BaseModel):
@@ -1334,9 +1342,7 @@ def register_live_run_routes(
         brain_agent_id = str(body.get("brain_agent_id") or "").strip() or None
         brain_id = None
         if brain_agent_id:
-            agents = state.get("inventory", {}).get("agents", [])
-            agent = next((agent for agent in agents if agent["id"] == brain_agent_id), {})
-            brain_id = agent.get("brain_id") or brain_agent_id
+            brain_id = resolve_planner(state, sched, brain_agent_id, pid)
 
         tasks_input = body.get("tasks")
         if tasks_input and not brain_agent_id:
@@ -1790,6 +1796,18 @@ def register_live_run_routes(
             raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found")
         try:
             return sched.set_agent_permission(agent_id, project_id, **body.model_dump())
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.put("/api/live/agents/{agent_id}/settings")
+    async def live_set_agent_settings(agent_id: str, body: AgentSettingsRequest, project_id: str = "") -> dict[str, Any]:
+        """The agent's model and effort in one project. '' is the tool's own."""
+        if not project_id:
+            raise HTTPException(status_code=400, detail=tr("permission.which_project"))
+        try:
+            return sched.set_agent_settings(agent_id, project_id, **body.model_dump())
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:

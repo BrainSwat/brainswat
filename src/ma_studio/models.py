@@ -117,6 +117,22 @@ def resolve_project_canvases(state: dict[str, Any], previous: dict[str, Any] | N
     return resolved
 
 
+def _prompts_to_cards(state: dict[str, Any]) -> bool:
+    """b5.4: a rewritten prompt belongs to the canvas. One that counted on every canvas goes to each card there is, so
+    those stay as they are and a new canvas starts with the default."""
+    moved = False
+    for agent in (state.get("inventory") or {}).get("agents") or []:
+        text = agent.get("base_prompt") or ""
+        if not text.strip():
+            continue
+        for canvas in state.get("canvases") or []:
+            for card in canvas.get("cards") or []:
+                if card.get("entity_id") == agent.get("id") and not card.get("base_prompt"):
+                    card["base_prompt"] = text
+        agent["base_prompt"], moved = "", True
+    return moved
+
+
 class StudioStateError(ValueError):
     """A posted Studio state has an invalid field."""
 
@@ -206,6 +222,7 @@ class StudioStore:
             upgraded = upgrade_legacy_prompts(state)
         except (KeyError, TypeError, AttributeError, OSError, RuntimeError):
             upgraded = False
+        upgraded = _prompts_to_cards(state) or upgraded
         # F61: a state saved before projects had a governing canvas gets the default rules.
         project_canvas = resolve_project_canvases(state)
         if state.get("project_canvas") != project_canvas:

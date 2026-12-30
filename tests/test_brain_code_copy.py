@@ -88,6 +88,7 @@ class Rig:
         git(self.tmp_path, "clone", str(self.sched.config.bare_repos_dir / f"{project_id}.git"), str(clone))
         git(clone, "checkout", "-B", "work", "origin/agent/integration")
         for name, text in files.items():
+            (clone / name).parent.mkdir(parents=True, exist_ok=True)
             (clone / name).write_text(text, encoding="utf-8")
         git(clone, "add", "-A")
         git(clone, "commit", "-m", "advance")
@@ -182,6 +183,21 @@ async def test_a_planning_turn_gets_the_exact_integration_commit_and_may_dispatc
     assert rig.dispatch(run_id, "impl")["queued_task_ids"] == ["impl"]
     with pytest.raises(ValueError, match="commits this turn was given"):
         rig.sched.record_brain_turn_progress(diag_id=diag_id, progress={"code_ready": {"demo": "0" * 40}})
+
+
+@pytest.mark.anyio
+async def test_agy_does_not_find_what_it_would_run_in_the_copy_of_any_turn(rig):
+    """B248: also of a folder it is only to read, AGY starts the hooks."""
+    commit = rig.advance({"app.py": "1\n", ".agents/hooks.json": "{}", ".agents/rules/r.md": "a rule\n"})
+    for turn in ("first", "second"):
+        diag_id = rig.start()
+        ran, _ = await rig.prepare(diag_id, cli="agy")
+        assert not (rig.copy() / ".agents" / "hooks.json").exists() and (rig.copy() / ".agents" / "rules" / "r.md").is_file()
+        assert "left out of the copy: `.agents/hooks.json`." in ran.prompt and rig.payload(diag_id)["code_ready"] == {"demo": commit}
+        rig.finish(diag_id)
+    diag_id = rig.start()
+    ran, _ = await rig.prepare(diag_id, cli="claude_code")
+    assert (rig.copy() / ".agents" / "hooks.json").is_file() and "left out" not in ran.prompt
 
 
 @pytest.mark.anyio

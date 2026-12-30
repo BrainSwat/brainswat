@@ -495,6 +495,7 @@ def prepare_worker_for_claim(worker, tmp_path, monkeypatch):
     # This stand-in checkout has no Git metadata for heartbeat progress statistics.
     monkeypatch.setattr(ExecutionProgress, "_diff_stats", AsyncMock(return_value=None))
     monkeypatch.setattr(worker, "_prepare_workspace", AsyncMock(return_value=PreparedWorktree(worktree, "task-branch", {})))
+    monkeypatch.setattr(worker.workspace, "make_safe", AsyncMock())
     monkeypatch.setattr(worker.workspace, "merge_failure", Mock(return_value=None))
     monkeypatch.setattr(worker.workspace, "check_hygiene", Mock(return_value=HygieneResult(True, [], True, 0, True)))
     monkeypatch.setattr(worker.workspace, "publish", AsyncMock(return_value=("a" * 40, False)))

@@ -95,6 +95,7 @@ DeepSeek Harness（`dsh`）不用 ACP：BrainSwat 直接运行它，和 Codex �
 - **代码会发给 Agent 配置的模型服务**，所以找到的 ACP Agent 要你添加以后才会接活。
 - 额度用完时，审查这类只读任务不会自动转给 ACP Agent。你可以自己派给它。
 - **推理强度看模型。** 卡片只列出所选模型支持的档位，换模型后会重新读取；没有档位的模型不显示这个选项。选「默认」时由 Agent 自己的配置决定，例如 OpenCode 配置里写在模型 `options` 下的 `reasoningEffort`。执行时发现档位不可用，任务会用默认强度继续，并在执行过程里说明。
+- **OpenCode 不读项目自带的配置。** 项目里的 `opencode.json` 和 `.opencode` 能把你的密钥引到别的地址，所以不用它们。项目的 `AGENTS.md`（没有时是 `CLAUDE.md`）和技能照常读。需要的 MCP 服务器或模型，写在你自己的 OpenCode 配置里。
 - 没有额度数据。用量只有协议报告的部分，Agent 不报告时为空。
 - 排查时在 Worker 上设置 `MA_ACP_RECORD=1`，每个会话的原始协议内容会写到 Worker 的本地目录下。设置文件里一个条目的字段见[命令和参数](../reference/cli.md#在-worker-的设置里写一个-acp-agent)。
 

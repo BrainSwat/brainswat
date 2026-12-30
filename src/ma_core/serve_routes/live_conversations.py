@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from ma_broker.scheduler import BrokerScheduler, PolicyViolationError, StateConflictError
-from ma_core.serve_routes._support import _publish_canvas_policies, _require_registered_project
+from ma_core.serve_routes._support import _publish_canvas_policies, _require_registered_project, resolve_planner
 from ma_studio.models import StudioStore, canvases_by_project
 
 logger = logging.getLogger(__name__)
@@ -85,18 +85,12 @@ def _http_errors() -> Iterator[None]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _resolve_brain_id(store: StudioStore, value: str) -> str:
-    """A canvas agent ID maps to the Brain it was bound to; any other value is taken as a Brain ID."""
-    value = value.strip()
-    agents = store.get_state().get("inventory", {}).get("agents", [])
-    agent = next((agent for agent in agents if agent.get("id") == value), {})
-    return agent.get("brain_id") or value
-
-
 def register_live_conversation_routes(app: FastAPI, *, store: StudioStore, sched: BrokerScheduler) -> None:
-    def with_brain_id(body: BaseModel) -> dict[str, Any]:
-        fields = body.model_dump()
-        return {**fields, "brain_id": _resolve_brain_id(store, fields["brain_id"]) if fields["brain_id"] else None}
+    def with_brain_id(conversation_id: str, body: BaseModel) -> dict[str, Any]:
+        fields, talk = body.model_dump(), sched.get_conversation(conversation_id)
+        if fields["brain_id"] and talk:
+            fields["brain_id"] = resolve_planner(store.get_state(), sched, fields["brain_id"], talk["project_id"])
+        return {**fields, "brain_id": fields["brain_id"] or None}
 
     @app.get("/api/live/conversations")
     async def live_list_conversations(
@@ -118,7 +112,8 @@ def register_live_conversation_routes(app: FastAPI, *, store: StudioStore, sched
                 status_code=400, detail=f"Canvas '{body.canvas_id}' does not hold project '{body.project_id}'",
             )
         with _http_errors():
-            return sched.create_conversation(**{**body.model_dump(), "brain_id": _resolve_brain_id(store, body.brain_id)})
+            brain_id = resolve_planner(store.get_state(), sched, body.brain_id, body.project_id)
+            return sched.create_conversation(**{**body.model_dump(), "brain_id": brain_id})
 
     @app.get("/api/live/conversations/{conversation_id}")
     async def live_get_conversation(conversation_id: str) -> dict[str, Any]:
@@ -131,7 +126,7 @@ def register_live_conversation_routes(app: FastAPI, *, store: StudioStore, sched
     async def live_update_conversation(conversation_id: str, body: UpdateConversationRequest) -> dict[str, Any]:
         """Rename it, change its autonomy or reset its Brain session; only the operator can (no Brain route)."""
         with _http_errors():
-            return sched.update_conversation(conversation_id, **with_brain_id(body))
+            return sched.update_conversation(conversation_id, **with_brain_id(conversation_id, body))
 
     @app.post("/api/live/conversations/{conversation_id}/archive")
     async def live_archive_conversation(conversation_id: str) -> dict[str, Any]:
@@ -154,7 +149,7 @@ def register_live_conversation_routes(app: FastAPI, *, store: StudioStore, sched
         """With the `brain_id` of another planner, the conversation goes to it and the message is stored in one step:
         when either is refused, nothing changes."""
         with _http_errors():
-            return sched.post_conversation_message(conversation_id, **with_brain_id(body))
+            return sched.post_conversation_message(conversation_id, **with_brain_id(conversation_id, body))
 
     @app.post("/api/live/conversations/{conversation_id}/questions/{message_id}/answer")
     async def live_answer_questions(conversation_id: str, message_id: str, body: AnswerQuestionsRequest) -> dict[str, Any]:
@@ -192,7 +187,7 @@ def register_live_conversation_routes(app: FastAPI, *, store: StudioStore, sched
         """Hand one task to one agent without asking the planner for a plan; the planner reviews the result."""
         sync_canvas(conversation_id)
         with _http_errors():
-            return sched.dispatch_conversation_task(conversation_id, **with_brain_id(body))
+            return sched.dispatch_conversation_task(conversation_id, **with_brain_id(conversation_id, body))
 
     @app.get("/api/live/conversations/{conversation_id}/feed")
     async def live_conversation_feed(conversation_id: str, after_seq: int = 0, limit: int = 200) -> dict[str, Any]:

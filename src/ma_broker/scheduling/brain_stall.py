@@ -269,9 +269,19 @@ class BrainStallMixin:
                 raise LookupError(f"Brain '{brain_id}' not found")
             brain = dict(row)
             if brain["managed"] and brain["turn_executor"]:
-                if brain["driver_state"] not in ("CIRCUIT_OPEN", "FAILED"):
+                sign_ins = self._sign_ins(conn)
+                held = brain_id in self._quota_waits(now, conn, sign_ins)
+                if brain["driver_state"] not in ("CIRCUIT_OPEN", "FAILED") and not held:
                     raise StateConflictError(f"Brain '{brain_id}' has not stopped; nothing to wake")
-                self._one_more_turn_in_tx(conn, brain_id, msg("brain.retry_operator"))
+                # One sign-in, one quota: whoever else waits for it would hold this one back.
+                for other in conn.execute(
+                    "SELECT brain_id FROM brains WHERE managed = 1 AND revoked_at IS NULL AND driver_state = 'FAILED'"
+                    " AND quota_resume_at > ? AND brain_id != ?", (now, brain_id),
+                ).fetchall():
+                    if sign_ins.get(other["brain_id"]) == sign_ins[brain_id]:
+                        self._one_more_turn_in_tx(conn, other["brain_id"], msg("brain.retry_operator"))
+                if not held:
+                    self._one_more_turn_in_tx(conn, brain_id, msg("brain.retry_operator"))
                 return {"kind": "brain_turns", "brain_id": brain_id, "node_id": brain["managed_node_id"],
                         "status": "IDLE", "driver_state": "IDLE"}
             if not brain["managed"] or not brain["driver_diag_id"]:

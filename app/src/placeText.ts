@@ -117,7 +117,7 @@ export function previewed(path: string, node: string, seen: Preview): CheckedPla
     warnings: [
       ...(seen.uncommitted ? [T(`${seen.uncommitted} 处没提交的改动带不过来，先在 ${node} 上提交。`, `Changes that are not committed (${seen.uncommitted}) cannot come along. Commit them on ${node} first.`)] : []),
       ...(inner.length ? [T(`里面的 ${list(inner)} 是另外的仓库，不会跟着进来。`, `Repositories of their own inside will not come along: ${list(inner)}.`)] : []),
-      ...(keys.length ? [T(`密钥文件留在原处：${list(keys)}。`, `Key files stay where they are: ${list(keys)}.`)] : []),
+      ...(keys.length ? [T(`密钥和 .env 文件留在原处：${list(keys)}。`, `Key and .env files stay where they are: ${list(keys)}.`)] : []),
     ],
   };
 }

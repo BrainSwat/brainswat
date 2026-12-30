@@ -49,7 +49,8 @@ from ma_core.messages import english, msg
 from ma_core.permission_levels import EDIT, FULL, READ
 from ma_core.task_scope import scope_matches
 from ma_core.version import package_version
-from ma_worker import workbuddy
+from ma_git.held_files import Which, of_workbuddy
+from ma_worker import opencode, workbuddy
 from ma_worker.adapters.account import account_result
 from ma_worker.adapters.base import (
     ExecutionEvent,
@@ -75,7 +76,6 @@ from ma_worker.adapters.base import (
     with_summary_instructions,
 )
 from ma_worker.discovery import discover_cli_version, find_program
-from ma_worker.skills import opencode_env
 from ma_worker.win_job import ManagedProcess, spawn_managed_process
 
 PROTOCOL_VERSION = 1
@@ -379,6 +379,8 @@ class AcpAdapter(ExecutorAdapter):
         self._default_model = ""  # the agent's own choice for a new session
         self._models_detail = ""  # why the last model probe found no list, for display
         self._effort_levels: list[str] | None = None  # what the configured model offers; None until read
+        self._efforts_by_model: dict[str, list[str]] = {}  # the same for the models projects set
+        self._models_in_use: list[str] = []
         self._models_probed = False
         self._model_probe_lock = asyncio.Lock()
         self._login_detail = ""
@@ -410,6 +412,7 @@ class AcpAdapter(ExecutorAdapter):
                 self.reasoning_effort if self._effort_levels is None or self.reasoning_effort in self._effort_levels else ""
             ),
             effort_levels=self._effort_levels,
+            efforts_by_model={model: self._efforts_by_model[model] for model in self._models_in_use if model in self._efforts_by_model},
             # A session's `model` option, read by `probe_models` and again by every task. Not exhaustive: it is
             # a snapshot from one directory, and the session refuses a model it does not offer at run time.
             available_models=list(self._models),
@@ -434,9 +437,12 @@ class AcpAdapter(ExecutorAdapter):
 
     def _launch_env(self, invocation: ExecutionInvocation | None = None) -> dict[str, str]:
         env = super()._launch_env(invocation)
-        if invocation is not None and invocation.skills_dir:  # only OpenCode is ever given any
-            env |= opencode_env(invocation.skills_dir, env.get("OPENCODE_CONFIG_CONTENT"))
-        return {**env, **workbuddy.RUN_ENV} if self.workbuddy else env
+        if self.workbuddy:
+            return {**env, **workbuddy.RUN_ENV}
+        # For every other agent: OpenCode may be started by a program of another name, and no other one reads these.
+        if invocation is None:
+            return {**env, **opencode.run_env(env)}
+        return {**env, **opencode.run_env(env, invocation.worktree_path, invocation.skills_dir)}
 
     # ---- model probe ----------------------------------------------------------------------------------
 
@@ -446,8 +452,14 @@ class AcpAdapter(ExecutorAdapter):
     def keep_models_of(self, previous: ExecutorAdapter) -> None:
         if isinstance(previous, AcpAdapter) and previous.command == self.command:
             self._models, self._default_model = previous._models, previous._default_model
+            self._efforts_by_model = previous._efforts_by_model
             if previous.model_hint == self.model_hint:
                 self._effort_levels = previous._effort_levels
+
+    def use_models(self, models: list[str]) -> None:
+        self._models_in_use = [str(model) for model in models]
+        if any(model not in self._efforts_by_model for model in models if not self._models or model in self._models):
+            self._models_probed = False
 
     async def probe_models(self) -> None:
         """Read the agent's models from a throwaway session; a failure leaves a short reason, never a health change."""
@@ -455,7 +467,7 @@ class AcpAdapter(ExecutorAdapter):
             self._models_probed = True
             step = ["start"]
             try:
-                offered, current, efforts = await asyncio.wait_for(
+                offered, current, efforts, by_model = await asyncio.wait_for(
                     self._model_session(step), self.model_probe_timeout_sec,
                 )
             except asyncio.TimeoutError:
@@ -469,14 +481,16 @@ class AcpAdapter(ExecutorAdapter):
                     self._models, self._default_model, self._models_detail = offered, current, ""
                     if efforts is not None:
                         self._effort_levels = efforts
+                    self._efforts_by_model.update(by_model)
                     return
                 detail = "The agent offers no model option"
             # The last list that was read stays: a failed refresh does not empty the dropdown.
             self._models_detail = detail[:160]
 
-    async def _model_session(self, step: list[str]) -> tuple[list[str], str, list[str] | None]:
+    async def _model_session(self, step: list[str]) -> tuple[list[str], str, list[str] | None, dict[str, list[str]]]:
         """`initialize` and `session/new` in an empty temporary directory, then close the session and stop. Returns
-        the offered models, the current one and the effort levels of the configured model (None when not read)."""
+        the offered models, the current one, the effort levels of the configured model (None when not read) and those
+        of the models projects set."""
         found = find_program(self.command[0])
         if not found:
             raise _ModelProbeFailed(f"Binary '{self.command[0]}' not found in PATH")
@@ -503,19 +517,19 @@ class AcpAdapter(ExecutorAdapter):
                 session = await conn.call("session/new", {"cwd": str(workdir), "mcpServers": []}, None)
                 session_id = str(session.get("sessionId") or "")
                 option_id, offered, current = self._model_option(session.get("configOptions"))
-                options = session.get("configOptions") if self.model_hint in ("", current) else None
-                if self.model_hint != current and self.model_hint in offered:
+                options = {current: session.get("configOptions")}
+                others = [
+                    model for model in dict.fromkeys((self.model_hint, *self._models_in_use)) if model != current and model in offered
+                ]
+                if others:
                     step[0] = "session/set_config_option"
                     with suppress(AcpError):  # the levels stay unknown; the model list is still an answer
-                        for value in (self.model_hint, current):
+                        for value in (*others, *([current] if current else [])):
                             answer = await conn.call(
                                 "session/set_config_option",
                                 {"sessionId": session_id, "configId": option_id, "value": value}, None,
                             )
-                            if value == self.model_hint:
-                                options = answer.get("configOptions")
-                            if not current:
-                                break
+                            options.setdefault(value, answer.get("configOptions"))
                 if session_id and "close" in session_caps:
                     step[0] = "session/close"
                     with suppress(AcpError, AcpExited, AcpTimeout):
@@ -532,7 +546,10 @@ class AcpAdapter(ExecutorAdapter):
                 code = managed.proc.returncode
                 raise _ModelProbeFailed(reason or f"Exited (code {code}) before answering {step[0]}") from exc
             await conn.finish(self.exit_wait_sec)
-            return offered, current, self._levels(options)
+            levels = {model: self._levels(said) for model, said in options.items()}
+            return offered, current, levels.get(self.model_hint or current), {
+                model: found for model, found in levels.items() if model and found is not None
+            }
         finally:
             if managed is not None:
                 await managed.terminate_tree()  # the whole tree, also when the agent itself has already left
@@ -547,10 +564,14 @@ class AcpAdapter(ExecutorAdapter):
         task = re.sub(r"[^A-Za-z0-9._-]", "_", invocation.task_id)[:80]
         return self.local_root / "acp-recordings" / f"{task}-a{invocation.attempt_no}-{execution_id}.jsonl"
 
+    def held_files(self, invocation: ExecutionInvocation) -> Which | None:
+        return of_workbuddy if self.workbuddy else None
+
     async def start(self, invocation: ExecutionInvocation) -> ExecutionHandle:
         argv = [find_program(self.command[0]) or self.command[0], *self.command[1:]]
         if self.workbuddy:
             argv += workbuddy.run_args(invocation)
+        await self._take_away(invocation)
         previous_summary = summary_mtime(invocation.output_summary_path)
         with executor_launch(self.agent_name):
             managed = await spawn_managed_process(
@@ -791,11 +812,17 @@ class AcpAdapter(ExecutorAdapter):
         levels = self._levels(config_options)
         if levels is None:
             return ""
-        self._effort_levels = levels
+        model = self.model_for(state.invocation)
+        if model == self.model_hint:
+            self._effort_levels = levels
+        if model:
+            self._efforts_by_model[model] = levels
         option_id, offered, current = self._effort_option(config_options)
         asked = self.effort_for(state.invocation)
-        # F72: a task's own lower level the model lacks falls back to the card's.
-        effort = next((value for value in (asked, self.reasoning_effort) if value in levels), "")
+        # F72: a task's own lower level the model lacks falls back to the agent's. Where the project sets the effort, the
+        # Broker sends no level that it knows the model to lack.
+        own = self.reasoning_effort if state.invocation.model is None else ""
+        effort = next((value for value in (asked, own) if value in levels), "")
         if asked != effort:
             state.emit(f"⚠️ This model offers no effort '{asked}'; it runs with {effort or 'its default'}")
         # Without one, a resumed session goes back to the default: an earlier round may have set a level.
@@ -895,7 +922,9 @@ class AcpAdapter(ExecutorAdapter):
                 if not resumed:  # a resumed session reports the model it was given, not the agent's default
                     self._default_model = current
             ref["model"] = current
-            wanted = self.model_hint
+            wanted = self.model_for(inv)
+            if not wanted and resumed and self._default_model in offered:
+                wanted = self._default_model  # an earlier round may have run with another one
             if wanted and wanted != current:
                 if not option_id:
                     if not resumed:

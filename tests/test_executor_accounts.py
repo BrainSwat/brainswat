@@ -323,3 +323,12 @@ def test_agy_keeps_only_the_model_groups_windows(monkeypatch):
 
     assert [w["name"] for w in gemini["windows"]] == ["Gemini weekly", "Gemini 5h"]
     assert len(unknown["windows"]) == 4
+
+
+def test_how_many_tasks_at_once_is_kept_as_typed_or_refused(tmp_path):
+    app = create_unified_app(BrokerConfig(data_dir=tmp_path), start_local_worker=False)
+    save = lambda n: app.state.scheduler.upsert_node_executor("node-1", {"agent_id": "codex-a", "executor_type": "codex", "max_concurrency": n})["executor"]
+    assert save(16)["max_concurrency"] == 16
+    for wrong in (0, 17, -1, 2.5, "", None):
+        with pytest.raises(ValueError, match="from 1 to 16"):
+            save(wrong)

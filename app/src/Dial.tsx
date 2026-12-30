@@ -1,4 +1,6 @@
 // A choice between ordered levels: a track with a stop for each. Pointing at a stop says what it means, a click or a drag picks it.
+import { NumberField as N } from "@base-ui/react/number-field";
+import { Minus, Plus } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { Segments } from "./controls";
 import { T } from "./i18n";
@@ -70,6 +72,20 @@ export function Dial<V extends string>({ label, stops, value, onPick, busy, rest
       {rest && now >= 0 && <button type="button" className="link dialrest" disabled={busy} onClick={() => void set(rest.value)}>{T(`恢复${rest.name}`, `Back to ${rest.name.toLowerCase()}`)}</button>}
     </div>
   );
+}
+
+/** A number that is typed, or changed by one at a time. What is out of range is not taken, and the line below says why. */
+export function Count({ label, value, most, hint, onPick }: { label: string; value: number; most: number; hint: string; onPick: (value: number) => unknown }) {
+  const [now, set] = useKept(String(value), (to) => onPick(Number(to)));
+  const [typed, setTyped] = useState<number | null>(null);
+  const [wrong, setWrong] = useState(false);
+  const fits = (n: number | null): n is number => n !== null && Number.isInteger(n) && n >= 1 && n <= most;
+  return <><N.Root className="setrow still" value={typed ?? Number(now)} min={1} max={most} allowOutOfRange format={{ useGrouping: false }}
+    onValueChange={(n) => { setTyped(n); setWrong(false); }}
+    onValueCommitted={(n) => { const ok = fits(n); setWrong(!ok && n !== null); setTyped(null); if (ok && String(n) !== now) void set(String(n)); }}>
+    <span>{label}</span>
+    <N.Group className="count"><N.Decrement aria-label={T("减一个", "One less")}><Minus size={14} /></N.Decrement><N.Input aria-label={label} aria-invalid={wrong || undefined} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} /><N.Increment aria-label={T("加一个", "One more")}><Plus size={14} /></N.Increment></N.Group>
+  </N.Root><p className={wrong ? "err" : "h"} role={wrong ? "alert" : undefined}>{wrong ? T(`填 1 到 ${most} 之间的整数`, `A whole number from 1 to ${most}`) : hint}</p></>;
 }
 
 /** A choice between a few things that are named rather than measured: all of them in sight, side by side. The line below says what

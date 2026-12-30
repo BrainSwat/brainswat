@@ -214,7 +214,7 @@ def build_compact_snapshot(snapshot: dict[str, Any], *, max_bytes: int = 3800) -
     }
     for key in (
         "dispatch_targets", "agents_now", "env_running", "allow_self_edit", "allow_self_approve", "self_approve_after_review",
-        "effort_choice", "max_permission", "asks_first",
+        "effort_choice", "runs_with", "max_permission", "asks_first",
     ):
         if key in snapshot:
             result[key] = snapshot[key]
@@ -411,7 +411,7 @@ def _compact_host_os_and_shell(raw_host_os: Any) -> tuple[str, str]:
 
 def compact_workers(resp: dict[str, Any]) -> dict[str, Any]:
     """Routing view: per executor, what it can do and whether it has room; no discovery/pairing metadata. How much it
-    may do is set per project: `max_permission` in that project's snapshot."""
+    may do and which model it runs is set per project: `max_permission` and `runs_with` in that project's snapshot."""
     now = datetime.now(timezone.utc)
     nodes = []
     for w in resp.get("workers", []):

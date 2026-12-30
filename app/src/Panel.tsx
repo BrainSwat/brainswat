@@ -6,7 +6,7 @@ import { ItemActions, itemDetail, type Desk } from "./Actions";
 import { AgentMark, spentText } from "./Agent";
 import { TOP_UP, money, paysByUse, readAt, toneOf, topUp } from "./balance";
 import { AgentAdvanced, ReadAgain } from "./AgentMore";
-import { Choice } from "./Dial";
+import { Choice, Count } from "./Dial";
 import { Switch } from "./controls";
 import { CeilingDial } from "./Permission";
 import { State } from "./State";
@@ -62,7 +62,8 @@ function BalanceText({ balance }: { balance?: Balance }) {
   </>;
 }
 
-const TOGETHER = [1, 2, 3, 4];
+
+const MOST_AT_ONCE = 16; // the server refuses more (`MOST_AT_ONCE` in ma_broker/scheduling/nodes.py)
 
 /** Everything about an agent on one page: what is left, what it may do, how it thinks, who checks it, where it belongs. */
 function AgentSheet({ entity, worker, brain, desk, readings, onGone }: { entity: Entity; worker?: Worker; brain?: Brain; desk: Desk; readings: Readings; onGone: () => void }) {
@@ -106,10 +107,10 @@ function AgentSheet({ entity, worker, brain, desk, readings, onGone }: { entity:
       <h4>{T("能做什么", "What it does")}</h4>
       {worker?.ceiling && <CeilingDial agent={entity} desk={desk} />}
       {canPlan && <Plans entity={entity} desk={desk} />}
-      {config && <Choice label={T("同时做几个任务", "Tasks at the same time")} value={String(now)} onPick={(n) => change({ max_concurrency: Number(n) })}
-        stops={[...new Set([...TOGETHER, now])].sort((a, b) => a - b).map((n) => ({ value: String(n), name: String(n), hint: n === 1 ? T("一个做完再做下一个，最稳。", "One after the other; the steadiest.") : T(`最多 ${n} 个一起做。更快，也更快用完额度。`, `Up to ${n} at once. Faster, and uses its quota faster.`) }))} />}
+      {config && <Count label={T("同时做几个任务", "Tasks at the same time")} value={now} most={MOST_AT_ONCE} onPick={(n) => change({ max_concurrency: n })}
+        hint={T(`最多 ${MOST_AT_ONCE} 个。多了更快，也更快用完额度，更占这台电脑。所有项目一起算。`, `Up to ${MOST_AT_ONCE}. More is faster, uses its quota faster and asks more of the computer. Counted over all projects.`)} />}
       <h4>{T("模型", "Model")}</h4>
-      <ModelBox entity={entity} worker={worker} desk={desk} />
+      <ModelBox worker={worker} desk={desk} />
       {brain && <Switch label={T("简单任务调低强度", "Less effort for simple tasks")} hint={T("省额度。不会高过每个 Agent 自己的设置", "Saves quota. Never above each agent's own setting")} on={Boolean(brain.allow_effort_choice)}
         onPick={(on) => void save(`/api/live/brains/${q(brain.brain_id)}`, "PATCH", { allow_effort_choice: on })} />}
       {brain && <><h4>{T("审查", "Review")}</h4><Choice label={T("它自己做的活，谁批准", "Who approves its own work")} value={approve}

@@ -26,7 +26,7 @@ export function standing(task: Task, all: Task[], inbox: InboxItem[], reviewed =
       }
       if (task.permission?.waiting) return { tone: "wait", text: standOf(task) };
       if (task.waiting?.reason === "balance") return { tone: "wait", text: T("余额用完，等充值", "No balance left; waits for a top-up") };
-      if (task.waiting?.reason === "agent_busy") return { tone: "idle", text: T("排队中：它在做别的任务", "Queued: its agent is at another task") };
+      if (task.waiting?.reason === "agent_busy") return { tone: "idle", text: T("排队中：它同时能做的已经满了", "Queued: its agent does no more at a time") };
       const reset = task.waiting?.resets_at;
       return reset ? { tone: inbox.some((i) => i.task_ids?.includes(task.task_id)) ? "wait" : "idle", text: T(`额度用完，${clock(reset)} 继续`, `Out of quota, goes on at ${clock(reset)}`) } : say("idle");
     }

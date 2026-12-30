@@ -10,7 +10,7 @@ The workbench has three columns: the sidebar with your conversations, the canvas
 
 The canvas shows who works on the project. Each card says what its agent is doing now.
 
-- **Click a card** for its settings. Click a task's title on an agent's card, or under "Now" in its details, to open that task's conversation directly. On an agent's card, click the role, the permission, the model or the quota to go straight to it. The permission is for this project only; the model, the effort and the rest hold for all your projects. All of it counts from the next task.
+- **Click a card** for its settings. Click a task's title on an agent's card, or under "Now" in its details, to open that task's conversation directly. On an agent's card, click the role, the permission, the model or the quota to go straight to it. The permission, the model, the effort and the built-in prompt are for this project only: the same agent can be set up differently in another. "Tasks at the same time" and the account count over all your projects. All of it counts from the next task.
 - **Drag** a card to move it, or the background to move the view. Turn the mouse wheel to zoom; "Fit" shows everything.
 - **"Add"** opens a column on the right for agents and for [servers and containers](environments.md); it also says where the code of this project came from. Click one, and it appears on the canvas at once.
 - **The lines** say who may do what: whom the orchestrator may give work to, and whether an agent may use this project or that server. Click a line to change it or cut it. To make one, point at a card and pull from the dot at its edge to another card. Ctrl+Z takes it back.
@@ -20,7 +20,9 @@ The canvas shows who works on the project. Each card says what its agent is doin
 
 Not every agent is needed for every job. Under "Settings of this conversation" (the ⋯ menu at the top of a conversation), "Who may work on it" limits one conversation to some of them.
 
-To give a new project the same team as another one, use "Take it over" when you set up its team. It takes the agents, their roles, their instructions and the way of working, but no check commands or schedules. Both projects then share the agents and their quota.
+To give a new project the same team as another one, use "Take it over" when you set up its team. It takes the agents, their roles, their instructions, the model and effort of each and the way of working, but no check commands or schedules. After that each project is set up on its own, but both share the agents and their quota.
+
+Where the middle is too narrow for two cards beside each other, as in a small window or on a phone, the canvas becomes a list. What waits for you is at the top, with its buttons in the row; click a row for the details. To connect or move cards, or to see it as before, click "Canvas". Once there is room again, the canvas comes back by itself.
 
 ## Conversations
 

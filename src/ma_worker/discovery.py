@@ -581,12 +581,13 @@ def verification_programs_digest(programs: list[str]) -> str:
 # the operator stops it (F86). `brain.turn_files`: a planner turn gets the files the operator added (F84).
 # `worker.parallel_install`: it installs several agents at once (B209).
 # `code.transfers`: it waits for a turn's code as long as data comes, says how far it is, and fetches it ahead (B212).
+# `task.project_model`: a task and a planner turn run with the model of their project (b5.4).
 # `task.other_branch`: of a task that merges another branch in, it limits only what the executor wrote (F100).
 # `env.command_text`: `read_env_command` finds the text of a command on an environment in the local log (F101).
 WORKER_CAPABILITIES: tuple[str, ...] = (
     "verification.direct_exec", "worker.self_upgrade", "project.prepare_commands", "worker.upgrade_when_idle",
     "node.baseline_sync", "worker.parallel_install", "brain.review_fetch", "brain.code_copy", "brain.turn_stop",
-    "brain.turn_files", "task.model_choice", "code.transfers", "task.other_branch",
+    "brain.turn_files", "task.model_choice", "task.project_model", "code.transfers", "task.other_branch",
     SKILLS_CAPABILITY, INSTRUCTIONS_CLEANUP_CAPABILITY, PERMISSION_CAPABILITY, ENV_COMMAND_CAPABILITY,
 )
 

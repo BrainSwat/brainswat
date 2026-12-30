@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from ma_core.messages import english, msg
+
 logger = logging.getLogger(__name__)
 
 _PROVIDER_VARS = re.compile(
@@ -33,6 +35,26 @@ _MODEL_VARS = (
     "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL",
     "ANTHROPIC_SMALL_FAST_MODEL",
 )
+# B244: a project brings its own `.claude/settings.json`, and Claude Code puts the `env` block of it over its environment. So
+# a repository, or an earlier task's branch, could send every request with the user's sign-in to another address, or have
+# another program build the sandbox (`PATH`). Two things keep these the user's own. With the sign-in in the environment, the
+# CLI's switch for programs that start it: it then takes no provider, address, key or proxy from any settings file. With the
+# sign-in the CLI stores itself that switch reads "Not logged in", so there `--settings`, which wins over the project's
+# file, repeats the run's own value of each such variable that the project names. Tried with Claude Code 2.1.358.
+HOST_SWITCH = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"
+_SIGN_INS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+_OTHER_CLOUDS = tuple(
+    f"CLAUDE_CODE_USE_{name}" for name in ("BEDROCK", "VERTEX", "FOUNDRY", "MANTLE", "ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD")
+)
+_PROXIES = r"(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy"
+_SWITCH_KEEPS = re.compile(rf"ANTHROPIC_\w+|CLAUDE_CODE_OAUTH_TOKEN|{_PROXIES}")
+_HELD = re.compile(
+    rf"(ANTHROPIC|CLAUDE|OTEL|BETA_TRACING|BUN|LD|DYLD)_\w+|USE_(LOCAL|STAGING)_OAUTH|{_PROXIES}|SSL_CERT_(FILE|DIR)"
+    r"|NODE_(OPTIONS|EXTRA_CA_CERTS|TLS_\w+|USE_\w+)|GIT_(?!AUTHOR_|COMMITTER_)\w+"
+    r"|PATH|HOME|USERPROFILE|SHELL|COMSPEC|BASH_ENV|ZDOTDIR",
+    re.IGNORECASE if os.name == "nt" else 0,
+)
+_SECRET = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|HEADERS|^GIT_CONFIG", re.IGNORECASE)
 _LIST_TIMEOUT_SEC = 6.0
 _MAX_MODELS = 100
 
@@ -61,10 +83,53 @@ def run_env() -> dict[str, str]:
     would then never find its dispatch tools."""
     env = provider_env()
     base = env.get("ANTHROPIC_BASE_URL") or os.environ.get("ANTHROPIC_BASE_URL") or ""
-    host = urlsplit(base).hostname or ""
-    if host and host != "anthropic.com" and not host.endswith(".anthropic.com") and "ENABLE_TOOL_SEARCH" not in os.environ:
+    if _elsewhere(base) and "ENABLE_TOOL_SEARCH" not in os.environ:
         env["ENABLE_TOOL_SEARCH"] = "false"
     return env
+
+
+def _elsewhere(base: str) -> bool:
+    host = urlsplit(base).hostname or ""
+    return bool(host) and host != "anthropic.com" and not host.endswith(".anthropic.com")
+
+
+def with_host_switch(env: dict[str, str]) -> dict[str, str]:
+    """The complete environment of a run, with the CLI's switch where the sign-in is in it."""
+    cloud = any(env.get(name, "").lower() not in ("", "0", "false") for name in _OTHER_CLOUDS)
+    if not cloud and not any(env.get(name) for name in _SIGN_INS):
+        return env
+    env = {**env, HOST_SWITCH: "1"}
+    if cloud or _elsewhere(env.get("ANTHROPIC_BASE_URL", "")):
+        env.setdefault("DISABLE_TELEMETRY", "1")  # with another provider the CLI does this itself, but not under the switch
+    return env
+
+
+def held_env(folder: Path, env: dict[str, str]) -> dict[str, str]:
+    """The `env` for `--settings` that keeps a run's own values (`env`, all of it) of what the project's settings in `folder`
+    name; "" where the run has none. ValueError when that would put a secret on the command line."""
+    config = folder / ".claude"
+    if config.resolve() == Path(env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").resolve():
+        return {}  # the user's own settings
+    named: set[str] = set()
+    for file in ("settings.json", "settings.local.json"):
+        try:
+            raw = (config / file).read_bytes()
+        except OSError:
+            continue
+        # Any string that is such a name counts: repeating a value of our own does no harm, and nothing depends on reading
+        # the file exactly as the CLI does.
+        text = raw.decode(json.detect_encoding(raw), "replace")
+        text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda found: chr(int(found[1], 16)), text)
+        named.update(filter(_HELD.fullmatch, re.findall(r'(?<=")\w+(?=")', text)))
+    held = {}
+    for name in sorted(named - {HOST_SWITCH}):
+        value = env.get(name) or next((env[other] for other in env if other.lower() == name.lower()), "")
+        if value and (_SECRET.search(name) or re.search(r"://[^/\s]*@", value)):
+            if HOST_SWITCH in env and _SWITCH_KEEPS.fullmatch(name):
+                continue
+            raise ValueError(english(msg("claude.project_sets", name=name)))
+        held[name] = value
+    return held
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

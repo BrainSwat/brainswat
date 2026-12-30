@@ -15,7 +15,7 @@ from ma_broker.storage import BrokerStorage
 from ma_core.config import BrokerConfig, WorkerConfig, utc_now_iso
 from ma_core.schemas import validate_payload
 from ma_worker.adapters import ClaudeCodeCliAdapter, CustomCliAdapter, ExecutionInvocation, claude_code_adapter
-from ma_worker.adapters.claude_code_adapter import DEFAULT_ALLOWED_TOOLS
+from ma_worker.adapters.claude_code_adapter import DEFAULT_ALLOWED_TOOLS, REPOSITORY_PROGRAMS
 from ma_worker.brain_turns import turn_command
 from ma_worker.daemon import WorkerDaemon, build_adapters_from_config
 from ma_worker.discovery import discover_host_tools
@@ -201,7 +201,7 @@ def test_verification_bash_rules_extend_configured_tools(invocation):
 
 
 NO_WEB = {"deny": ["WebFetch", "WebSearch"]}
-OWN_PROGRAMS_OFF = {"disableAllHooks": True, "apiKeyHelper": ""}
+OWN_PROGRAMS_OFF = {"disableAllHooks": True, **dict.fromkeys(REPOSITORY_PROGRAMS, "")}
 
 
 def _with_level(adapter, invocation, level, *, sandbox):
@@ -223,7 +223,7 @@ def test_levels_with_an_os_sandbox(invocation, tmp_path):
     invocation = replace(invocation, project_env={"BSWAT_PROJECT_CACHE": "/cache/p"})
     adapter, report = ClaudeCodeCliAdapter(), str(invocation.artifact_dir)
     without = {key: _with_level(adapter, invocation, "", sandbox=key) for key in (True, False)}
-    assert without[True] == without[False] == ("acceptEdits", {}, set(DEFAULT_ALLOWED_TOOLS))
+    assert without[True] == without[False] == ("acceptEdits", OWN_PROGRAMS_OFF, set(DEFAULT_ALLOWED_TOOLS))
 
     for level, denied, network, writable in (
         ("edit", NO_WEB, {"allowedDomains": [], "strictAllowlist": True}, [report]),
@@ -249,10 +249,11 @@ def test_levels_without_an_os_sandbox(invocation):
     adapter = ClaudeCodeCliAdapter()
     outside_blocked = {"permissions": {"blockWritesOutsideWorkingDirectories": True}}
     assert _with_level(adapter, invocation, "edit", sandbox=False) == (
-        "acceptEdits", {"permissions": {**outside_blocked["permissions"], **NO_WEB}}, set(DEFAULT_ALLOWED_TOOLS),
+        "acceptEdits", {"permissions": {**outside_blocked["permissions"], **NO_WEB}, **OWN_PROGRAMS_OFF},
+        set(DEFAULT_ALLOWED_TOOLS),
     )
     mode, settings, tools = _with_level(adapter, invocation, "edit_net", sandbox=False)
-    assert (mode, settings) == ("acceptEdits", outside_blocked)
+    assert (mode, settings) == ("acceptEdits", {**outside_blocked, **OWN_PROGRAMS_OFF})  # B249
     assert {"WebFetch", "WebSearch", "Bash(npm:*)", "Bash(uv:*)", "Bash(python -m pip:*)"} <= tools
     # A list of the user's own stays as written.
     own = ClaudeCodeCliAdapter(allowed_tools=["Read", "Write"])

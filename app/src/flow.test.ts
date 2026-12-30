@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentNow, asksBack, batch, changes, envLine, inStep, isReviewed, newlyAsked, otherLine, phase, planning, plannerLine, projectLine, worksFor } from "./flow";
+import { agentNow, asksBack, batch, changes, envLine, inStep, isReviewed, newlyAsked, otherLine, phase, planning, plannerLine, projectLine, plannerTaken } from "./flow";
 import type { Brain, EnvCommand, InboxItem, Run, Snapshot, Task } from "./types";
 
 const task = (id: string, status: string, more: Partial<Task> = {}): Task => ({
@@ -89,7 +89,8 @@ describe("an orchestrator's turn", () => {
     expect(planning(planner(["brain.message", "task.submitted"]), "shop")).toBe("talk");
     expect(planning(planner(["run.completed"]), "shop")).toBe("wrap");
     expect(planning(planner(["run.completed", "task.failed_exhausted"]), "shop")).toBe("solve");
-    expect(planning(planner(["task.submitted"], "other"), "shop")).toBe("elsewhere");
+    expect(planning(planner(["task.submitted"], "other"), "shop")).toBeNull();
+    expect([plannerTaken(planner(["task.submitted"], "other"), "shop"), plannerTaken(planner(["task.submitted"]), "shop"), plannerTaken(planner(), "shop")]).toEqual([true, false, false]);
   });
   it("reviews what came in before it began", () => {
     expect(isReviewed(task("a", "IN_REVIEW"), planner(["task.submitted"]), "shop")).toBe(true);
@@ -142,11 +143,10 @@ describe("lines", () => {
     expect(envLine("y", "e", [runs!]).is + envLine("x", "f", [runs!]).is).toBe("restrest");
     expect(is(runs, runs).n).toBe(2);
   });
-  it("an agent on two projects: at rest here, at work on the line to the other one, and it says for whom", () => {
+  it("an agent on two projects: at rest here, at work on the line to the other one", () => {
     const snap = { projects: [{ project_id: "blog", name: "Blog" }], snapshot: { working_elsewhere: { x: ["blog", "gone"] } } } as unknown as Snapshot;
     expect(line([task("a", "ACCEPTED")]).is).toBe("rest");
     expect([otherLine("x", "blog", snap).is, otherLine("x", "shop2", snap).is, otherLine("y", "blog", snap).is]).toEqual(["work", "rest", "rest"]);
-    expect([worksFor("x", snap), worksFor("y", snap)]).toEqual([["Blog", "gone"], []]);
     expect(agentNow("x", [run([task("a", "ACCEPTED")])], []).main).toBeNull();
   });
   it("tasks of a stopped batch move nothing", () => {

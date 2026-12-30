@@ -19,6 +19,7 @@ from pathlib import Path
 from sqlite3 import Connection
 from typing import Any
 
+from ma_broker.scheduling.agent_settings import with_settings
 from ma_broker.scheduling.common import StateConflictError
 from ma_core.config import utc_now_iso
 from ma_core.messages import tr
@@ -160,9 +161,10 @@ class MessageFilesMixin:
 
     # ---- whether a planner can get them ----------------------------------------------------------------------------
 
-    def planner_files(self, brain_id: str) -> dict[str, Any]:
+    def planner_files(self, brain_id: str, project_id: str | None = None) -> dict[str, Any]:
         """For the page: `state` is `yes`, `too_old` (its Worker cannot fetch files) or `own_session` (the operator runs
-        the planner as a session of their own, which no Worker brings files to); `pictures`: it is known to see them."""
+        the planner as a session of their own, which no Worker brings files to); `pictures`: it is known to see them, with
+        its model in that project, or in all of its projects when none is named."""
         row = self.storage.query_one("SELECT * FROM brains WHERE brain_id = ?", (brain_id,))
         if row is None or not row["managed"] or not row["turn_executor"] or self._brain_interactive_alive(row, time.time()):
             return {"state": "own_session", "pictures": False}
@@ -171,7 +173,9 @@ class MessageFilesMixin:
         agent_id = self._brain_agent_id(brain_id)
         executor = next((e for e in registration.get("executors") or [] if e.get("agent_id") == agent_id), {})
         able = TURN_FILES_CAPABILITY in (registration.get("worker_capabilities") or [])
-        return {"state": "yes" if able else "too_old", "pictures": sees_pictures(executor)}
+        projects = [project_id] if project_id else self.storage.loads(row["project_ids_json"], [])
+        seen = [sees_pictures(with_settings(executor, self.agent_settings(agent_id, pid))) for pid in projects]
+        return {"state": "yes" if able else "too_old", "pictures": all(seen) if seen else sees_pictures(executor)}
 
     def require_planner_files(self, brain_id: str) -> None:
         state = self.planner_files(brain_id)["state"]

@@ -27,7 +27,6 @@ import hashlib
 import logging
 import os
 import re
-import stat
 import time
 import uuid
 from collections.abc import Iterable
@@ -48,6 +47,7 @@ from ma_git.github_pr import (
 from ma_git.uncommitted import taken_commits, undelivered_files
 from ma_git.upstream import UpstreamError, probe_upstream, push_commit
 from ma_worker import dir_import
+from ma_worker.dir_import import disk_state, same_state, tree_states
 
 from ma_broker.scheduling.common import StateConflictError
 from ma_broker.scheduling.lifecycle import OPEN_RUN_STATUSES
@@ -141,57 +141,26 @@ def without_home_paths(value: str, places: Iterable[tuple[str, str]]) -> str:
 # ------------------------------------------------------------------ plain folders
 
 
-def _tree_states(bare: Path, commit: str) -> dict[str, tuple[str, str]]:
-    """Path to (mode, blob) of a commit's files."""
-    listed = dir_import._git(["--git-dir", str(bare), "ls-tree", "-r", "-z", commit]).stdout
-    states = {}
-    for entry in listed.split(b"\0"):
-        head, _, name = entry.partition(b"\t")
-        if name:
-            mode, kind, sha = head.decode("ascii").split()
-            if kind == "blob":
-                states[os.fsdecode(name)] = (mode, sha)
-    return states
-
-
-def _disk_state(path: str) -> tuple[str, str] | None:
-    full = dir_import._long_path(path)
-    try:
-        found = os.lstat(full)
-        if stat.S_ISLNK(found.st_mode):
-            target = os.readlink(full)
-            mode, data = "120000", os.fsencode(target.replace("\\", "/") if os.name == "nt" else target)
-        elif stat.S_ISREG(found.st_mode):
-            mode, data = "100755" if found.st_mode & 0o100 else "100644", Path(full).read_bytes()
-        else:
-            return "other", ""
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    return mode, hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
-
-
 def changed_since(bare: Path, path: str, base: str, commit: str) -> list[str]:
     """The project's files in a plain folder that hold neither what `base` has nor what `commit` has: somebody changed
     them. What a write-back that was cut off had already written counts as unchanged, so it can be repeated. Unlike a
-    snapshot this sees files the folder's own .gitignore hides, which a write-back would replace as well."""
-    before, after = _tree_states(bare, base), _tree_states(bare, commit)
+    snapshot this sees files the folder's own .gitignore hides, which a write-back would replace as well. Key files are not
+    looked at: a write-back leaves what the user put into one (`dir_import.in_the_way` says when it cannot)."""
+    before, after = tree_states(bare, base), tree_states(bare, commit)
     same_name: dict[str, list[str]] = {}
     for name in before.keys() | after.keys():
         same_name.setdefault(name.casefold(), []).append(name)
 
-    def equal(found: tuple[str, str] | None, wanted: tuple[str, str] | None) -> bool:
-        if os.name == "nt" and found and wanted:  # no executable bit, and a link may be a plain file there
-            return found[1] == wanted[1]
-        return found == wanted
-
     changed = []
     for name in sorted(before.keys() | after.keys()):
+        if dir_import.key_file(name):
+            continue
         full = os.path.join(path, name)
-        found = _disk_state(full)
+        found = disk_state(full)
         # On a system that ignores case a file renamed only in case is one file under both names.
         names = [other for other in same_name[name.casefold()]
                  if other == name or dir_import._same_file(full, os.path.join(path, other))]
-        if not any(equal(found, side.get(other)) for other in names for side in (before, after)):
+        if not any(same_state(found, side.get(other)) for other in names for side in (before, after)):
             changed.append(name)
     return changed
 
@@ -981,8 +950,8 @@ class DeliveriesMixin:
         try:
             if changed := changed_since(bare, path, entry["base_commit"], entry["commit"]):
                 raise _PlaceFailed(msg("delivery.folder_changed", paths=_shown(changed)))
-            files, before = (_tree_states(bare, commit) for commit in (entry["commit"], entry["base_commit"]))
-            if blocked := dir_import.in_the_way(path, list(files), set(before)):
+            files, before = (tree_states(bare, commit) for commit in (entry["commit"], entry["base_commit"]))
+            if blocked := dir_import.in_the_way(path, files, before):
                 raise _PlaceFailed(msg("delivery.folder_blocked", paths=_shown(blocked)))
         except (OSError, dir_import.ImportRefused) as exc:
             raise _PlaceFailed(msg("delivery.look_failed", folder=item["folder"], reason=str(exc)[:DETAIL_CHARS])) from None

@@ -40,6 +40,7 @@ from ma_core.permission_levels import EDIT, EDIT_NET, FULL, READ, rank
 from ma_core.schemas import validate_payload
 from ma_core.security import redact_secrets, resolve_secret_ref, sign_hmac_headers
 from ma_core.skills import Files
+from ma_git.held_files import HELD
 from ma_git.transfer import TransferError, Watch, run_transfer
 from ma_git.worktree_manager import HygieneResult
 from ma_network.tailscale_doctor import TailscaleComplianceError, check_tailscale_health
@@ -47,7 +48,7 @@ from ma_worker import private_node
 from ma_worker.adapters.account import ExecutorAccount, account_result
 from ma_worker.adapters.agy_adapter import AgyCliOrSdkAdapter
 from ma_worker.adapters.base import (
-    add_usage,
+    add_usage, chosen,
     ExecutionHandle, ExecutionInvocation, ExecutorAdapter, ExecutorEnvironmentError, ExecutorOutputSummary,
     fresh_followup_prompt,
 )
@@ -949,6 +950,10 @@ class WorkerDaemon(WorkerDiagnostics):
                 wait.given_up.set()
 
         self.workspace.git_progress = data.get("git_progress") is True
+        for agent_id, models in (data.get("models_in_use") or {}).items():
+            if (adapter := self.adapters.get(agent_id)) is not None:
+                adapter.use_models(models)
+                self._queue_model_probe(adapter)
         for diag_id in data.get("stopped_turns") or []:
             if (stop := self._turn_stops.get(diag_id)) is not None:
                 stop.set()
@@ -1282,6 +1287,7 @@ class WorkerDaemon(WorkerDiagnostics):
             "default_model": profile.default_model,
             "models_detail": detail,
             "effort_levels": profile.effort_levels,
+            "efforts_by_model": profile.efforts_by_model,
         }
         found = f"{len(profile.available_models)} models" if profile.available_models else "No model list"
         result.checks.append({"name": "models", "passed": not detail, "detail": detail or found})
@@ -1961,11 +1967,13 @@ class WorkerDaemon(WorkerDiagnostics):
         env_lock_context = self._env_lock_context_for(
             str(spec["project_id"]), task_id=task_id, lease_id=lease_id, attempt_no=attempt_no,
         )
+        git_dir = self.workspace.own_git_dir(spec["project_id"], worktree.path)
         invocation = ExecutionInvocation(
             task_id=task_id,
             attempt_no=attempt_no,
             lease_id=lease_id,
             worktree_path=worktree.path,
+            held_dir=git_dir / HELD if git_dir else None,
             prompt_file=prompt_file,
             output_summary_path=output_summary_path,
             artifact_dir=art_dir,
@@ -1986,7 +1994,7 @@ class WorkerDaemon(WorkerDiagnostics):
             env_lock_context=env_lock_context,
             project_env=project.env.env() if project is not None else {},
             project_python=(project.env.python() or "") if project is not None else "",
-            reasoning_effort=str((claim_item.get("model_choice") or {}).get("reasoning_effort") or ""),
+            **chosen(claim_item.get("model_choice")),
             permission_level=level,
             push_guard=await asyncio.to_thread(push_guard, worktree.remote[0] or self.config.broker_url, worktree.path),
         )
@@ -2014,7 +2022,9 @@ class WorkerDaemon(WorkerDiagnostics):
             invocation.followup_prompt = "\n\n".join(filter(None, (followup, feedback)))
             prompt_file.write_text(fresh_followup_prompt(invocation, feedback), encoding="utf-8")
 
-        self._progress[task_id] = ExecutionProgress(worktree.path, spec["base_commit"])
+        self._progress[task_id] = ExecutionProgress(
+            worktree.path, spec["base_commit"], git_dir=git_dir,
+        )
         stop_hb = asyncio.Event()
         hb_task = asyncio.create_task(self._heartbeat_loop(task_id, lease_id, stop_hb))
         handle: ExecutionHandle | None = None
@@ -2219,6 +2229,7 @@ class WorkerDaemon(WorkerDiagnostics):
         async def pushing() -> None:
             await self._send_heartbeat(task_id, lease_id, "PUSHING", f"Pushing branch {worktree.branch}")
 
+        await self.workspace.make_safe(project_id, worktree.path)  # again: a run may have ended before it was done
         merge_failure = self.workspace.merge_failure(spec, worktree, stage_resolved=execution.executor_stopped)
         hygiene = execution.hygiene or self.workspace.check_hygiene(claim_item, worktree)
         head_commit, pushed = spec["base_commit"], False
@@ -2346,25 +2357,28 @@ class WorkerDaemon(WorkerDiagnostics):
         *,
         transcript_lines: list[str] | None = None,
     ) -> str | None:
-        async with aclosing(adapter.stream_events(handle)) as stream:
-            async for evt in stream:
-                tracker = self._progress.get(task_id)
-                if tracker is not None:
-                    tracker.note_event(evt.message)
-                if evt.message and transcript_lines is not None:
-                    ts = utc_now_iso()[11:19]
-                    transcript_lines.append(f"[{ts}] ({evt.stage or evt.kind}) {evt.message}")
-                if evt.kind == "progress":
-                    await self._send_heartbeat(task_id, lease_id, evt.stage, evt.message)
-                elif evt.kind == "cancelled":
-                    return "CANCELLED"
-                elif evt.kind == "failed":
-                    if evt.stage == "FAILED_ENVIRONMENT":
-                        raise ExecutorEnvironmentError(evt.message)
-                    if evt.stage == "TIMED_OUT":
-                        return "TIMED_OUT"
-                    return "FAILED_EXECUTOR"
-        return None
+        try:
+            async with aclosing(adapter.stream_events(handle)) as stream:
+                async for evt in stream:
+                    tracker = self._progress.get(task_id)
+                    if tracker is not None:
+                        tracker.note_event(evt.message)
+                    if evt.message and transcript_lines is not None:
+                        ts = utc_now_iso()[11:19]
+                        transcript_lines.append(f"[{ts}] ({evt.stage or evt.kind}) {evt.message}")
+                    if evt.kind == "progress":
+                        await self._send_heartbeat(task_id, lease_id, evt.stage, evt.message)
+                    elif evt.kind == "cancelled":
+                        return "CANCELLED"
+                    elif evt.kind == "failed":
+                        if evt.stage == "FAILED_ENVIRONMENT":
+                            raise ExecutorEnvironmentError(evt.message)
+                        if evt.stage == "TIMED_OUT":
+                            return "TIMED_OUT"
+                        return "FAILED_EXECUTOR"
+            return None
+        finally:
+            await self.workspace.make_safe(handle.invocation.task_spec["project_id"], handle.invocation.worktree_path)
 
     def _quota_retry_not_before(self, adapter: ExecutorAdapter, handle: ExecutionHandle | None) -> str | None:
         """When an executor stopped on its usage limit: the time the limit lifts, if known (B18)."""

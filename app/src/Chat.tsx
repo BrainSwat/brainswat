@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { AgentMark } from "./Agent";
 import { AgentSignIn } from "./AgentSignIn";
 import { Offers } from "./Start";
-import { ItemActions, agentName, itemDetail, pausedText, type Desk, Reviewing } from "./Actions";
+import { ItemActions, agentName, agentOf, itemDetail, pausedText, type Desk, Reviewing } from "./Actions";
 import { api, q, type ApiError } from "./api";
 import { plainTitle } from "./taskTalk";
 import { CodeWaits, useMoves } from "./CodeComing";
@@ -83,7 +83,6 @@ function useFeed(conversationId: string | null, tick: number, onGone: () => void
   return { feed: feed && feed.id === conversationId ? feed : null, feedSeq: own ? readSeq.seq : 0, feedAt: own ? readSeq.at : 0, read };
 }
 
-const agentOf = (desk: Desk, id: string | null | undefined): Entity | undefined => desk.entities.find((e) => (e.agent_id ?? e.id) === id || e.brain_id === id);
 
 function CopyText({ text }: { text: string }) {
   const copy = useCopy();
@@ -536,13 +535,17 @@ export function Chat({ desk: outer, tick, lost, mode, setMode, planners, convers
   const busyText = ending ? T("正在停下…", "Stopping…") : activity(brain?.steps?.steps.at(-1) ?? "") || T("正在想…", "Thinking…");
   const stopHint = brain?.turn_stop === "too_old" && feed?.cards.at(-1)?.kind === "run_aborted" ? T("这一批已经停了，规划者想完这一轮就停。", "The batch has stopped; the orchestrator stops when this turn ends.") : "";
   const quietHint = quiet >= 2 && !ending ? T(`${quiet} 分钟没有新动静。一直这样的话，检查这台电脑的网络。`, `Nothing new for ${quiet} minutes. If it stays like this, check this computer's network.`) : "";
+  // It takes one conversation at a time. Of its turn elsewhere only this matters here: that what was said waits.
+  const planning = desk.ws.brains.find((b) => b.brain_id === view?.brain_id);
+  const queued = !brain?.turn_here && !away && feed?.cards.at(-1)?.kind === "operator_message" && Boolean(planning?.turn || planning?.waits_for_place);
   const holds = Boolean(current) && (shownItems.length > 0 || Boolean(asking) || (!running && Boolean(delivery)));
   const noteHint = [stopHint, quietHint].filter(Boolean).join(" ");
   const thinking = holds
     ? <div className="m it slot" key="now">{waiting ? <CodeWaits compact code={code} stop={brain!.turn_here && brain!.turn_stop === "can" ? stopAnswer : null} again={read} lead={!primaryItem && !delivery} />
       : brain?.turn_here ? noteHint ? <p className="h" title={noteHint}>{noteHint}</p> : <p className="busy" aria-live="off" title={busyText}>{busyText}</p> : null}</div>
     : waiting ? <div className="m it" key="now"><CodeWaits code={code} stop={brain!.turn_here && brain!.turn_stop === "can" ? stopAnswer : null} again={read} lead={!primaryItem && !delivery} /></div>
-      : brain?.turn_here && <div className="m it" key="now"><p className="busy" aria-live="off">{busyText}</p>{stopHint && <p className="h">{stopHint}</p>}{quietHint && <p className="h">{quietHint}</p>}</div>;
+      : brain?.turn_here && <div className="m it" key="now"><p className="busy" aria-live="off">{busyText}</p>{stopHint && <p className="h">{stopHint}</p>}{quietHint && <p className="h">{quietHint}</p>}</div>
+        || queued && <div className="m it" key="now"><p className="h">{T("排队中，轮到就处理", "Queued; it is handled in turn")}</p>{planning?.waits_for_place && <p className="h">{planning.driver_detail}</p>}</div>;
   // Beside the canvas it is folded with a button, where the one that brings it back will be; elsewhere from the menu.
   const aside = !small && mode !== "full", hide = T("收起对话", "Hide the chat");
   const more: (Entry | null)[] = [

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ma_core.config import utc_now_iso
+from ma_git.held_files import HELD, held_now
 from ma_worker.sandbox_placeholders import is_placeholder
 
 
@@ -27,12 +28,13 @@ _UNTRACKED_LINE_COUNT_MAX_FILES = 2000
 _UNTRACKED_LINE_COUNT_MAX_BYTES = 2 * 1024 * 1024
 
 
-def _git_readonly(worktree: Path, *args: str) -> bytes:
+def _git_readonly(worktree: Path, *args: str, git_dir: Path | None = None) -> bytes:
     env = dict(os.environ)
     # Read-only: skip the opportunistic index refresh git may otherwise write.
     env["GIT_OPTIONAL_LOCKS"] = "0"
     proc = subprocess.run(
-        ["git", "--no-optional-locks", "-C", str(worktree), *args],
+        ["git", "--no-optional-locks", "-C", str(worktree),
+         *(["--git-dir", str(git_dir), "--work-tree", str(worktree)] if git_dir else []), *args],
         capture_output=True, env=env, timeout=_GIT_TIMEOUT_SEC, check=False,
     )
     if proc.returncode != 0:
@@ -52,12 +54,20 @@ def _count_lines(path: Path) -> int:
     return data.count(b"\n") + (0 if data.endswith(b"\n") else 1)
 
 
-def workspace_diff_stats(worktree: Path, base_commit: str) -> dict[str, int]:
+def workspace_diff_stats(worktree: Path, base_commit: str, git_dir: Path | None = None) -> dict[str, int]:
     """Files changed and lines added/deleted in the worktree relative to `base_commit`, untracked files included.
 
-    Runs only `git diff` and `git ls-files`, so the index stays untouched.
+    Runs only `git diff` and `git ls-files`, so the index stays untouched. The agent is at work meanwhile: git must not
+    follow a `.git` file it may have changed (`git_dir`), nor look into repositories inside, whose settings can name
+    programs (B245).
     """
-    numstat = _git_readonly(worktree, "diff", "--numstat", "-z", "--no-renames", base_commit, "--")
+    # Files that were only put away for as long as the agent runs are no change of its own (B248).
+    names = {"/".join(name.split("/")[:2]) for name in held_now(git_dir / HELD if git_dir else None)}  # not each file of a plugin
+    held = [f":(exclude,literal){name}" for name in sorted(names)]
+    numstat = _git_readonly(
+        worktree, "diff", "--numstat", "-z", "--no-renames", "--ignore-submodules=all", base_commit, "--", *held,
+        git_dir=git_dir,
+    )
     files = additions = deletions = 0
     for record in numstat.split(b"\0"):
         parts = record.split(b"\t", 2)
@@ -69,7 +79,7 @@ def workspace_diff_stats(worktree: Path, base_commit: str) -> dict[str, int]:
         if parts[1].isdigit():
             deletions += int(parts[1])
     untracked = [
-        p for p in _git_readonly(worktree, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0")
+        p for p in _git_readonly(worktree, "ls-files", "--others", "--exclude-standard", "-z", git_dir=git_dir).split(b"\0")
         if p and not is_placeholder(worktree / os.fsdecode(p))
     ]
     files += len(untracked)
@@ -90,12 +100,14 @@ class ExecutionProgress:
         worktree: Path,
         base_commit: str,
         *,
+        git_dir: Path | None = None,
         started_at: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         stats_interval_sec: float = DIFF_STATS_INTERVAL_SEC,
     ) -> None:
         self.worktree = worktree
         self.base_commit = base_commit
+        self.git_dir = git_dir
         self.started_at = started_at or utc_now_iso()
         self.last_action = ""
         self.last_output_at: str | None = None
@@ -117,7 +129,7 @@ class ExecutionProgress:
             return self._stats
         self._stats_at = now
         try:
-            self._stats = await asyncio.to_thread(workspace_diff_stats, self.worktree, self.base_commit)
+            self._stats = await asyncio.to_thread(workspace_diff_stats, self.worktree, self.base_commit, self.git_dir)
         except Exception:
             logger.debug("Could not count worktree changes in %s", self.worktree, exc_info=True)
             self._stats = None

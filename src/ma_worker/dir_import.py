@@ -23,6 +23,7 @@ import ntpath
 import os
 import posixpath
 import re
+import stat
 import subprocess
 import time
 from dataclasses import dataclass
@@ -176,15 +177,18 @@ def _refuse_too_wide(path: str) -> None:
 
 
 # Keys and sign-ins, which no agent needs to read: folders of nothing else, what coding agents keep beside a project's
-# own settings, and private keys by their usual names. A plain folder is taken without them; a commit is taken as it is.
+# own settings, private keys by their usual names, and `.env` files, where programs keep their passwords (B243), but not the
+# examples of one. A plain folder is taken without them; a commit is taken as it is.
 KEY_FOLDERS = frozenset((".ssh", ".aws", ".gnupg"))
 KEY_PLACES = {".claude": frozenset((".credentials.json", "projects")), ".codex": frozenset(("auth.json", "sessions"))}
-_KEY_FILE = re.compile(r".*\.pem|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?", re.IGNORECASE)
+_KEY_FILE = re.compile(
+    r".*\.pem|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|\.env(?:\.(?!example$|sample$|template$|dist$|defaults?$).+)?", re.IGNORECASE,
+)
 KEYS_SHOWN = 5
 
 
 def key_file(rel: str) -> str | None:
-    """The key file or folder of keys that `rel` ("/" between folders) is or lies in."""
+    """The key file or folder of keys that `rel` ("/" between folders, and at the end of one) is or lies in."""
     parts = rel.split("/")
     for depth, part in enumerate(parts, 1):
         name, inside = part.casefold(), depth < len(parts)
@@ -208,7 +212,7 @@ def key_files_in(path: str, *, seconds: float = 10) -> list[str]:
                 with os.scandir(os.path.join(path, rel)) as entries:
                     for entry in entries:
                         folder = entry.is_dir(follow_symlinks=False)
-                        if key_file(rel + entry.name):
+                        if key_file(f"{rel}{entry.name}{'/' if folder else ''}"):  # `.env/` holds a Python environment
                             found.append(f"{rel}{entry.name}{'/' if folder else ''}")
                         elif folder and entry.name != ".git" and f"{entry.name}/" not in SKIPPED_DIRS:
                             below.append(f"{rel}{entry.name}/")
@@ -400,11 +404,11 @@ def _snapshot_options(repo: Path, parent: str | None, *, include_nested: bool) -
     of the project reads the same files, whatever other projects were opened from the folder. A project imported
     before this existed says nothing and is read as it was then."""
     if parent is None:
-        return {"nested": include_nested, "skip": True, "keys": False}
+        return {"nested": include_nested, "skip": True}
     noted = _git(["--git-dir", str(repo), "log", "-1", "--format=%B", f"--grep=^{OPTIONS_TRAILER}:", parent, "--"]).stdout
     line = next((ln for ln in noted.decode("utf-8", "replace").splitlines() if ln.startswith(f"{OPTIONS_TRAILER}:")), "")
     words = line.partition(":")[2].split()
-    return {"nested": "nested" in words, "skip": "skip-dependencies" in words, "keys": "skip-keys" not in words}
+    return {"nested": "nested" in words, "skip": "skip-dependencies" in words}
 
 
 def _files_of_nested(path: str, nested: list[str]) -> list[str]:
@@ -454,7 +458,8 @@ def snapshot_directory(
     sync), the commit is a child of the commit the directory last held, fetched first from `parent_source` (remote,
     ref; `parent_env` for its credential) when the snapshot repository lacks it; `changed` says whether the files
     differ from that commit's. `include_nested` (at the import; a sync follows it): the files of the repositories
-    inside the folder belong to the project too. Never writes the directory."""
+    inside the folder belong to the project too. What key files hold is never read; where the project has one of that
+    name, from an import before they were left out or made by a task, it keeps its own. Never writes the directory."""
     repo = snapshot_repo(local_root, path)
     if not (repo / "HEAD").is_file():
         repo.parent.mkdir(parents=True, exist_ok=True)
@@ -485,7 +490,7 @@ def snapshot_directory(
     of_nested = _files_of_nested(path, nested) if options["nested"] else []
     inside_nested: list[str] = []
     for index, rel in enumerate([*(rel for rel in entries if not rel.endswith("/")), *of_nested]):
-        if not options["keys"] and (key := key_file(rel)):
+        if key := key_file(rel):
             keys.setdefault(key, []).append(rel)
             continue
         real = os.path.normcase(os.path.normpath(os.path.realpath(os.path.join(path, rel))))
@@ -510,6 +515,10 @@ def snapshot_directory(
     if keys:  # a `.gitignore` that names one with "!" is stronger than the list above
         _git([*tree_args, "update-index", "--force-remove", "-z", "--stdin"], cwd=path,
              stdin=b"".join(os.fsencode(rel) + b"\0" for files in keys.values() for rel in files))
+        held = tree_states(repo, parent) if parent else {}
+        own = [(*held[rel], rel) for files in keys.values() for rel in files if rel in held]
+        _git([*tree_args, "update-index", "-z", "--index-info"], cwd=path,
+             stdin=b"".join(f"{mode} {blob}\t".encode() + os.fsencode(rel) + b"\0" for mode, blob, rel in own))
     if inside_nested:
         _add_nested(repo, path, inside_nested)
     tree = _git([*tree_args, "write-tree"], cwd=path).stdout.decode("ascii").strip()
@@ -703,7 +712,8 @@ def export_to_directory(
 ) -> dict[str, Any]:
     """Make the directory's project files match `commit`: every file of the commit is written as stored (local
     edits to them are overwritten), and files the project removed since `base_commit` (the last import or
-    take-back) are deleted. Files the project never contained are left alone."""
+    take-back) are deleted. Files the project never contained are left alone, and so are key files: none is deleted, and
+    one the user filled in stays as it is."""
     repo = snapshot_repo(local_root, path)
     if not (repo / "HEAD").is_file():
         repo.parent.mkdir(parents=True, exist_ok=True)
@@ -712,14 +722,14 @@ def export_to_directory(
     (repo / "info").mkdir(exist_ok=True)
     (repo / "info" / "attributes").write_text(SNAPSHOT_ATTRIBUTES, encoding="utf-8")
     _fetch_integration(["--git-dir", str(repo)], remote_url, remote_ref, commit, auth_env, run)
-    files = _tree_files(repo, commit)
+    files = tree_states(repo, commit)
     removed: list[str] = []
-    project_files: set[str] = set()
+    project_files: dict[str, tuple[str, str]] = {}
     if _git(["--git-dir", str(repo), "cat-file", "-e", f"{base_commit}^{{commit}}"], check=False).returncode == 0:
-        project_files = set(_tree_files(repo, base_commit))
+        project_files = tree_states(repo, base_commit)
         diff = _git(["--git-dir", str(repo), "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z",
                      base_commit, commit]).stdout
-        removed = [os.fsdecode(raw) for raw in diff.split(b"\0") if raw]
+        removed = [rel for raw in diff.split(b"\0") if (rel := os.fsdecode(raw)) and not key_file(rel)]
     blocked = in_the_way(path, files, project_files)
     if blocked:
         raise ImportRefused(
@@ -731,7 +741,9 @@ def export_to_directory(
     tree_args = ["--git-dir", str(repo), "--work-tree", path]
     (repo / "index").unlink(missing_ok=True)
     # Writes every file of the commit; git refuses to write through a symlink or outside the work tree.
-    _git([*tree_args, "checkout", "--quiet", commit, "--", "."], cwd=path)
+    theirs = [f":(exclude,literal){rel}" for rel in files if _filled_in(path, rel, files, project_files)]
+    if len(theirs) < len(files):
+        _git([*tree_args, "checkout", "--quiet", commit, "--", ".", *theirs], cwd=path)
     # Keep it referenced: the next take-back diffs against it, and git's gc drops unreferenced commits.
     _git(["--git-dir", str(repo), "update-ref", "refs/heads/exported", commit])
     base = os.path.normcase(os.path.normpath(path))
@@ -750,9 +762,47 @@ def export_to_directory(
     return {"source": "directory", "new_commit": commit, "files": len(files), "deleted": deleted}
 
 
-def _tree_files(repo: Path, commit: str) -> list[str]:
-    listed = _git(["--git-dir", str(repo), "ls-tree", "-r", "-z", "--name-only", commit]).stdout
-    return [os.fsdecode(raw) for raw in listed.split(b"\0") if raw]
+def tree_states(repo: Path, commit: str, *, check: bool = True) -> dict[str, tuple[str, str]]:
+    """Path to (mode, blob) of a commit's files."""
+    listed = _git(["--git-dir", str(repo), "ls-tree", "-r", "-z", commit], check=check).stdout
+    states = {}
+    for entry in listed.split(b"\0"):
+        head, _, name = entry.partition(b"\t")
+        if name:
+            mode, kind, sha = head.decode("ascii").split()
+            if kind == "blob":
+                states[os.fsdecode(name)] = (mode, sha)
+    return states
+
+
+def disk_state(path: str) -> tuple[str, str] | None:
+    """The same of a file on the disk; None when there is none."""
+    full = _long_path(path)
+    try:
+        found = os.lstat(full)
+        if stat.S_ISLNK(found.st_mode):
+            target = os.readlink(full)
+            mode, data = "120000", os.fsencode(target.replace("\\", "/") if os.name == "nt" else target)
+        elif stat.S_ISREG(found.st_mode):
+            mode, data = "100755" if found.st_mode & 0o100 else "100644", Path(full).read_bytes()
+        else:
+            return "other", ""
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return mode, hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def same_state(found: tuple[str, str] | None, wanted: tuple[str, str] | None) -> bool:
+    if os.name == "nt" and found and wanted:  # no executable bit, and a link may be a plain file there
+        return found[1] == wanted[1]
+    return found == wanted
+
+
+def _filled_in(path: str, rel: str, files: dict[str, tuple[str, str]], before: dict[str, tuple[str, str]]) -> bool:
+    """A key file of the project that holds something of the user's own in the folder."""
+    if not key_file(rel) or rel not in before or (found := disk_state(os.path.join(path, rel))) is None:
+        return False
+    return not same_state(found, before[rel]) and not same_state(found, files[rel])
 
 
 def _same_file(a: str, b: str) -> bool:
@@ -762,9 +812,10 @@ def _same_file(a: str, b: str) -> bool:
         return False
 
 
-def in_the_way(path: str, files: list[str], project_files: set[str]) -> list[str]:
+def in_the_way(path: str, files: dict[str, tuple[str, str]], project_files: dict[str, tuple[str, str]]) -> list[str]:
     """What a forced checkout of `files` would remove although the project never had it: a directory where a file
-    goes (with whatever the user keeps in it), a file or link where a directory goes, or a key file that was left out."""
+    goes (with whatever the user keeps in it), a file or link where a directory goes, or a key file that was left out, or
+    that the user filled in while the project changed its own. Both by `tree_states`: now, and what the folder last held."""
     blocked: list[str] = []
     checked: set[str] = set()
     for rel in files:
@@ -780,7 +831,7 @@ def in_the_way(path: str, files: list[str], project_files: set[str]) -> list[str
         full = _long_path(os.path.join(path, *parts))
         if (os.path.isdir(full) and not os.path.islink(full)) or (
             rel not in project_files and key_file(rel) and os.path.lexists(full)
-        ):
+        ) or (files[rel] != project_files.get(rel) and _filled_in(path, rel, files, project_files)):
             blocked.append(rel)
     return blocked
 

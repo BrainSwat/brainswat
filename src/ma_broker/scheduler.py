@@ -17,6 +17,7 @@ from ma_core.config import BrokerConfig
 from ma_core.events import JsonlEventLedger
 
 from ma_broker.scheduling.activities import ActivitiesMixin
+from ma_broker.scheduling.agent_settings import AgentSettingsMixin
 from ma_broker.scheduling.events import EventsMixin
 from ma_broker.scheduling.brains import BrainsMixin
 from ma_broker.scheduling.brain_turns import BrainTurnsMixin
@@ -80,6 +81,7 @@ class BrokerScheduler(
     OperatorNotifyMixin, MemoryMixin, TaskNotesMixin, SourceItemsMixin, DeliveriesMixin,
     TaskPermissionMixin, WindingDownMixin, BalanceMixin, TailnetMixin, PhonesMixin, TaskUndoMixin, SearchMixin, SkillsMixin,
     ActivitiesMixin, PlannerCodeMixin, QuestionsMixin, ProjectListMixin, SourceChangesMixin, SourceBranchesMixin,
+    AgentSettingsMixin,
 ):
     """Core state machine coordinating Runs, DAG Tasks, Worker Leases, Git Merges, and Circuit Breakers."""
 

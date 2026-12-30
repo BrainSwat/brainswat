@@ -18,6 +18,8 @@ When BrainSwat sets up the team, it picks one agent for this: the first it finds
 - **Choose per conversation:** the list below the message box names who gets your message. Pick another orchestrator there and it takes over from your next message; it knows what was said before. While a batch of tasks is running, this has to wait until the batch is done.
 - **Stop it:** switch "Orchestrates too" off. The last one cannot be switched off.
 
+One agent can orchestrate in several projects at the same time. In each it is one of its own, with its own conversations and records, so projects do not get mixed up. They share the quota of the account and wait together when it is used up. An account orchestrates at most 3 at once; more wait in line, and no message is lost. AGY is the exception: it is the same orchestrator in all its projects and does one thing at a time.
+
 An orchestrator is started only when there is something to decide, and uses no quota while idle. Before long unattended use of a subscription, read about [each vendor's terms](#accounts-and-vendor-terms).
 
 It can also carry out tasks itself. "Who approves its own work" on its card says what happens then:
@@ -28,7 +30,7 @@ It can also carry out tasks itself. "Who approves its own work" on its card says
 | **Another agent** | It is merged once another agent's review has passed |
 | **It does** | It reviews and merges the work itself. Changes outside the task still come to you |
 
-To tell an agent something for this project only, click its card and use "Instructions for it". Its built-in prompt is under "Advanced" → "View or rewrite…"; a rewritten one holds for every project and no longer follows updates.
+To tell an agent something for this project only, click its card and use "Instructions for it". Its built-in prompt is under "Advanced" → "View or rewrite…"; a rewritten one holds for this project only, too, and no longer follows updates.
 
 ## Talk with it
 
@@ -146,7 +148,7 @@ With AGY there is one more limit: as an orchestrator it runs no commands, so it 
 
 ## Accounts and vendor terms
 
-BrainSwat only runs each vendor's official command line, with your own account and quota. It does not store their sign-ins or keys, rotate accounts or get around limits. If the settings of Claude Code name another provider, as CC Switch does, it uses the key there to run Claude Code and to ask that provider for its models, and DeepSeek also for the balance. Check that your use fits each vendor's terms.
+BrainSwat only runs each vendor's official command line, with your own account and quota. It does not store their sign-ins or keys, rotate accounts or get around limits. If the settings of Claude Code name another provider, as CC Switch does, it uses the key there to run Claude Code and to ask that provider for its models, and DeepSeek also for the balance. A project's own `.claude` settings cannot change the address, the sign-in or the proxy. Check that your use fits each vendor's terms.
 
 As of December 2026, [Antigravity](https://antigravity.google/terms) expressly allows other tools to run its CLI. [Codex](https://learn.chatgpt.com/docs/non-interactive-mode) allows a ChatGPT sign-in but recommends an API key for automation. Anthropic does not say whether unattended runs driven by another tool count as ordinary individual use ([help article](https://support.claude.com/en/articles/15036540), [legal page](https://code.claude.com/docs/en/legal-and-compliance)). For long unattended runs an API key is the safer choice. We cannot make promises about your account.
 

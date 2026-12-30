@@ -302,7 +302,9 @@ class InboxMixin:
                 return "offline"
             waits = (brain["quota_resume_at"] or 0) > now_ts
             if brain["turn_executor"]:
-                return "quota" if waits and brain["driver_state"] == "FAILED" else None
+                if waits and brain["driver_state"] == "FAILED" or brain_id in self._quota_waits(now_ts):
+                    return "quota"
+                return None
             return ("quota" if waits else "stopped") if brain["stalled_since"] is not None else None
         if brain["turn_executor"]:
             return "stopped"  # the operator switched its background work off

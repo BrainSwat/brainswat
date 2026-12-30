@@ -2,6 +2,37 @@
 
 What each release changes for people who use BrainSwat. Versions follow [PEP 440](https://peps.python.org/pep-0440/): `b` marks a beta.
 
+## 0.6.0b5
+
+**Agents**
+
+- An agent has its own model, effort and built-in prompt in each project, as it already had its own permission there. Your projects keep what they have now; a project you add starts with the tool's own settings, or with those of the team you take over. Upgrade your other computers too: one with an older version runs its tasks with the tool's own model.
+- An agent can orchestrate in several projects at the same time; until now a message in one project waited while it answered in another. In each project it is one of its own, with its own conversations. At most 3 at once for one account, and AGY still does one at a time. After the upgrade an agent that orchestrates in several projects is divided by itself, usually within a minute: projects, conversations and open work stay, only what its sessions had in mind is read again.
+- "Tasks at the same time" is a number you type, from 1 to 16; it used to stop at 4. A new agent still starts with 1.
+- A card no longer says that its agent is busy with another project. It says so only when that holds something up here: a task is "Queued" when its agent does no more at a time, with the number and a way to raise it, and a message is "Queued" while the orchestrator is at something else.
+
+**The window**
+
+- Where the canvas is too narrow for two cards beside each other, in a small window or on a phone, the agents stand in a list: what waits for you at the top, with its buttons in the row. "Canvas" shows the cards all the same.
+- Less load while you are not looking: nothing on the page moves while the window is minimised or behind another tab, and on Windows the browser part of the application stops drawing. In the lists only the row you are looking at has a turning mark.
+- Fixed: on "Projects", "Computers" and "Connections", things lay on top of each other when the window was narrow or something was open beside them.
+- While BrainSwat waits for the running tasks to end before it quits, "Stop now" ends it at once, from the icon's menu and at the top of the window. Until now the only way was to end the program by force.
+
+**Safety**
+
+- Fixed: a project could send Claude Code's requests, with your key or your sign-in, to another address by its own `.claude/settings.json`, and could choose the program that builds the sandbox. With the built-in Claude Code, address, sign-in, proxy and program paths are yours now, for tasks and for the orchestrator. Claude Code that you added as a command of your own is not covered. If a project needs a value of its own there, set it in your Claude Code settings.
+- Fixed: a project's own `opencode.json` could send OpenCode's requests, with your key, to another address, and its plugins ran as soon as OpenCode started. BrainSwat now starts OpenCode without the project's configuration; the project's rules (`AGENTS.md`, else `CLAUDE.md`) and skills are read as before. Agents, commands, MCP servers and a model that a project sets there no longer count: set what you need in your own OpenCode configuration.
+- Fixed: AGY ran the hooks, MCP servers and plugins of a project (`.agents/hooks.json` and the like) as soon as it started, outside its sandbox and also at "Read only". They are put away while it works and come back afterwards; the project's rules and skills are read as before. The helper agents AGY can start are switched off, since each reads those files again. At "No limits" nothing changes, nor in a folder that you named yourself for an orchestrator to work in.
+- Fixed: a project's `.codebuddy` settings and `models.json` could send WorkBuddy's requests, with your key, to another address, and its hooks ran at every level. WorkBuddy now goes by your own settings only.
+- Fixed: on a computer without `bubblewrap` and `socat`, Claude Code ran a project's hooks in tasks that change code. They run at "No limits" only, and in a folder that you named yourself for an orchestrator.
+- Fixed: a Git repository that a task left in its copy of the code could start programs outside the task's sandbox when BrainSwat looked at the result. Its settings and hooks are cleared after every run, for every agent.
+- A plain folder is opened without its `.env` files, as already without private keys. You are told which ones stay behind; `.env.example` and the like come along. In a folder that is open already, BrainSwat no longer reads, overwrites or deletes such files. What a project has of them from before stays in it and its history: if it should not be there, open the folder again as a new project.
+
+**Tasks and checks on Windows**
+
+- Fixed: your own Python was not found when `python` is a batch file, as with pyenv-win.
+- When the computer has no Python at all and a check needs pytest, the output now says to install Python first. The two ways it named before could not work there.
+
 ## 0.6.0b4
 
 What came up in the first days of real use, fixed: tasks that ran out of time, checks that used the wrong Python, code and links that did not arrive, and permissions on servers that got mixed up between projects. Upgrade every computer together with the server.

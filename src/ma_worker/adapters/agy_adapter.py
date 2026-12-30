@@ -53,6 +53,7 @@ from typing import Any, AsyncIterator
 
 from ma_core.config import utc_now_iso
 from ma_core.permission_levels import EDIT, EDIT_NET, FULL, LEVELS, READ
+from ma_git.held_files import Which, of_agy, remove
 from ma_worker.adapters.account import ExecutorAccount, QuotaWindow, account_result, normalize_utc, read_account_cli
 from ma_worker.adapters.base import (
     _int,
@@ -100,6 +101,20 @@ AGY_FULL_ALLOW = ("command(*)", "read_file(*)", "write_file(*)", *AGY_RUN_ALLOW)
 # A managed Brain turn: MCP tools only, no command (see the module text).
 AGY_BRAIN_ALLOW = ("mcp(ma-env/*)", "mcp(ma-broker/*)")
 MAX_REFUSALS = 3
+# B248: AGY runs a project's hooks, MCP servers and plugins outside its sandbox when it starts, so they are taken away
+# before (`ma_git/held_files.py`). It reads them again for every agent it starts itself, and by then its own commands may
+# have written new ones, or it works on a fresh branch of the code. These tools start one. There is no setting against them
+# (a deny rule does not hold), so a hook of ours refuses them. AGY loads it once at the start: what the agent writes in its
+# place later has no effect. A hook that fails does not refuse, so it calls nothing but the shell's own `echo`.
+GUARDED_TOOLS = "invoke_subagent|swarm|run_workflow"
+_REFUSAL = json.dumps({
+    "decision": "deny", "reason": "Helper agents are switched off in this run. Do the work yourself, in this conversation.",
+})
+NO_HELPERS_NOTE = (
+    "\n\n---\n## Helper agents\n"
+    "The tools `invoke_subagent`, `swarm` and `run_workflow` are switched off in this run. Do the work yourself, in this "
+    "conversation.\n"
+)
 SANDBOX_NOTE = (
     "\n\n---\n## Command sandbox\n"
     "Terminal commands run in a sandbox: they can write only in the workspace and the temporary directory. "
@@ -126,6 +141,17 @@ def agy_run_settings(allow: tuple[str, ...], *, commands_in_sandbox: bool = Fals
     if commands_in_sandbox:
         settings["toolPermission"] = "proceed-in-sandbox"
     return json.dumps(settings, separators=(",", ":"))
+
+
+def helper_guard(directory: Path) -> Path:
+    """Write the hook that refuses helper agents and return the folder to hand to AGY beside the project."""
+    folder = directory / "agy-guard"
+    remove(folder)
+    (folder / ".agents").mkdir(parents=True)
+    command = f"echo {_REFUSAL}" if os.name == "nt" else f"echo '{_REFUSAL}'"
+    hook = {"matcher": GUARDED_TOOLS, "hooks": [{"type": "command", "command": command}]}
+    (folder / ".agents" / "hooks.json").write_text(json.dumps({"bswat": {"PreToolUse": [hook]}}, indent=1), encoding="utf-8")
+    return folder
 
 
 def _windows_build() -> int | None:
@@ -488,6 +514,9 @@ class AgyCliOrSdkAdapter(ExecutorAdapter):
         `full` goes without the sandbox."""
         if self.guest:  # AGY has one `ma-env` and one `ma-broker` per computer, and here they are the operator's own
             allow = tuple(rule for rule in allow if not rule.startswith("mcp("))
+        beside = [*add_dirs, *([invocation.skills_dir] if invocation.skills_dir else [])]
+        if invocation.permission_level != FULL:
+            beside.append(helper_guard(invocation.artifact_dir))
         exe = shutil.which(self.agy_bin) or self.agy_bin
         mode = "plan" if is_read_only(invocation) else "accept-edits"
         cmd = [
@@ -506,16 +535,20 @@ class AgyCliOrSdkAdapter(ExecutorAdapter):
             cmd.extend(["--resume", resume_session_id])
         if invocation.output_summary_path and invocation.sandbox_mode != "read-only":
             cmd.extend(["--add-dir", str(invocation.output_summary_path.parent)])
-        for path in (*add_dirs, *([invocation.skills_dir] if invocation.skills_dir else [])):
+        for path in beside:
             cmd.extend(["--add-dir", str(path)])
-        if self.model_hint:
-            cmd.extend(["--model", self.model_hint])
+        if model := self.model_for(invocation):
+            cmd.extend(["--model", model])
         if effort := self.effort_for(invocation):
             cmd.extend(["--effort", effort])
         return cmd
 
+    def held_files(self, invocation: ExecutionInvocation) -> Which | None:
+        return None if invocation.permission_level == FULL else of_agy
+
     async def _task_command(self, invocation: ExecutionInvocation, prompt_text: str) -> tuple[list[str], dict[str, str]]:
-        """The command line and environment of a task's run."""
+        """The command line and environment of a task's run, with the project made ready for it. Called for every process."""
+        await self._take_away(invocation)
         env = self._launch_env(invocation)
         resume = invocation.resume_session_id if invocation.followup_prompt else ""
         level = invocation.permission_level
@@ -535,6 +568,8 @@ class AgyCliOrSdkAdapter(ExecutorAdapter):
                 prompt_text += SANDBOX_NOTE
                 if level != EDIT and await asyncio.to_thread(_git_names_a_proxy, invocation.worktree_path, env):
                     prompt_text += GIT_PROXY_NOTE.format(proxy="$env:HTTPS_PROXY" if os.name == "nt" else "$HTTPS_PROXY")
+        if level != FULL and not resume:
+            prompt_text += NO_HELPERS_NOTE
         return self.build_command(
             invocation, with_summary_instructions(invocation, prompt_text), resume_session_id=resume, allow=allow,
             commands_in_sandbox=sandboxed,
@@ -860,7 +895,7 @@ class AgyCliOrSdkAdapter(ExecutorAdapter):
             )
         else:
             summary = _read_summary_or_fallback(handle, handle.backend_ref.get("last_line") or "AGY CLI completed.")
-        summary.model = self.model_hint
+        summary.model = self.model_for(handle.invocation)
         summary.reasoning_effort = self.effort_for(handle.invocation)
         return summary
 

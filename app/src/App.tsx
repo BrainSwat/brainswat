@@ -6,7 +6,7 @@ import { Reviewing, type Desk } from "./Actions";
 import { FileIcon, FileTree, useChanged } from "./FileTree";
 import { FileView } from "./FileView";
 import { Middle, tooTight, type Face } from "./Middle";
-import { Canvas } from "./Canvas";
+import { CanvasOrList } from "./AgentList";
 import { Chat, type ChatMode } from "./Chat";
 import { Computers, ComputersDialog } from "./Computers";
 import { Connections } from "./Connections";
@@ -51,8 +51,8 @@ import { useTabs } from "./useTabs";
 import { placeOf } from "./drafts";
 import { hasDraft } from "./useDraft";
 import { hasFiles } from "./useFiles";
-import { canvasOf, comeBack, entityOf, openOn, useWorkspace, type Opened } from "./workspace";
-import { Menu, Tip, isCovered } from "./controls";
+import { canvasOf, comeBack, entityOf, onCanvas, openOn, useWorkspace, type Opened } from "./workspace";
+import { Menu, Tip, isCovered, sure } from "./controls";
 import { Taken } from "./Taken";
 import { Exposed } from "./Exposed";
 import { State } from "./State";
@@ -175,7 +175,11 @@ export function App() {
   }, []);
 
   const board = ws && projectId ? canvasOf(ws.state, projectId) : null;
-  const entities = useMemo(() => (ws && board ? board.cards.flatMap((c) => entityOf(ws.state, c.entity_id) ?? []) : []), [ws?.state, board]);
+  const who = ws?.brains.map((b) => `${b.brain_id} ${b.canvas_id} ${b.revoked_at}`).join(); // changes when an orchestrator does, not with each reading
+  const entities = useMemo(() => (ws && board ? board.cards.flatMap((c) => {
+    const entity = entityOf(ws.state, c.entity_id);
+    return entity ? [entity.kind === "agent" ? onCanvas(entity, ws.brains, board.id) : entity] : [];
+  }) : []), [ws?.state, board, who]);
   const planners = entities.filter((e) => plansNow(e, ws?.brains ?? [], board));
   const planner = planners[0];
   const project = projects.find((p) => p.project_id === projectId);
@@ -331,7 +335,10 @@ export function App() {
   const tree = desk && ((onOpen: (source: Source, keep: boolean) => void) => <FileTree projectId={desk.projectId} stamp={commit ?? ""} on={front.kind === "file" ? front.source : null} changed={changed} onOpen={onOpen} />);
   const word = lost ? T("连接断开，正在重连", "Connection lost, reconnecting") : null;
   const quits = ws.snap.winding_down && !lost && <div className="banner"><State is="wait" /><span>{T("做完手头的就退出，不再开始新任务", "Quits when the running work is done; nothing new starts")}</span>
-    {!PHONE && <button type="button" className="link" onClick={() => void act(async () => { await api("/api/live/app/winding-down", "POST", { on: false }); await refresh(); })}>{T("不退出了", "Keep running")}</button>}</div>;
+    {!PHONE && <button type="button" className="link" onClick={() => void act(async () => { await api("/api/live/app/winding-down", "POST", { on: false }); await refresh(); })}>{T("不退出了", "Keep running")}</button>}
+    {!PHONE && <button type="button" className="link" onClick={() => void act(async () => {
+      if (await sure({ title: T("现在停止？", "Stop now?"), text: T("正在跑的会断掉，下次打开时重新跑，并算作用掉一次重试。", "What is running is cut off. It runs again next time and uses up one retry."), act: T("现在停止", "Stop now"), danger: true })) await api("/api/live/app/winding-down", "POST", { on: true, now: true });
+    })}>{T("现在停止", "Stop now")}</button>}</div>;
 
   const framed = Boolean(project) || !PHONE;
   const teamSetup = team && !PHONE && <TeamSetup key={projectId} projectId={projectId} over={board !== null} auto={fresh === projectId} nodes={ws.nodes} refresh={refresh} teams={teams} onCopied={setCopied} onReady={refresh} />;
@@ -341,7 +348,7 @@ export function App() {
     if (t.kind === "connections") return <Connections at={sentTo} />;
     if (t.kind === "settings") return <Settings />;
     if (!desk) return null;
-    if (t.kind === "canvas") return <>{board && <Canvas board={board} desk={desk} selected={selected} onSelect={setSelected} phone={small} hidden={mode === "full" || !canvasSeen} events={events} lights={!inTalk}
+    if (t.kind === "canvas") return <>{board && <CanvasOrList board={board} desk={desk} selected={selected} onSelect={setSelected} phone={small} hidden={mode === "full" || !canvasSeen} events={events} lights={!inTalk}
       covered={{ bottom: small && mode === "side" ? window.innerHeight * 0.5 : small ? 0 : 44, top: begin ? tall + 40 : SHELL && !small && tabsOf(seen).length < 2 ? 24 : 0 }} several={delivery.several} delivery={delivery.button(false)} deliver={delivery.waiting} plain={begin} />}
       {teamSetup}{team && PHONE && <div className="bare"><div className="start"><b>{T("这个项目的 Agent 还没有设置好", "The agents of this project are not set up yet")}</b><p className="h">{onTheComputer()}</p></div></div>}</>;
     if (t.kind === "memory") return <MemoryPage here={project?.name ?? ""} desk={desk} lead={lead === t} openTalk={goTo} />;

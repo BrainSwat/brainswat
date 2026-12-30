@@ -15,6 +15,7 @@ BrainSwat runs coding agents and your project's check commands **on your compute
 | Keep automated work off `main`: the server refuses those writes. Only you deliver to it | Make an untrusted repository safe: its checks and install commands run as you, outside every permission level. Choosing a folder runs nothing of it, but delivering into one runs the programs its own Git settings name, such as hooks |
 | Pass a task's checks only on exit codes it observed itself, never on an agent's word | Check anything in a project without check commands |
 | Limit each agent to one of [four permission levels](docs/en/guides/permissions.md). You set the ceiling, and are told which limits an agent cannot hold on its computer | Isolate an agent completely. The levels limit where it writes and whether its commands reach the network, not what it reads: assume that it can read your files. They were measured on Linux (WSL) only. "No limits" has no sandbox |
+| Start the built-in agents without the hooks, plugins and addresses a project brings along, [with a few exceptions](docs/en/guides/permissions.md#settings-and-programs-a-project-brings-along) | Do that for agents you add as a command of your own, or at "No limits" |
 | Answer only this computer by default, and need a token in the other network modes | Protect you from other programs or users on this computer in local mode, which has no sign-in |
 | Keep the GitHub login, Git host tokens and the address for phone messages in files that only your account can read, out of the database, tasks and logs | Encrypt what it stores. The credentials it issues to your other computers are in its database, and so in its backups |
 | Show project files as text or in a closed frame: a web page an agent wrote cannot use your sign-in or BrainSwat, and has no network unless you allow it | Check files you download or open in another program |
@@ -41,7 +42,7 @@ BrainSwat runs coding agents and your project's check commands **on your compute
 ## Good to know
 
 - **"May look at its state" on a server or container is best effort.** It blocks commands that look like writes and can be bypassed. Where it matters, give BrainSwat an account that is read-only there.
-- **In local mode every program on this computer can use BrainSwat without a token.** On WSL that includes programs on the Windows side. If other people use the computer, run another network mode.
+- **In local mode every program on this computer can use BrainSwat without a token.** On WSL that includes programs on the Windows side, and everywhere the commands that an agent runs: one that is set on it could raise [its own permission level](docs/en/guides/permissions.md#good-to-know). If other people use the computer, run another network mode.
 - **Keys in a plain folder** (`.ssh`, `.aws`, `.gnupg`, `.pem` files, SSH keys) are left out when you open it as a project. Other secrets in a project, and everything committed to a Git repository, are visible to the agents.
 - **An update is as safe as our page of releases.** The Windows program is not signed. It compares a new installer with the checksum in the same release: that finds a damaged download, not a release that somebody else put there.
 - **Use a test repository first**, and keep a copy of anything you cannot lose.

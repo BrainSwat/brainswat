@@ -843,6 +843,12 @@ class RunsMixin:
                              **({"waiting": len(lock["waiting"])} if lock["waiting"] else {})}
                     for env_id, lock in self.env_lock_view().items() if env_id in policy["envs"]
                 }
+            runs_with = {
+                agent_id: {key: value for key, value in settings.items() if value}
+                for agent_id in snapshot["dispatch_targets"] if (settings := self.agent_settings(agent_id, project_id)) and any(settings.values())
+            }
+            if runs_with:  # an agent not listed runs with its tool's defaults or, set on its own computer, as `list_workers` says
+                snapshot["runs_with"] = runs_with
             snapshot["permission_levels"] = PERMISSION_GUIDANCE
             if ceilings := self.other_ceilings(project_id, snapshot["dispatch_targets"]):
                 snapshot["max_permission"] = ceilings

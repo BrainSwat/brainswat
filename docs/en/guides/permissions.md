@@ -50,6 +50,23 @@ Measured with the real command-line programs on Linux (WSL). Windows and macOS h
 
 On Ubuntu or WSL, run `sudo apt install bubblewrap socat` and restart BrainSwat; Claude Code's limits then hold. Claude Code has no such sandbox on native Windows.
 
+## Settings and programs a project brings along
+
+Some agents read settings in the project: they start the programs named there at once (hooks, plugins, MCP servers), or send their requests to an address given there. With these, someone else's project could run programs on your computer or get your key. So:
+
+- **Claude Code and AGY:** except at "No limits", a project's hooks do not run, and the MCP servers and plugins it sets up for AGY do not start.
+- **OpenCode and WorkBuddy:** a project's settings are not read at any level.
+- They read the project's instructions, rules and skills as before. Put MCP servers and hooks you need in your own settings.
+
+The files meant for AGY and WorkBuddy are put away while a task runs and come back afterwards; that is not counted as a change. A task can change them but cannot delete them; do that yourself.
+
+The helper agents AGY starts itself would read these files again, so except at "No limits" they are switched off too.
+
+Two things are not covered:
+
+- Agents you add as a command of your own.
+- A folder you name yourself for an orchestrator. It normally works in an empty folder of BrainSwat's own; if you have it work inside a project, that project's hooks run as usual. Do not do that with a project you do not trust.
+
 ## Pushing to GitHub and other hosts
 
 Except at "No limits", the commands of a task cannot push code to GitHub or another outside host, even when that computer has a saved Git login. Fetching with that login goes on working, private dependencies included. The agent sees that the push was refused, and why. Handing over the result is yours: use "Deliver" in the workbench.
@@ -67,6 +84,7 @@ If you would rather not rely on it, turn on branch protection on GitHub, or save
 
 - Temporary directories such as `/tmp` can be written at every level.
 - BrainSwat runs the check commands itself; they are not limited by this.
+- Programs on this computer can use BrainSwat without signing in, and so can the commands of a task: an agent that is set on it can raise its own level that way. Tested on Linux, this is stopped for AGY, and at "Read only" and "Change code" also for Codex and for Claude Code with `bubblewrap` and `socat`; for others not always.
 - Permissions for servers, Docker and WSL are separate: see [Servers and containers](environments.md#choose-who-may-use-it).
 - If BrainSwat on a computer is too old, tasks run with its own settings, and the task's details say so. "No limits" needs an upgrade of that computer first.
 

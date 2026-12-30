@@ -85,18 +85,21 @@ export function agentNow(agentId: string, runs: Run[], inbox: InboxItem[], asked
   return { main, others };
 }
 
-/** What a planner's running turn does. Null while it runs none; `elsewhere` when the turn is about another project. */
-export type Planning = "plan" | "review" | "talk" | "wrap" | "solve" | "elsewhere";
+/** What a planner's running turn does here. Null while it runs none, or one about another project: see `plannerTaken`. */
+export type Planning = "plan" | "review" | "talk" | "wrap" | "solve";
 export function planning(brain: Brain | undefined, projectId: string): Planning | null {
   const turn = brain?.turn;
   if (!turn) return null;
-  if (turn.project_id && turn.project_id !== projectId) return "elsewhere";
+  if (plannerTaken(brain, projectId)) return null;
   if (turn.about.includes("brain.message")) return "talk";
   if (turn.about.includes("run.planning_requested")) return "plan";
   if (turn.about.includes("task.submitted")) return "review";
   // What is left of the events a planner is woken for: a batch that ended, and everything that went wrong.
   return turn.about.length > 0 && turn.about.every((type) => type === "run.completed") ? "wrap" : "solve";
 }
+
+/** Whether the planner is at a turn for another project. It takes one at a time, so what this project has for it queues. */
+export const plannerTaken = (brain: Brain | undefined, projectId: string): boolean => Boolean(brain?.turn?.project_id && brain.turn.project_id !== projectId);
 
 /** Whether a batch waits for the user's words: its planner's turn is over and nothing was handed out, so it asked back. */
 export function asksBack(run: Run, brains: Brain[]): boolean {
@@ -145,10 +148,6 @@ export function plannerLine(brain: Brain | undefined, agentId: string, projectId
   );
 }
 
-/** The other projects an agent works for now, by name where it is known. */
-export function worksFor(agentId: string, snap: Snapshot): string[] {
-  return (snap.snapshot?.working_elsewhere?.[agentId] ?? []).map((id) => snap.projects.find((p) => p.project_id === id)?.name ?? id);
-}
 /** From an agent to the card of another project than the one shown: only while it works for that one. */
 export function otherLine(agentId: string, projectId: string | undefined, snap: Snapshot): LineState {
   return projectId && snap.snapshot?.working_elsewhere?.[agentId]?.includes(projectId) ? { is: "work", n: 1 } : REST;

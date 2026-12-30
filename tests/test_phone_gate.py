@@ -154,6 +154,7 @@ POST /api/live/conversations/{conversation_id}/dispatch  an agent at work that n
 POST /api/live/tasks/{task_id}/archive  /api/live/tasks/{task_id}/exploration-branch/delete
 GET /api/live/agents/{agent_id}/permission
 PUT /api/live/agents/{agent_id}/permission
+PUT /api/live/agents/{agent_id}/settings
 POST /api/live/agents/{agent_id}/refresh-account  /api/live/agents/{agent_id}/refresh-models  /api/live/accounts/refresh-all
 POST /api/live/nodes/{node_id}/cli/{cli}/install  /api/live/nodes/{node_id}/cli/{cli}/update  /api/live/nodes/{node_id}/upgrade
 POST /api/live/nodes/pairing-tokens  /api/live/nodes/{node_id}/executors

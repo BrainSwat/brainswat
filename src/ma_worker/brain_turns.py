@@ -23,7 +23,7 @@ from ma_core.messages import english, msg
 from ma_core.skills import Files
 from ma_core.usage import CONTEXT_DROP_RATIO, add_usage
 from ma_worker.adapters.agy_adapter import AGY_BRAIN_ALLOW, PERMISSION_DENIED_MARKER, AgyCliOrSdkAdapter, AgyRoundUsage
-from ma_worker.adapters.base import CLI_AUTH_FAILURE, ENV_MCP_NAME, ExecutionInvocation
+from ma_worker.adapters.base import CLI_AUTH_FAILURE, ENV_MCP_NAME, ExecutionInvocation, chosen
 from ma_worker.adapters.claude_code_adapter import ClaudeCodeCliAdapter, claude_result_usage
 from ma_worker.adapters.codex_adapter import CodexCliAdapter, codex_turn_usage, rollout_usage
 from ma_worker.adapters.custom_cli_adapter import CustomCliAdapter
@@ -32,7 +32,7 @@ from ma_worker.brain_provision import (
     BRAIN_ID_PATTERN, CODEX_TOOL_TIMEOUT_SEC, SERVER_NAME, always_loaded_claude_config, managed_codex_overrides,
     managed_launch, prepare_managed_claude_config,
 )
-from ma_worker.claude_provider import run_env
+from ma_worker.claude_provider import held_env, run_env, with_host_switch
 from ma_worker.brain_supervisor import CLAUDE_BRAIN_PERMISSIONS, quota_from_text
 from ma_worker.env_lock import ENV_LOCK_CONTEXT_VAR, ENV_PROJECT_VAR, NO_PROJECT
 from ma_worker.env_transfer import ENV_WORKTREE_VAR
@@ -105,9 +105,11 @@ def review_prompt(
 
 def code_prompt(
     items: list[dict[str, Any]], copies: dict[str, Path], git_dirs: dict[str, Path], missing: dict[str, str], *, resumed: bool,
+    left_out: dict[str, list[str]] | None = None,
 ) -> str:
     """Tell the Brain where this turn's code copies are, and for which projects there is none and why. `git_dirs`: the
-    repositories it may run git in, for the history; none for a Brain without a terminal."""
+    repositories it may run git in, for the history; none for a Brain without a terminal. `left_out`: files of the project
+    that are not in the copy, because the Brain's own CLI would run them."""
     lines = [""]
     if copies:
         lines.append(
@@ -124,6 +126,10 @@ def code_prompt(
             git = review_git(git_dirs[project_id])
             line += f" History: `{git} log {commit}`, `{git} show <commit>`."
         lines.append(line)
+        if absent := (left_out or {}).get(project_id):
+            lines.append(
+                f"  The project has these too, but they are left out of the copy: {', '.join(f'`{name}`' for name in absent[:20])}."
+            )
         previous = item.get("previous_commit")
         if previous and previous != commit:
             lines.append(
@@ -145,12 +151,14 @@ def turn_command(
     adapter: Any, cli: str, invocation: ExecutionInvocation, prompt: str, *, claude_config: Path | None = None,
     claude_server: Path | None = None, review_dirs: tuple[Path, ...] = (), codex_server: list[str] | None = None,
     dsh_server: dict[str, Any] | None = None, pictures: tuple[Path, ...] = (), files: Path | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[list[str], bool]:
     """The adapter's own command for this turn and whether the prompt goes to stdin. `review_dirs`: what the Worker
     prepared for the turn to read; git directories for Claude Code, code copies and the review files for AGY.
     The Brain's `ma-broker` server for this turn: `claude_server` as a second MCP file, `codex_server` as per-run Codex
     options, `dsh_server` as a row of the overlay DeepSeek Harness gets. `files`: the folder of what the operator added to
-    the conversation, and `pictures` those of it that go to the model with the prompt, where the CLI can do that."""
+    the conversation, and `pictures` those of it that go to the model with the prompt, where the CLI can do that. `env`: the
+    turn's environment, for what Claude Code may not take from the settings of the folder it works in."""
     if cli == "codex" and isinstance(adapter, CodexCliAdapter):
         cmd = adapter.build_command(invocation)
         # Headless: the Brain's ma-broker tools must not wait for an approval nobody can give. Per run, like
@@ -191,14 +199,20 @@ def turn_command(
         # One rule per repository and reading command: a bare `git --git-dir` rule would allow any git command.
         at = cmd.index("--allowedTools") + 2
         cmd[at:at] = [f"Bash({review_git(path)} {sub}:*)" for path in review_dirs for sub in ("diff", "log", "show")]
-        if adapter.model_hint:
-            cmd += ["--model", adapter.model_hint]
-        if adapter.reasoning_effort:
-            cmd += ["--effort", adapter.reasoning_effort]
+        if model := adapter.model_for(invocation):
+            cmd += ["--model", model]
+        if effort := adapter.effort_for(invocation):
+            cmd += ["--effort", effort]
         if invocation.resume_session_id:
             cmd += ["--resume", invocation.resume_session_id]
+        settings: dict[str, Any] = {}
+        if env and (held := held_env(invocation.worktree_path, env)):
+            settings["env"] = held
         if invocation.skills_dir:
-            cmd += ["--plugin-dir", str(invocation.skills_dir), "--settings", json.dumps(CLAUDE_SETTINGS)]
+            cmd += ["--plugin-dir", str(invocation.skills_dir)]
+            settings |= CLAUDE_SETTINGS
+        if settings:
+            cmd += ["--settings", json.dumps(settings)]
         return cmd, True
     raise ValueError(f"Agent '{getattr(adapter, 'agent_id', '?')}' is not a {cli} executor on this node")
 
@@ -574,7 +588,7 @@ async def run_brain_turn(
         task_id=f"brain-turn-{brain_id}", attempt_no=0, lease_id="", worktree_path=workdir.resolve(),
         prompt_file=prompt_file, output_summary_path=turn_dir / "summary.json", artifact_dir=turn_dir,
         sandbox_mode="read-only", timeout_sec=timeout, title=f"Brain turn ({brain_id})",
-        resume_session_id=session_id, followup_prompt=prompt if session_id else "",
+        resume_session_id=session_id, followup_prompt=prompt if session_id else "", **chosen(payload.get("model_choice")),
     )
     usage = TurnUsage(cli, session_id)
     try:
@@ -607,10 +621,6 @@ async def run_brain_turn(
         except LookupError:
             note = msg("skills.not_here")
             transcript.step(english(note), note)
-        cmd, use_stdin = turn_command(
-            adapter, cli, invocation, prompt, claude_config=config, claude_server=claude_server, review_dirs=review_dirs,
-            codex_server=codex_server, dsh_server=dsh_server, pictures=pictures, files=files,
-        )
         own_env = adapter.own_env()
         # What a globally registered `ma-env` (AGY) knows of where it is: no task, and the project of this turn.
         for name in (ENV_LOCK_CONTEXT_VAR, ENV_WORKTREE_VAR):
@@ -619,15 +629,15 @@ async def run_brain_turn(
             own_env[ENV_PROJECT_VAR] = str(payload["turn_project"] or NO_PROJECT)
         guard = await asyncio.to_thread(push_guard, payload.get("broker_url") or broker_url, invocation.worktree_path)
         own_env["GIT_CONFIG_PARAMETERS"] = with_git_settings(own_env.get("GIT_CONFIG_PARAMETERS", ""), guard)
-        managed = await spawn_managed_process(
-            cmd, cwd=invocation.worktree_path, env={
-                # The user's Claude Code settings may switch its advisor on: half a minute more before the operator reads
-                # an answer (operator's decision, 2026-12-24). Set in BrainSwat's own environment, "0" keeps it.
-                **({"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"} if cli == "claude_code" else {}),
-                **own_env, **(run_env() if cli == "claude_code" else {}),
-            },
-            stdin_pipe=use_stdin,
+        if cli == "claude_code":
+            # The user's Claude Code settings may switch its advisor on: half a minute more before the operator reads
+            # an answer (operator's decision, 2026-12-24). Set in BrainSwat's own environment, "0" keeps it.
+            own_env = with_host_switch({"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1", **own_env, **run_env()})
+        cmd, use_stdin = turn_command(
+            adapter, cli, invocation, prompt, claude_config=config, claude_server=claude_server, review_dirs=review_dirs,
+            codex_server=codex_server, dsh_server=dsh_server, pictures=pictures, files=files, env=own_env,
         )
+        managed = await spawn_managed_process(cmd, cwd=invocation.worktree_path, env=own_env, stdin_pipe=use_stdin)
     except (ValueError, OSError) as exc:
         return result("FAILED", str(exc) if isinstance(exc, ValueError) else f"{cli} could not start: {exc}")
 

@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 
 from ma_broker.scheduler import BrokerScheduler
 from ma_broker.scheduling.brain_turns import OWN_FOLDER_CAPABILITY
+from ma_broker.scheduling.brains import IDENTIFIER_PATTERN
 import ma_studio
 from ma_core.config import PROJECT_TEMPLATE_FILE, BrokerConfig
 from ma_core.messages import current_lang, tr
@@ -69,17 +70,62 @@ def _brain_repo_hints(state: dict[str, Any], config: BrokerConfig) -> dict[str, 
     return hints
 
 
+def planner_on(agent: dict[str, Any], canvas_id: str | None, own: dict[tuple[str, str], str]) -> str | None:
+    """The Brain ID an Agent plans with on a canvas (F111): the one of that canvas, else the one it uses wherever it has
+    none, else None. `own`: `sched.canvas_planners()`. Nobody else decides this; the Studio state only knows the shared
+    one, so a copied canvas or an old copy of the state never gives two canvases one planner."""
+    found = own.get((agent["id"], canvas_id or ""))
+    shared = agent.get("brain_id")
+    return found or (str(shared) if shared and shared not in own.values() else None)
+
+
+def new_planner_id(agent_id: str, state: dict[str, Any], sched: BrokerScheduler) -> str:
+    """A free Brain ID for one more planner of this Agent: its own ID for the first one. Never another agent's."""
+    known = {brain["brain_id"] for brain in sched.list_brains()}
+    if agent_id not in known and IDENTIFIER_PATTERN.fullmatch(agent_id):
+        return agent_id
+    known |= {agent["id"] for agent in state["inventory"]["agents"]}
+    return next(name for n in range(2, 10_000) if (name := f"{agent_id[:27]}-b{n}") not in known)
+
+
+def resolve_planner(state: dict[str, Any], sched: BrokerScheduler, value: str, project_id: str) -> str:
+    """A canvas agent ID stands for the planner that agent is for this project; any other value is a Brain ID."""
+    value = value.strip()
+    agent = next((agent for agent in state["inventory"]["agents"] if agent["id"] == value), None)
+    canvas_id = resolve_project_canvases(state).get(project_id)
+    return (agent and planner_on(agent, canvas_id, sched.canvas_planners())) or value
+
+
+def with_planners(state: dict[str, Any], canvas_id: str | None, own: dict[tuple[str, str], str]) -> dict[str, Any]:
+    """The state as this canvas sees it: each Agent's `brain_id` is the one it plans with there."""
+    inventory = state.get("inventory") or {}
+    return {**state, "inventory": {**inventory, "agents": [
+        {**agent, "brain_id": planner_on(agent, canvas_id, own)} for agent in inventory.get("agents") or []
+    ]}}
+
+
 def _publish_brain_instructions(state: dict[str, Any], sched: BrokerScheduler) -> None:
-    """Give the Broker each Agent's current Brain instructions (None: a Brain on no canvas), which it hands to that
-    Brain's sessions. An Agent whose canvas does not compile keeps what the Broker has, like its policies."""
+    """Give the Broker each planner's current instructions (None: it plans on no canvas), which it hands to that
+    planner's sessions. One whose canvas does not compile keeps what the Broker has, like its policies."""
     hints = _brain_repo_hints(state, sched.config)
-    compiled: dict[str, dict[str, str] | None] = {}
+    own = sched.canvas_planners()
+    compiled: dict[str, dict[str, str] | None] = dict.fromkeys(own.values())
     for agent in state.get("inventory", {}).get("agents", []):
-        try:
-            found = compile_brain_instructions(state, agent["id"], brain_repo_hint=hints)
-        except (ValueError, KeyError, TypeError, AttributeError):
-            continue
-        compiled[agent["id"]] = {"markdown": found.markdown, "prompt_hash": found.prompt_hash} if found else None
+        taken = own.values()
+        canvases: dict[str, set[str]] = {
+            name: set() for name in (str(agent.get("brain_id") or agent["id"]), agent["id"]) if name not in taken
+        }
+        for canvas in state.get("canvases") or []:
+            planner = planner_on(agent, canvas.get("id"), own) or agent["id"]
+            if (agent["id"], canvas.get("id")) in own or planner not in taken:
+                canvases.setdefault(planner, set()).add(canvas.get("id"))
+        for brain_id, on in canvases.items():
+            try:
+                found = compile_brain_instructions(state, agent["id"], brain_repo_hint=hints, on=on)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                compiled.pop(brain_id, None)
+                continue
+            compiled[brain_id] = {"markdown": found.markdown, "prompt_hash": found.prompt_hash} if found else None
     sched.set_brain_instructions(compiled)
 
 
@@ -100,6 +146,7 @@ def _governing_policies(state: dict[str, Any], sched: BrokerScheduler) -> dict[s
     """
     policies: dict[str, dict[str, Any]] = {}
     uncompiled: list[str] = []
+    own = sched.canvas_planners()
     brain_repo_hint = _brain_repo_hints(state, sched.config)
     governing = resolve_project_canvases(state)
     for canvas in state.get("canvases") or []:
@@ -109,7 +156,8 @@ def _governing_policies(state: dict[str, Any], sched: BrokerScheduler) -> dict[s
             if not canvas_id or not governed:
                 continue
             canvas_policies = compile_project_policies(
-                {**state, "canvases": [canvas]}, canvas_id=canvas_id, brain_repo_hint=brain_repo_hint,
+                {**with_planners(state, canvas_id, own), "canvases": [canvas]}, canvas_id=canvas_id,
+                brain_repo_hint=brain_repo_hint,
             )
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             uncompiled.append(f"{canvas.get('id') if isinstance(canvas, dict) else canvas!r}: {exc!r}")
@@ -185,32 +233,37 @@ def _publish_canvas_policies(
             sched.set_topology_policy(project_id, revoked_policy(project_id, current))
     if only_project_id is None:
         # A planner on another computer that is on no canvas any more keeps nothing, not even its token.
-        sched.sync_brain_projects({**dict.fromkeys(sched.joined_brains(), []), **brain_projects_from_canvases(state)})
+        sched.sync_brain_projects({
+            **dict.fromkeys(sched.joined_brains(), []), **brain_projects_from_canvases(state, sched.canvas_planners()),
+        })
     return published
 
 
-def brain_projects_from_canvases(state: dict[str, Any], extra: dict[str, str] | None = None) -> dict[str, list[str]]:
-    """Each activated Brain's projects: the projects governed by a canvas where its agent is a Brain (F61).
+def brain_projects_from_canvases(
+    state: dict[str, Any], own: dict[tuple[str, str], str], extra: dict[str, str] | None = None,
+) -> dict[str, list[str]]:
+    """Each activated Brain's projects: the projects governed by a canvas where it plans (F61, F111).
 
-    Brains are the agents' `brain_id`s (set when Studio activates them) plus `extra` (Brain ID -> agent ID, for an
-    activation not yet saved on the agent). The topology policy already lets the Brain on a canvas dispatch for the
-    projects that canvas governs; this gives its Broker identity the same projects. A project on one of its canvases
-    that another canvas governs is not its project.
+    Brains are those of the canvases (`own`: `sched.canvas_planners()`) and the agents' shared `brain_id`s, or `extra`
+    (Brain ID -> agent ID) for a shared one whose activation is not yet saved on the agent. The topology policy already
+    lets the Brain on a canvas dispatch for the projects that canvas governs; this gives its Broker identity the same
+    projects. A project on one of its canvases that another canvas governs is not its project.
     """
     agents = {agent["id"]: agent for agent in state.get("inventory", {}).get("agents", [])}
-    owners = [(str(agent["brain_id"]), agent_id) for agent_id, agent in agents.items() if agent.get("brain_id")]
-    owners += list((extra or {}).items())
+    shared = {agent_id: brain_id for brain_id, agent_id in (extra or {}).items() if brain_id not in own.values()}
     governing = resolve_project_canvases(state)
-    projects: dict[str, set[str]] = {}
-    for brain_id, agent_id in owners:
-        agent = agents.get(agent_id)
-        if agent is None:
-            continue
-        covered = projects.setdefault(brain_id, set())
+    projects: dict[str, set[str]] = {brain_id: set() for brain_id in own.values()}
+    projects.update({str(agent["brain_id"]): set() for agent in agents.values() if agent.get("brain_id")})
+    projects.update({brain_id: set() for agent_id, brain_id in shared.items() if agent_id in agents})
+    for agent_id, agent in agents.items():
+        if agent_id in shared:
+            agent = {**agent, "brain_id": shared[agent_id]}
         for canvas in state.get("canvases") or []:
             placed = any(card.get("kind") == "agent" and card.get("entity_id") == agent_id for card in canvas.get("cards", []))
-            if placed and is_brain_agent(agent, canvas, set(agents)):
-                covered.update(project_id for project_id, governed_by in governing.items() if governed_by == canvas.get("id"))
+            brain_id = planner_on(agent, canvas.get("id"), own)
+            if placed and brain_id and is_brain_agent(agent, canvas, set(agents)):
+                projects.setdefault(brain_id, set()).update(
+                    project_id for project_id, governed_by in governing.items() if governed_by == canvas.get("id"))
     return {brain_id: sorted(project_ids) for brain_id, project_ids in projects.items()}
 
 
@@ -489,12 +542,17 @@ def planner_refusal(node: dict[str, Any] | None, executor_type: str, *, here: bo
 def queue_brain_activation(
     store: StudioStore, sched: BrokerScheduler, *, brain_id: str, name: str, node_id: str, agent_id: str | None,
     project_ids: list[str], broker_url: str, cli_type: str, scope: str, project_dir: str | None,
+    canvas_id: str | None = None, only_these: bool = False,
 ) -> dict[str, Any]:
     """Issue the Brain's own token and have the Worker register and test its MCP server (F2). The token travels inside
-    the diagnostic and is not in the returned view. Raises StateConflictError or ValueError."""
+    the diagnostic and is not in the returned view. `canvas_id`: it plans on that canvas only (F111). `only_these`: its
+    projects are `project_ids` whatever the canvases say. Raises StateConflictError or ValueError."""
     token, created = sched.issue_brain_token(brain_id, name[:80], project_ids)
-    # F61: once its agent is a Brain on a canvas, the Brain covers the projects of all those canvases.
-    covered = brain_projects_from_canvases(store.get_state(), {brain_id: agent_id}).get(brain_id) if agent_id else None
+    sched.bind_planner(brain_id, agent_id, canvas_id)
+    # F61: once its agent is a Brain on a canvas, the Brain covers the projects of the canvases it plans on.
+    covered = brain_projects_from_canvases(
+        store.get_state(), sched.canvas_planners(), {brain_id: agent_id},
+    ).get(brain_id) if agent_id and not only_these else None
     if covered:
         project_ids = sched.sync_brain_projects({brain_id: covered}).get(brain_id, project_ids)
     diag = sched.enqueue_node_diagnostic(

@@ -279,7 +279,7 @@ class Example:
         for agent_id in agents:
             sched.delete_node_executor(record["node_id"], agent_id)
         with sched.storage.transaction() as conn:
-            conn.execute("DELETE FROM brain_instructions WHERE agent_id = ?", (record["planner"],))
+            conn.execute("DELETE FROM brain_instructions WHERE brain_id = ?", (record["planner"],))
             conn.execute("DELETE FROM brains WHERE brain_id = ?", (record["planner"],))
             conn.execute("DELETE FROM deleted_projects WHERE project_id = ?", (project_id,))  # no Worker has its files, and no ID is made twice
             conn.execute("DELETE FROM broker_meta WHERE key = ?", (f"source_import:{record['job_id']}",))

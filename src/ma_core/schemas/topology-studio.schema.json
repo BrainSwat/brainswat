@@ -423,6 +423,10 @@
                 "maxLength": 4000,
                 "default": "",
                 "description": "当前画布专属的附加/覆写 Prompt 片段。"
+              },
+              "base_prompt": {
+                "type": "string",
+                "description": "The agent's built-in prompt on this canvas, where the operator rewrote it. Empty: the agent's own."
               }
             }
           }

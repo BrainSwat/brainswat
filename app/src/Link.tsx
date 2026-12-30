@@ -73,7 +73,7 @@ export function useWires({ board, desk, lines, box, view, area, phone, planners,
   const knot = useRef<HTMLElement>(null);
   const pressed = useRef<{ x: number; y: number; id: number; far: boolean } | null>(null);
   const begun = useRef<{ x: number; y: number } | null>(null); // where a press began that may be a click on a line
-  const entity = (id: string) => entityOf(desk.ws.state, id);
+  const entity = (id: string) => desk.entities.find((e) => e.id === id) ?? entityOf(desk.ws.state, id);
   const project = desk.projectId;
   const world = (e: { clientX: number; clientY: number }) => { const r = area.current!.getBoundingClientRect(); return { x: (e.clientX - r.left - view.x) / view.k, y: (e.clientY - r.top - view.y) / view.k }; };
 

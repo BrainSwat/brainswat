@@ -216,8 +216,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "This is a home folder or a whole drive, not one project. Choose the folder inside it that holds the code.",
     ),
     "import.keys": (
-        "这个文件夹里有密钥文件：{names}",
-        "This folder holds key files: {names}",
+        "这个文件夹里有密钥或 .env 文件：{names}",
+        "This folder holds key or .env files: {names}",
     ),
     "import.several": (
         "这个文件夹里有 {count} 个 Git 仓库。",
@@ -598,6 +598,14 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "brain.waits_for_import": (
         "在等项目的代码，到了就开始", "Waiting for the project's code; it begins when that is here",
     ),
+    "brain.waits_for_place": (
+        "同一个账号已在规划 {count} 个项目，做完一个就轮到它",
+        "Its account plans in {count} projects already; its turn comes when one is done",
+    ),
+    "brain.waits_for_quota": (
+        "这个账号的额度用完了，{at}（UTC）后自动继续",
+        "This account's quota is used up; it continues by itself after {at} UTC",
+    ),
     "brain.turn_stopped": ("你让它停下了", "You stopped it"),
     "brain.file_missing": (
         "⚠️ 文件 {name} 没能送到规划者那里：{reason}", "⚠️ The file {name} did not reach the orchestrator: {reason}",
@@ -779,6 +787,12 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "项目代码里已经有 {path}，放不下勾选的同名技能。请给其中一个改名。",
         "The project's code already holds {path}, so the ticked skill of that name has no place. Rename one of them.",
     ),
+    "check.no_python": (
+        "这台电脑上没有装 Python，这条检查只能用 BrainSwat 自带的那个，里面没有 pytest，也装不进去。请先装 Python（python.org），"
+        "再重启 BrainSwat，然后重试这个任务。",
+        "No Python is installed on this computer, so the check ran with the one that comes with BrainSwat, which has no pytest "
+        "and cannot be given one. Install Python (python.org), restart BrainSwat, then retry the task.",
+    ),
     "check.no_pytest": (
         "这条检查用的 Python 里没有 pytest：{python}。两种办法：在终端里运行 \"{python}\" -m pip install pytest 给它装上；"
         "或者在项目的「设置」→「高级」→「开工前先准备环境」里填安装依赖的命令，之后的任务就用准备好的环境。",
@@ -787,6 +801,17 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "under \"Settings\" → \"Advanced\" → \"Prepare the environment first\": the tasks after that use that environment.",
     ),
     "skills.not_fetched": ("没有拿到勾选的技能：{error}", "The ticked skills could not be fetched: {error}"),
+    "agent.files_not_held": (
+        "这个项目里有文件会让 Agent 一启动就运行程序，要先收起来，但没有成功，所以没有启动它：{error}",
+        "This project has files that make the agent start programs at once. They could not be put away first, so it was "
+        "not started: {error}",
+    ),
+    "claude.project_sets": (
+        "这个项目的 .claude 设置里写了 {name}，它会换掉你自己的值，所以没有启动 Claude Code。从 .claude/settings.json 或 "
+        "settings.local.json 里删掉它再重试。",
+        "This project's .claude settings name {name}, which would replace your own value, so Claude Code was not started. "
+        "Remove it from .claude/settings.json or settings.local.json and try again.",
+    ),
     "skills.not_for": ("{agent} 用不了添加的技能。", "{agent} cannot use skills that you add."),
     "batch.no_base": (
         "没有记下这个项目的代码是从哪个版本来的，所以列不出这一批的改动。",
@@ -1057,6 +1082,9 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "请说明是哪个项目（需要 project_id）：Agent 能做到哪一步，每个项目分别设置",
         "Say which project (project_id is required): how much an agent may do is set for each project",
     ),
+    "agent.not_there": ("找不到 Agent '{agent}'，它的电脑可能还没连上", "Agent '{agent}' was not found; its computer may not be connected yet"),
+    "agent.no_such_model": ("{agent} 没有模型 '{model}'", "{agent} does not have the model '{model}'"),
+    "agent.no_such_effort": ("没有思考强度 '{effort}'", "There is no effort '{effort}'"),
     "permission.unknown_project": ("没有项目 '{project_id}'", "There is no project '{project_id}'"),
     "permission.not_waiting": ("这个任务已经不在等你同意了", "This task is not waiting for your permission any more"),
     "permission.at_ceiling": (
@@ -1297,8 +1325,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "It holds Git repositories ({count}: {names}). Their files came along, without history.",
     ),
     "places.keys": (
-        "里面有密钥文件（{names}）。它们会留在原处，不带进项目。",
-        "It holds key files ({names}). They stay where they are and out of the project.",
+        "里面有密钥或 .env 文件（{names}）。它们会留在原处，不带进项目。",
+        "It holds key or .env files ({names}). They stay where they are and out of the project.",
     ),
     "places.invalid_address": (
         "请填写 https:// 开头的 Git 地址，或这台电脑上文件夹的完整路径。不支持 SSH 地址。",
@@ -1331,6 +1359,9 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "This computer's Git settings (url.<base>.insteadOf) send {host} to another protocol. Remove that setting.",
     ),
     # --- The Node.js of the agents that come from npm (ma_worker/discovery.py, private_node.py) ---
+    "node.at_once": (
+        "同时做几个任务：填 1 到 {most} 之间的整数", "Tasks at the same time: a whole number from 1 to {most}",
+    ),
     "node.old": (
         "{agent} 需要 Node.js {wanted}，这台电脑上的是 {found}。点它的「安装」，BrainSwat 会给它配一份自己的 Node.js",
         "{agent} needs Node.js {wanted}; this computer has {found}. Press Install beside it: BrainSwat gets it a Node.js "

@@ -150,7 +150,7 @@ def test_effort_is_set_only_when_the_model_offers_it_and_never_fails_a_task(
     adapter = make({"efforts": {GLM: ["low", "high"]}, **scenario}, model_hint=model, reasoning_effort=card)
 
     async def run():
-        handle = await adapter.start(replace(invocation, reasoning_effort=task))
+        handle = await adapter.start(replace(invocation, reasoning_effort=task or None))
         return await run_round(adapter, handle), await adapter.collect_summary(handle)
 
     events, summary = asyncio.run(run())

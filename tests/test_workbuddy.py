@@ -287,7 +287,7 @@ async def test_a_task_is_done_with_its_model_effort_and_tokens(installed, task):
     assert handle.backend_ref["usage"] == {
         "input_tokens": 1200, "cache_read_tokens": 1800, "output_tokens": 60, "num_turns": 1}
     started = said()[0]
-    assert started["started"] == ["--acp"]
+    assert started["started"] == ["--acp", "--setting-sources", "user"]  # B247
     assert {key: started["env"][key] for key in workbuddy.RUN_ENV} == dict.fromkeys(workbuddy.RUN_ENV, "1")
     assert [s["name"] for s in said("session/new")[0]["params"]["mcpServers"]] == ["ma-env"]
     # The user's own default mode does not decide whether it asks.

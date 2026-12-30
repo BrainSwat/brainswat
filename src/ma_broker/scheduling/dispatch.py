@@ -21,6 +21,7 @@ from ma_broker.scheduling.common import (
 )
 from ma_broker.scheduling.progress import PROGRESS_STATUSES, progress_view, sanitize_progress, stall_warn_sec
 from ma_broker.scheduling.recovery import must_stay_clean, task_timeout
+from ma_broker.scheduling.agent_settings import PROJECT_MODEL_CAPABILITY, run_choice, with_settings
 from ma_broker.scheduling.task_effort import TASK_MODEL_CAPABILITY, choose_effort
 from ma_broker.scheduling.task_permission import (
     ANSWERABLE, NO_REGISTRATION, WORKER_OUTDATED, is_outdated, put_level,
@@ -253,7 +254,8 @@ class DispatchMixin:
         self, include_offline: bool = False, *, stale_after_sec: float = _WORKER_STALE_AFTER_SEC,
         project_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """With `project_id`, each executor carries its `ceiling` in that project; without one there is none to name."""
+        """With `project_id`, each executor carries its `ceiling`, its model and its effort in that project; without one
+        there is no ceiling to name, and the other two are the agent's own."""
         rows = self.storage.query_all(
             "SELECT w.*, a.retired_at, EXISTS(SELECT 1 FROM leases l WHERE l.node_id = w.node_id AND l.status = 'ACTIVE')"
             " AS has_active_lease FROM worker_nodes w LEFT JOIN node_admin a ON a.node_id = w.node_id"
@@ -285,7 +287,8 @@ class DispatchMixin:
                 ]
             executors = [
                 {
-                    **ex, **shared.get((r["node_id"], ex.get("agent_id")), {}),
+                    **(with_settings(ex, self.agent_settings(ex.get("agent_id"), project_id)) if project_id else ex),
+                    **shared.get((r["node_id"], ex.get("agent_id")), {}),
                     **({"ceiling": self.agent_ceiling(ex.get("agent_id"), project_id)} if project_id else {}),
                 }
                 for ex in executors
@@ -1042,10 +1045,13 @@ class DispatchMixin:
                     pack["allowed_paths"] = source_allowed_paths(pack.get("allowed_paths") or [], folders)
                     pack["forbidden_paths"] = [*(pack.get("forbidden_paths") or []), *source_forbidden_paths(folders)]
                 # The Worker gets the effort beside the spec: one that predates the field would refuse the spec.
-                model_choice = choose_effort(
-                    spec.pop("reasoning_effort", ""), card_effort=card_efforts.get(row["target_agent"], ""),
-                    supported=supports_model_choice,
+                settings = self.agent_settings(row["target_agent"], row["project_id"], conn)
+                lowered = choose_effort(
+                    spec.pop("reasoning_effort", ""),
+                    card_effort=settings["effort"] if settings else card_efforts.get(row["target_agent"], ""),
+                    supported=supports_model_choice, offered=with_settings(executor, settings).get("effort_levels"),
                 )
+                model_choice = run_choice(settings, lowered, supported=PROJECT_MODEL_CAPABILITY in capabilities)
                 if model_choice:
                     conn.execute(
                         "UPDATE attempts SET model_choice_json = ? WHERE attempt_id = ?",
@@ -1085,7 +1091,7 @@ class DispatchMixin:
                         **({"source_folders": folders} if folders else {}),  # older Workers ignore it
                         **({"other_branch": {key: other_branch[key] for key in ("name", "commit")}} if other_branch else {}),
                         **({"skills": skills} if skills else {}),
-                        **({"model_choice": model_choice} if model_choice and "not_applied" not in model_choice else {}),
+                        **({"model_choice": model_choice} if model_choice and "reasoning_effort" in model_choice else {}),
                         **({"permission": {"level": level}} if "not_applied" not in permission else {}),
                     }
                 )

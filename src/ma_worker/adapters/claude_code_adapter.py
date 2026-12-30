@@ -52,7 +52,7 @@ from ma_worker.adapters.base import (
     writable_dirs,
 )
 from ma_worker.balance import LastBalance, claude_code_key, read_key_balance
-from ma_worker.claude_provider import run_env
+from ma_worker.claude_provider import held_env, run_env, with_host_switch
 from ma_worker.discovery import discover_cli_models, discover_cli_version
 from ma_worker.harness import _SHELL_ASSIGNMENT, verification_command_segments
 from ma_worker.push_guard import numbered_git_settings
@@ -72,6 +72,11 @@ DEFAULT_ALLOWED_TOOLS = (
     "Bash(python -m pytest:*)", "Bash(python3 -m pytest:*)", "Bash(pytest:*)",
 )
 WEB_TOOLS = ("WebFetch", "WebSearch")
+# Settings that name a program for the CLI to run by itself; a run leaves the user settings out, so only the repository's
+# could be there.
+REPOSITORY_PROGRAMS = (
+    "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper", "proxyAuthHelper",
+)
 # Beside the default list at `edit_net` where commands run without a sandbox and only the listed ones run at all.
 PACKAGE_MANAGER_TOOLS = tuple(f"Bash({name}:*)" for name in (
     "npm", "npx", "pnpm", "yarn", "uv", "uvx", "pip", "pip3", "python -m pip", "python3 -m pip", "poetry", "cargo",
@@ -480,7 +485,7 @@ class ClaudeCodeCliAdapter(ExecutorAdapter):
             env |= package_cache_env(invocation)
             if invocation.push_guard:  # its sandbox drops the other form
                 env |= numbered_git_settings(env, invocation.push_guard)
-        return {**env, **run_env()}
+        return with_host_switch({**env, **run_env()})
 
     def _confined(self, invocation: ExecutionInvocation) -> bool:
         """Whether this run's commands go through the OS sandbox. Until a probe has said that there is none they do:
@@ -490,6 +495,8 @@ class ClaudeCodeCliAdapter(ExecutorAdapter):
     def _run_settings(self, invocation: ExecutionInvocation) -> dict[str, Any]:
         """The `--settings` that hold a run's level; they win over the repository's own `.claude/settings.json`."""
         settings: dict[str, Any] = {}
+        if held := held_env(invocation.worktree_path, self._launch_env(invocation)):
+            settings["env"] = held
         if invocation.permission_level in (EDIT, EDIT_NET):
             settings["permissions"] = {"blockWritesOutsideWorkingDirectories": True}
         if invocation.permission_level == EDIT:
@@ -497,9 +504,10 @@ class ClaudeCodeCliAdapter(ExecutorAdapter):
             settings["permissions"]["deny"] = list(WEB_TOOLS)
         if invocation.skills_dir:
             settings |= CLAUDE_SETTINGS
-        if invocation.permission_level == READ or self._confined(invocation):
-            # The CLI starts these programs of the repository itself, outside the sandbox and the tool rules.
-            settings |= {"disableAllHooks": True, "apiKeyHelper": ""}
+        if invocation.permission_level != FULL:
+            # The CLI starts these programs of the repository itself, outside the sandbox and the tool rules. Also where
+            # there is no sandbox (B249): the user allowed what the agent does, not what the project brings along.
+            settings |= {"disableAllHooks": True, **dict.fromkeys(REPOSITORY_PROGRAMS, "")}
         if self._confined(invocation):
             network = invocation.permission_level == EDIT_NET
             git_data = git_common_dir(invocation.worktree_path)
@@ -520,8 +528,8 @@ class ClaudeCodeCliAdapter(ExecutorAdapter):
             exe, "-p", "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config", "--setting-sources", "project,local",
         ]
-        if self.model_hint:
-            cmd.extend(["--model", self.model_hint])
+        if model := self.model_for(invocation):
+            cmd.extend(["--model", model])
         if effort := self.effort_for(invocation):
             cmd.extend(["--effort", effort])
         if invocation.resume_session_id:
@@ -586,9 +594,13 @@ class ClaudeCodeCliAdapter(ExecutorAdapter):
                 await asyncio.to_thread(remove_placeholders, invocation.worktree_path)
                 if not invocation.resume_session_id:
                     prompt += SANDBOX_NOTE
+        try:
+            command = self.build_command(invocation)
+        except ValueError as exc:  # what the project's settings ask for
+            raise ExecutorEnvironmentError(str(exc)) from exc
         with executor_launch("Claude Code"):
             managed = await spawn_managed_process(
-                self.build_command(invocation), cwd=invocation.worktree_path,
+                command, cwd=invocation.worktree_path,
                 env=self._launch_env(invocation), stdin_pipe=True,
             )
         try:

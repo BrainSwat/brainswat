@@ -33,6 +33,7 @@ from ma_core.version import build_id, package_version, version_status
 DIAGNOSTIC_REDISPATCH_SEC = 600
 DIAGNOSTIC_MAX_DISPATCHES = 3
 CANCELLED_LEASES_SHOWN_SEC = 600
+MOST_AT_ONCE = 16  # tasks of one agent; the schema of a Worker's registration allows no more
 CLI_KINDS = ("install_cli", "update_cli")
 # Allow 600s for Node.js and the 900s installer, plus discovery and reporting. Never replay a potentially completed install.
 CLI_RESULT_TIMEOUT_SEC = 1800
@@ -368,7 +369,7 @@ class NodesMixin:
                 "executor_type": executor_type,
                 "adapter_mode": str(executor.get("adapter_mode") or ("mock" if executor_type == "mock" else "cli_exec")),
                 "binary": "claude" if executor_type == "claude_code" else executor_type,
-                "max_concurrency": max(1, min(int(executor.get("max_concurrency") or 1), 16)),
+                "max_concurrency": max(1, min(int(executor.get("max_concurrency") or 1), MOST_AT_ONCE)),
                 "enabled": True,
             }
             conn.execute(
@@ -414,6 +415,10 @@ class NodesMixin:
         elif raw_effort not in ("", "low", "medium", "high", "xhigh", "max", "ultra"):
             raw_effort = raw_effort if (executor_type, raw_effort) == ("dsh", "off") else ""
 
+        at_once = executor_cfg.get("max_concurrency", 1)
+        if not re.fullmatch(r"\d{1,3}", str(at_once)) or not 1 <= int(at_once) <= MOST_AT_ONCE:
+            raise ValueError(tr("node.at_once", most=MOST_AT_ONCE))
+
         normalized: dict[str, Any] = {
             "agent_id": agent_id,
             "executor_type": executor_type,
@@ -427,7 +432,7 @@ class NodesMixin:
             ),
             "model_hint": str(executor_cfg.get("model_hint") or "").strip(),
             "reasoning_effort": raw_effort,
-            "max_concurrency": max(1, min(int(executor_cfg.get("max_concurrency", 1)), 16)),
+            "max_concurrency": int(at_once),
             "enabled": bool(executor_cfg.get("enabled", True)),
         }
         if executor_cfg.get("command_template"):
@@ -533,6 +538,8 @@ class NodesMixin:
             conn.execute(
                 "DELETE FROM executor_recovery WHERE node_id = ? AND agent_id = ?", (node_id, agent_id),
             )
+            if not conn.execute("SELECT 1 FROM node_executor_configs WHERE agent_id = ? LIMIT 1", (agent_id,)).fetchone():
+                conn.execute("DELETE FROM agent_project_settings WHERE agent_id = ?", (agent_id,))  # a new one may get its ID
             # Removing the last executor must not turn the node back to its local config.
             self._mark_node_admin_in_tx(conn, node_id, managed=True)
             stranded = self._stranded_task_ids_in_tx(conn, agent_id)
@@ -829,6 +836,7 @@ class NodesMixin:
             "stopped_turns": self.stopped_turns(node_id),
             # The git gateway passes on what git writes as it comes: a silent line is a broken one (`stall_sec`).
             "git_progress": True,
+            "models_in_use": {agent_id: models for agent_id in sorted(local_agent_ids) if (models := self.models_in_use(agent_id))},
             # So that a stopped agent ends with the next poll; its next heartbeat would tell the Worker much later.
             "cancelled_leases": [row["lease_id"] for row in self.storage.query_all(
                 "SELECT lease_id FROM leases WHERE node_id = ? AND status = 'CANCELLED' AND last_heartbeat_at > ?",

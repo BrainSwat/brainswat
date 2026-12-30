@@ -805,6 +805,22 @@ async def test_a_write_back_that_was_cut_off_is_finished_by_a_retry(world):
     assert scan(places["docs"]) == {"a.md": b"one\r\n", "new.md": b"docs\n"}
 
 
+async def test_a_key_file_the_user_filled_in_neither_stops_a_delivery_nor_is_replaced(world):
+    places = three(world)
+    secret = places["docs"] / ".env"
+    world.work("Work", {"docs/.env": "KEY=\n"})
+    assert (await world.deliver())["status"] == "DELIVERED" and secret.read_bytes() == b"KEY=\n"
+    secret.write_bytes(b"KEY=real\n")
+    world.work("More", {"docs/new.md": "docs\n"})
+    view = await world.deliver("k2")
+    assert view["status"] == "DELIVERED", view
+    assert secret.read_bytes() == b"KEY=real\n" and (places["docs"] / "new.md").read_bytes() == b"docs\n"
+    world.work("The key file", {"docs/.env": "KEY=\nMORE=\n"})
+    view = await world.deliver("k3")
+    assert view["status"] == "FAILED" and "in the way of its files: .env" in view["message"], view
+    assert secret.read_bytes() == b"KEY=real\n"
+
+
 async def test_a_folder_edited_after_the_pushes_is_not_overwritten(world):
     places = three(world)
     world.work("Work", CHANGE)

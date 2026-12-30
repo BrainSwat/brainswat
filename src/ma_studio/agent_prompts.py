@@ -141,7 +141,10 @@ def agent_prompt(agent: dict[str, Any], canvas: dict[str, Any] | None, agent_ids
     """Empty means follow the canvas role. Reviewer is a selectable worker preset, not a canvas role."""
     from ma_studio.sync_engine import is_brain_agent
 
+    card = next((card for card in (canvas or {}).get("cards") or [] if card.get("entity_id") == agent.get("id")), {})
     text = agent.get("base_prompt") or ""
+    if not stored:  # what is written on its card goes first
+        text = card.get("base_prompt") or text
     provider = (agent.get("provider") or {}).get("type")
     role = "brain" if is_brain_agent(agent, canvas, agent_ids) else "executor"
     if text.strip() and not is_legacy_default_prompt(text):

@@ -23,6 +23,7 @@ from ma_core.security import NAMED_SECRET_PATTERNS
 from ma_core.task_scope import scope_matches
 from ma_git.commit_text import AUTHOR, commit_message
 from ma_git.git_http_gateway import configure_cross_platform_git_repo
+from ma_git.task_copy import make_safe
 from ma_git.transfer import TransferError, Watch, connection_lost, run_transfer
 
 
@@ -345,6 +346,8 @@ class WorktreeManager:
         if resume_from_local_attempt is not None:
             previous = self.short_worktree_path(project_id, task_id, resume_from_local_attempt)
             previous_branch = f"agent/{project_id}/{task_id}/{agent_id}-a{resume_from_local_attempt}"
+            if previous.is_dir() and not previous.is_symlink():  # its Worker may have ended before the agent did
+                make_safe(base_dir, previous)
             self._restore_local_changes(previous, wt_path, previous_branch)
         return wt_path, branch
 

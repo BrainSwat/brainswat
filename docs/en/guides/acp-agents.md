@@ -95,6 +95,7 @@ An agent you added earlier as `dsh --profile acp` keeps working. To change over,
 - **The task's code goes to the model service the agent is configured with**, so an ACP agent that was found takes no work until you add it.
 - When quota runs out, a read-only task such as a review is never passed on to an ACP agent by itself. You can still give it one.
 - **Effort depends on the model.** The card lists only the levels the chosen model offers and reads them again when you change the model; a model without levels shows no choice. "Default" leaves it to the agent's own configuration, for example `reasoningEffort` under a model's `options` in OpenCode. If a level turns out to be unavailable, the task runs with the default and its progress says so.
+- **OpenCode does not read a project's own configuration.** An `opencode.json` or `.opencode` in a project could send your key to another address, so they are left out. The project's `AGENTS.md` (`CLAUDE.md` where there is none) and its skills are read as usual. Set the MCP servers or the model you need in your own OpenCode configuration.
 - There is no quota data. Usage is what the protocol reports, and empty when the agent reports none.
 - To troubleshoot, set `MA_ACP_RECORD=1` on the Worker: each session's raw protocol traffic is written to the Worker's local folder. The fields of an entry in the settings file are in [Commands and options](../reference/cli.md#an-acp-agent-in-the-workers-settings).
 

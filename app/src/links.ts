@@ -1,6 +1,6 @@
 // The lines of a project's canvas as data: who may do what. No React.
 import { pointOn, type Box } from "./sequence";
-import type { Canvas, Edge, Entity, StudioState, Task } from "./types";
+import type { Brain, Canvas, Edge, Entity, StudioState, Task } from "./types";
 
 export function canvasOf(state: StudioState, projectId: string): Canvas | null {
   const holds = (canvas: Canvas) => canvas.cards.some(
@@ -16,6 +16,15 @@ export function entityOf(state: StudioState, id: string): Entity | undefined {
     if (found) return found;
   }
   return undefined;
+}
+
+/** The agent as it is on this canvas (F111): `brain_id` is the orchestrator it is there. The saved state names only one
+ *  that is the same on all its canvases. */
+export function onCanvas(entity: Entity, brains: Brain[], canvasId: string): Entity {
+  const own = brains.find((b) => b.canvas_id === canvasId && b.agent_id === entity.id && !b.revoked_at);
+  const elsewhere = !own && brains.some((b) => b.brain_id === entity.brain_id && b.canvas_id);
+  const brain_id = own?.brain_id ?? (elsewhere ? undefined : entity.brain_id);
+  return brain_id === entity.brain_id ? entity : { ...entity, brain_id };
 }
 
 export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");

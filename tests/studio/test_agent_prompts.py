@@ -189,13 +189,20 @@ class LegacyPromptTests(unittest.TestCase):
             self.assertIn(default_agent_prompt("executor", "codex"), compile_agent_prompt(loaded, "moved").markdown)
             self.assertEqual(agents["cc"]["base_prompt"], "")
             self.assertIn(default_agent_prompt("brain", "claude_code"), compile_agent_prompt(loaded, "cc").markdown)
-            self.assertEqual(agents["kept"]["base_prompt"], f"{LEGACY_ONE_LINER}\n- 只做前端。")
+            # b5.4: rewritten text belongs to the canvas; the agent keeps none, so that a new canvas starts afresh.
+            self.assertEqual(agents["kept"]["base_prompt"], "")
+            on_card = {c["entity_id"]: c.get("base_prompt", "") for c in loaded["canvases"][0]["cards"]}
+            self.assertEqual({k: v for k, v in on_card.items() if v}, {"kept": f"{LEGACY_ONE_LINER}\n- 只做前端。"})
+            self.assertIn("- 只做前端。", compile_agent_prompt(loaded, "kept").markdown)
+            loaded["canvases"].append({"id": "second", "name": "Second", "cards": [{"entity_id": "kept", "kind": "agent"}], "edges": []})
+            self.assertNotIn("- 只做前端。", compile_agent_prompt(loaded, "kept", "second").markdown)
+            loaded["canvases"].pop()
             self.assertEqual(loaded["inventory"]["projects"][0]["base_prompt"], "")
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), loaded)
             self.assertFalse(upgrade_legacy_prompts(copy.deepcopy(loaded)))
             saved = StudioStore(path).replace_state(loaded)
             self.assertEqual(StudioStore(path).get_state(), saved)
-            self.assertEqual(saved["inventory"]["agents"][2]["base_prompt"], agents["kept"]["base_prompt"])
+            self.assertIn("- 只做前端。", saved["canvases"][0]["cards"][2]["base_prompt"])
 
 
 if __name__ == "__main__":

@@ -319,6 +319,11 @@ _IN_HOME = {
 }
 
 
+def project_skill_folders(cli: str) -> tuple[str, ...]:
+    """Where in a project an agent looks for skills by itself."""
+    return _IN_PROJECT[cli]
+
+
 def finds(cli: str, folder: str, *, in_home: bool, planner: bool) -> bool | None:
     """Whether an agent finds the skills in `folder` by itself; None where that was not checked. A planner can be given
     tasks too, so what holds for either work counts for it."""

@@ -133,15 +133,3 @@ def claude_read_rule(root: Path) -> str:
     skill that asks for tools or hooks."""
     path = root.resolve().as_posix()
     return f"Read(//{path.replace(':', '', 1).lstrip('/')}/**)"
-
-
-def opencode_env(root: Path, given: str | None) -> dict[str, str]:
-    """`OPENCODE_CONFIG_CONTENT` with the set added to what the variable holds already."""
-    try:
-        config = json.loads(given) if given else {}
-    except ValueError:
-        config = {}
-    config = config if isinstance(config, dict) else {}
-    skills = config.get("skills") if isinstance(config.get("skills"), dict) else {}
-    paths = skills.get("paths") if isinstance(skills.get("paths"), list) else []
-    return {"OPENCODE_CONFIG_CONTENT": json.dumps({**config, "skills": {**skills, "paths": [*paths, str(root)]}})}

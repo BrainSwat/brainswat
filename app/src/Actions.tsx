@@ -177,10 +177,15 @@ export function pausedText(said: string | undefined): string {
   return failed ? T(`连续失败了 ${failed} 次`, `${failed} failures in a row`) : (said ?? "").replace(/^Circuit breaker OPEN for '[^']*': /, "");
 }
 
+/** By its id or by that of an orchestrator it is, here or in another project. */
+export function agentOf(desk: Desk, id: string | null | undefined): Entity | undefined {
+  const agent = desk.ws.brains.find((b) => b.brain_id === id)?.agent_id;
+  return id ? desk.entities.find((e) => (e.agent_id ?? e.id) === id || e.brain_id === id || e.id === agent) : undefined;
+}
 /** What draws the mark of an agent, by its id or by that of the orchestrator it is. */
 export function markOf(desk: Desk, id: string | null | undefined): { entity?: Entity; worker?: Worker } {
-  const entity = id ? desk.entities.find((e) => (e.agent_id ?? e.id) === id || e.brain_id === id) : undefined;
+  const entity = agentOf(desk, id);
   return { entity, worker: desk.ws.snap.workers.find((w) => w.agent_id === (entity ? entity.agent_id ?? entity.id : id)) };
 }
 export const agentName = (desk: Desk, id: string | null | undefined): string =>
-  (id && (desk.entities.find((e) => (e.agent_id ?? e.id) === id)?.name ?? entityOf(desk.ws.state, id)?.name)) || id || "";
+  (id && (agentOf(desk, id)?.name ?? entityOf(desk.ws.state, id)?.name)) || id || "";

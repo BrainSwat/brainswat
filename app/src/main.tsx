@@ -12,6 +12,7 @@ import "./controls.css";
 import "./app.css";
 import "./shell.css";
 import "./canvas.css";
+import "./list.css";
 import "./link.css";
 import "./chat.css";
 import "./sheet.css";

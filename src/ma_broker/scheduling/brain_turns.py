@@ -34,6 +34,7 @@ import json
 import re
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cached_property
@@ -57,10 +58,15 @@ from ma_core.usage import CONTEXT_DROP_RATIO, add_usage
 
 
 TURN_EXECUTORS = frozenset({"codex", "agy", "claude_code", "dsh"})
+# Their CLI keeps one registration of the planner's tools for the whole user account, so on one computer such an Agent is
+# one planner in all its projects (F111): a second one would take the first one's identity.
+ONE_PLANNER_EXECUTORS = frozenset({"agy"})
 BRAIN_TURN_TIMEOUT_SEC = 900
 # The lease outlives the Worker's own timeout by enough to report a killed turn before it is reclaimed.
 BRAIN_TURN_LEASE_GRACE_SEC = 120
 BRAIN_TURN_MAX_FAILURES = 3
+# F111: an Agent plans in several projects at once. Turns of one sign-in that may run together; the next one waits.
+PLANNER_TURNS_AT_ONCE = 3
 BRAIN_TURN_RETRY_BACKOFF_SEC = 60
 # A turn that ended on a used-up provider limit does not count as a failure: the Brain waits for the reset time the
 # provider named, else tries again after these delays, the last one repeated. Invariant 7: at most so many waits in a
@@ -668,7 +674,14 @@ class BrainTurnsMixin:
         started: list[dict[str, Any]] = []
         events: list[dict[str, Any]] = []
         quota_batches: list[_TurnQuotaRefresh] = []
-        for row in conn.execute(sql, params).fetchall():
+        sign_ins = self._sign_ins(conn)
+        running = Counter(
+            sign_ins[row["brain_id"]] for row in conn.execute(
+                "SELECT brain_id FROM brains WHERE lease_holder IS NOT NULL AND lease_expires_at > ?", (now_ts,),
+            ) if row["brain_id"] in sign_ins
+        )
+        # Whoever waited longest first: with a limit, a fixed order would let the last ones wait for ever.
+        for row in conn.execute(sql + " ORDER BY COALESCE(turn_finished_at, 0), brain_id", params).fetchall():
             brain = dict(row)
             if brain["lease_holder"]:
                 if (brain["lease_expires_at"] or 0) > now_ts:
@@ -760,6 +773,18 @@ class BrainTurnsMixin:
                     (*holding, utc_now_iso(), brain["brain_id"], holding[0]),
                 )
                 continue
+            sign_in = sign_ins[brain["brain_id"]]
+            resume_at = self._quota_waits(now_ts, conn, sign_ins).get(brain["brain_id"])
+            if resume_at is not None or running[sign_in] >= PLANNER_TURNS_AT_ONCE:
+                if brain["driver_state"] == "IDLE":  # nothing failed here: what came stays queued
+                    waits = columns(msg("brain.waits_for_quota", at=_utc_minute(resume_at)) if resume_at is not None
+                                    else msg("brain.waits_for_place", count=PLANNER_TURNS_AT_ONCE))
+                    conn.execute(
+                        "UPDATE brains SET driver_detail = ?, driver_detail_i18n = ?, driver_updated_at = ?"
+                        " WHERE brain_id = ? AND driver_detail IS NOT ?",
+                        (*waits, utc_now_iso(), brain["brain_id"], waits[0]),
+                    )
+                continue
             refresh_event = next(
                 (event for event in shown if event["event_type"] in ("run.planning_requested", "brain.message")),
                 None,
@@ -781,6 +806,7 @@ class BrainTurnsMixin:
                         continue
             diag = self._start_brain_turn(conn, brain, shown, cursor, now_ts, events, conversation_id=conversation_id)
             started.append(diag)
+            running[sign_in] += 1
             events.append(self._emit_event(
                 conn=conn, event_type="brain.turn_started", severity="INFO", project_id="_global",
                 actor_kind="broker", actor_id="brain_turns",
@@ -788,6 +814,55 @@ class BrainTurnsMixin:
                 payload={"brain_id": brain["brain_id"], "diag_id": diag["diag_id"], "node_id": diag["node_id"]},
             ))
         return started, events, quota_batches
+
+    def _sign_ins(self, conn: Connection | None = None) -> dict[str, tuple[str, ...]]:
+        """The sign-in each managed planner works on: its Agent on its computer, or the account the operator marked
+        several Agents with (B76)."""
+        ask = conn.execute if conn is not None else self.storage.query_all
+        return {
+            row["brain_id"]: ("account", row["turn_executor"], row["account_label"]) if row["account_label"]
+            else ("agent", row["managed_node_id"] or "", row["agent"])
+            for row in ask(
+                "SELECT b.brain_id, b.turn_executor, b.managed_node_id, COALESCE(b.agent_id, b.brain_id) AS agent,"
+                " c.account_label FROM brains b LEFT JOIN node_executor_configs c"
+                " ON c.node_id = b.managed_node_id AND c.agent_id = COALESCE(b.agent_id, b.brain_id)"
+                " WHERE b.turn_executor IS NOT NULL"
+            )
+        }
+
+    def _quota_waits(
+        self, now_ts: float, conn: Connection | None = None, sign_ins: dict[str, tuple[str, ...]] | None = None,
+    ) -> dict[str, float]:
+        """Until when each planner waits because another one of its sign-in, with the same model, ran into the provider's
+        limit (F111). With another model it may have quota left, so it tries. Those that ran into it are not named."""
+        ask = conn.execute if conn is not None else self.storage.query_all
+        out = {
+            row["brain_id"]: row for row in ask(
+                "SELECT brain_id, agent_id, project_ids_json, quota_resume_at FROM brains WHERE managed = 1"
+                " AND revoked_at IS NULL AND turn_executor IS NOT NULL AND driver_state = 'FAILED' AND quota_resume_at > ?",
+                (now_ts,),
+            )
+        }
+        if not out:
+            return {}
+        sign_ins = sign_ins or self._sign_ins(conn)
+
+        def models(row: Any) -> set[str]:
+            agent = row["agent_id"] or row["brain_id"]
+            return {
+                (self.agent_settings(agent, project_id, conn) or {}).get("model") or ""
+                for project_id in self.storage.loads(row["project_ids_json"], []) or [None]
+            }
+
+        used_up = [(sign_ins.get(brain_id), models(row), row["quota_resume_at"]) for brain_id, row in out.items()]
+        waits: dict[str, float] = {}
+        for row in ask("SELECT brain_id, agent_id, project_ids_json FROM brains WHERE turn_executor IS NOT NULL"):
+            if row["brain_id"] in out:
+                continue
+            until = [at for sign_in, theirs, at in used_up if sign_in == sign_ins[row["brain_id"]] and theirs & models(row)]
+            if until:
+                waits[row["brain_id"]] = max(until)
+        return waits
 
     def _release_turns_of_restarted_worker(self, conn: Connection, node_id: str, now_ts: float) -> list[dict[str, Any]]:
         """Fail the turns that were handed to this node's previous Worker process (status RUNNING): that process is
@@ -878,6 +953,9 @@ class BrainTurnsMixin:
         )
         activation = self._brain_activation(brain["brain_id"]) or {}
         turn_project = self._turn_project_in_tx(conn, conversation_id, shown)
+        # Its model and effort are those of the project the turn is about; about several, those of the first event's.
+        about = turn_project or next((evt["project_id"] for evt in shown if evt.get("project_id") in project_ids), None)
+        settings = self.agent_settings(self._brain_agent_id(brain["brain_id"]), about, conn)
         payload = {
             "brain_id": brain["brain_id"], "cli": brain["turn_executor"], "workdir": brain["managed_workdir"],
             "session_id": session_id, "timeout_sec": BRAIN_TURN_TIMEOUT_SEC, "last_event_seq": cursor,
@@ -897,6 +975,7 @@ class BrainTurnsMixin:
             # The projects whose code copy the Worker reported as ready. A turn without this field started before the
             # upgrade that added it.
             "code_ready": {}, "code_missing": code_missing,
+            **({"model_choice": {"model": settings["model"], "reasoning_effort": settings["effort"]}} if settings else {}),
         }
         if CODE_COPY_CAPABILITY in capabilities:
             payload.update(code=code, project_ids=project_ids)
@@ -904,7 +983,7 @@ class BrainTurnsMixin:
             payload["code_wait"] = True
         if conversation_id is not None:
             # After a failed turn a picture is only named: a model that refuses it would fail every retry.
-            sees = not brain["turn_failures"] and self.planner_files(brain["brain_id"])["pictures"]
+            sees = not brain["turn_failures"] and self.planner_files(brain["brain_id"], turn_project)["pictures"]
             files = self._turn_files_in_tx(conn, conversation_id, fresh=session_id is None, sees=sees)
             if TURN_FILES_CAPABILITY in capabilities:
                 payload.update({"files": files} if files else {})
@@ -918,7 +997,7 @@ class BrainTurnsMixin:
         # Without it (a Worker older than B149, during an upgrade) the turn reviews as it did before.
         if REVIEW_FETCH_CAPABILITY in capabilities:
             payload["review"] = self._review_items_in_tx(conn, brain["brain_id"], project_ids)
-        agent_id = activation.get("agent_id") or brain["brain_id"]
+        agent_id = self._brain_agent_id(brain["brain_id"])
         if SKILLS_CAPABILITY in capabilities:
             payload["skills"] = self._skills_for_in_tx(conn, agent_id, [turn_project] if turn_project else project_ids)
         if brain_session != brain["session_id"]:

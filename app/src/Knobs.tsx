@@ -85,20 +85,19 @@ export function Plans({ entity, desk }: { entity: Entity; desk: Desk }) {
     {error && <p className="err" role="alert">{error}</p>}</>;
 }
 
-export function ModelBox({ entity, worker, desk }: { entity: Entity; worker?: Worker; desk: Desk }) {
-  const id = entity.agent_id ?? entity.id;
-  const { node, config } = configOf(id, worker, desk);
+/** The model and the effort an agent has in this project. In others it has its own. */
+export function ModelBox({ worker, desk }: { worker?: Worker; desk: Desk }) {
   const readings = useReadings(worker, true, desk);
   const { busy, act } = useAct();
-  if (!config) return <p className="h">{T("这个 Agent 的模型在它所在的电脑上设置。", "This agent's model is set on its own computer.")}</p>;
-  const change = (patch: Record<string, unknown>) => act(async () => { await api(`/api/live/nodes/${q(node!.node_id)}/executors`, "POST", { ...config, ...patch }); await desk.refresh(); });
-  const effort = config.reasoning_effort ?? "";
-  const stops = effortStops(worker, worker?.executor_type ?? config.executor_type, effort);
+  if (!worker) return <p className="h">{T("它的电脑连上以后，才能选模型。", "Its model can be chosen once its computer is connected.")}</p>;
+  const change = (patch: { model?: string; effort?: string }) => act(async () => { await api(`/api/live/agents/${q(worker.agent_id)}/settings?project_id=${q(desk.projectId)}`, "PUT", patch); await desk.refresh(); });
+  const effort = worker.reasoning_effort ?? "";
+  const stops = effortStops(worker, worker.executor_type, effort);
   return <div aria-busy={busy}>
-    <ModelSetting model={config.model_hint ?? ""} worker={worker} readings={readings} onSave={(model) => void change({ model_hint: model })} />
-    {stops.length > 0 && <Dial label={T("思考强度", "Effort")} stops={stops} value={effort} onPick={(v) => change({ reasoning_effort: v })}
+    <ModelSetting model={worker.model_hint ?? ""} worker={worker} readings={readings} onSave={(model) => void change({ model })} />
+    {stops.length > 0 && <Dial label={T("思考强度", "Effort")} stops={stops} value={effort} onPick={(v) => change({ effort: v })}
       rest={{ value: "", name: T("默认", "Default"), hint: T("用这个工具自己的强度。点或拖到一档就改用那一档。", "The tool's own effort. Click or drag to a stop to use that one.") }} />}
-    <p className="h">{worker && paysByUse(worker) ? T("越往右越仔细，也越花钱、越慢。", "Further right is more careful, costs more and takes longer. ") : T("越往右越仔细，也越费额度和时间。", "Further right is more careful and uses more quota and time. ")}{T("对用到它的所有项目生效。", "Applies to every project that uses it.")}</p>
+    <p className="h">{paysByUse(worker) ? T("越往右越仔细，也越花钱、越慢。", "Further right is more careful, costs more and takes longer. ") : T("越往右越仔细，也越费额度和时间。", "Further right is more careful and uses more quota and time. ")}{T("只在这个项目里生效。", "This project only.")}</p>
   </div>;
 }
 
@@ -117,14 +116,14 @@ export function Knobs({ entity, worker, desk }: { entity: Entity; worker?: Worke
   const may = levelOnCard(entity, worker, desk);
   const { node, config } = configOf(entity.agent_id ?? entity.id, worker, desk);
   const canPlan = plans || !worker || worker.executor_type in EFFORTS_OF || Boolean(elsewhere(node?.node_id, desk.ws.nodes)); // says why not
-  const model = config?.model_hint || worker?.model_hint; // what was chosen; its computer reports it a little later
-  const effort = config?.reasoning_effort ?? "";
+  const model = worker?.model_hint; // in this project
+  const effort = worker?.reasoning_effort ?? "";
   const stops = effortStops(worker, worker?.executor_type ?? config?.executor_type ?? "", effort);
   const face = [model ? modelName(model) : T("默认模型", "Default model"), effort && effortName(effort)].filter(Boolean).join(" · ");
   return <div className="knobs">
     {canPlan ? <Opens className={`does ${wait ? "wait" : ""}`} label={T("身份", "Role")} title={plans ? T("规划，也执行", "Plans and works") : T("只执行", "Works only")} face={<RoleMarks plans={plans} />}>{() => <><h3>{T("身份", "Role")}</h3><Plans entity={entity} desk={desk} /><Switch label={T("执行", "Works on tasks")} on disabled onPick={() => undefined} hint={T("改代码。每个 Agent 都能做。", "Changes the code. Every agent does.")} /></>}</Opens>
       : <span className="opens does fixed"><RoleMarks plans={false} /></span>}
     {may && <Opens className="may" label={T("权限", "Permission")} title={levelName(may)} face={<CeilingMark level={may} />}>{() => <CeilingDial agent={entity} desk={desk} />}</Opens>}
-    {(worker || config) && <Opens className="brainpower" label={T("模型和思考强度", "Model and effort")} title={face} face={<><Bars stops={stops} value={effort} /><span>{model ? modelName(model) : T("默认模型", "Default model")}</span></>}>{() => <ModelBox entity={entity} worker={worker} desk={desk} />}</Opens>}
+    {(worker || config) && <Opens className="brainpower" label={T("模型和思考强度", "Model and effort")} title={face} face={<><Bars stops={stops} value={effort} /><span>{model ? modelName(model) : T("默认模型", "Default model")}</span></>}>{() => <ModelBox worker={worker} desk={desk} />}</Opens>}
   </div>;
 }

@@ -28,7 +28,7 @@ function AddPhone({ onDone, account, first }: { onDone: () => void; account: str
   useEffect(() => { if (status && status !== "pending") { setState(status === "used" ? "used" : "over"); onDone(); } }, [status]);
   const make = () => void act(async () => { setCode(await api<Code>("/api/live/tailnet/phones/code", "POST")); setState("waiting"); });
   const waits = state === "waiting" && code;
-  return <><div className="scan">{waits ? <QrCode text={code.url} label={T("添加手机的二维码", "Code to add a phone")} /> : <span className="noqr"><Smartphone size={28} strokeWidth={1.4} aria-hidden="true" /></span>}<Can on /></div>
+  return <><div className="qrside">{waits ? <QrCode text={code.url} label={T("添加手机的二维码", "Code to add a phone")} /> : <span className="noqr"><Smartphone size={28} strokeWidth={1.4} aria-hidden="true" /></span>}<Can on /></div>
     {waits && <p className="h">{T(`用手机相机扫。只能用一次，${clock(new Date(code.expires_at * 1000).toISOString())} 前有效。别让别人扫。`, `Scan it with your phone's camera. It works once, until ${clock(new Date(code.expires_at * 1000).toISOString())}. Let nobody else scan it.`)}</p>}
     <p className="h">{T("手机上要先装 Tailscale（App Store 或 Google Play），", "Tailscale has to be on the phone first (App Store or Google Play), ")}{account ? T(`登录 ${account}。`, `signed in as ${account}.`) : T("登录和这台电脑一样的账号。", "signed in with the account of this computer.")}</p>
     {state === "used" && <div className="st ok" role="status"><i /><span>{T("手机已添加", "The phone was added")}</span></div>}
@@ -48,7 +48,7 @@ export function PhonesCard({ net: { doc, error, send, read } }: { net: ReturnTyp
   return <LinkCard {...card} on={phones.enabled && !say} state={there || phones.enabled ? <OnOff label={T("用手机打开", "Open on your phone")} on={phones.enabled} busy={busy} onPick={(enabled) => go("phones/enable", { enabled })} />
     : <span className="wants"><Dots />{T("先连 Tailscale", "Tailscale first")}</span>}>
     {phones.enabled && phones.entrance.state === "on" ? <AddPhone onDone={() => void read()} account={doc.tailscale.account} first={!phones.list.length} />
-      : <div className="scan shut"><span className="noqr"><Smartphone size={28} strokeWidth={1.4} aria-hidden="true" /></span><Can on={false} /></div>}
+      : <div className="qrside shut"><span className="noqr"><Smartphone size={28} strokeWidth={1.4} aria-hidden="true" /></span><Can on={false} /></div>}
     {say && (there || phones.enabled) && <><div className={`st ${say.tone}`} role="status"><i /><span>{say.text}</span></div>{say.todo && <p className="h">{say.todo}</p>}
       {say.allow && <button type="button" className="wide" disabled={busy} onClick={() => go("allow")}>{T("允许手机连上", "Let phones connect")}</button>}</>}
     {phones.list.length > 0 && <div>{phones.list.map((phone) => <div className="t tool pc" key={phone.id}><div><b>{phone.name}</b><small>{phone.last_seen_at ? T(`上次使用 ${clock(phone.last_seen_at)}`, `Last used ${clock(phone.last_seen_at)}`) : T("还没有用过", "Not used yet")}</small></div>

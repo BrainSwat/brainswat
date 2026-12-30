@@ -62,6 +62,9 @@ struct Shell {
     sign_in: CheckMenuItem<Wry>,
     check: MenuItem<Wry>,
     quit: MenuItem<Wry>,
+    /// The icon's menu, and what is in it only while the program waits to quit.
+    menu: Menu<Wry>,
+    halt: MenuItem<Wry>,
 }
 
 impl Shell {
@@ -367,6 +370,10 @@ fn set_waiting(app: &AppHandle, on: bool) {
     let shell = app.state::<Shell>();
     shell.waiting.store(on, Ordering::SeqCst);
     let _ = shell.quit.set_text(shell.say(if on { "stay" } else { "quit" }));
+    let _ = shell.menu.remove(&shell.halt); // fails when it is not there
+    if on {
+        let _ = shell.menu.insert(&shell.halt, shell.menu.items().map_or(0, |all| all.len().saturating_sub(1)));
+    }
     if let Some(tray) = app.tray_by_id("main") {
         let _ = tray.set_tooltip(Some(if on { format!("BrainSwat: {}", shell.say("waiting")) } else { "BrainSwat".into() }));
     }
@@ -537,6 +544,7 @@ fn main() {
             let sign_in = CheckMenuItem::with_id(app, "sign-in", say("sign_in"), true, words["sign_in"] == true, None::<&str>)?;
             let check = MenuItem::with_id(app, "check", say("check"), true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", say("quit"), true, None::<&str>)?;
+            let halt = MenuItem::with_id(app, "halt", say("quit_now"), true, None::<&str>)?;
             let line = PredefinedMenuItem::separator(app)?;
             // Neither starting at sign-in nor updates are there on macOS yet.
             let menu = if cfg!(target_os = "macos") {
@@ -567,6 +575,8 @@ fn main() {
                 sign_in,
                 check,
                 quit: quit_item,
+                menu: menu.clone(),
+                halt,
             });
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().unwrap().clone())
@@ -584,6 +594,11 @@ fn main() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => arrive(app, None, Vec::new()),
                     "quit" => quit(app.clone()),
+                    // What that does was said when the waiting was chosen.
+                    "halt" => {
+                        let app = app.clone();
+                        std::thread::spawn(move || end(&app));
+                    }
                     "check" => update(app.clone()),
                     "where" => page::ask_where(app.clone()),
                     "sign-in" => {

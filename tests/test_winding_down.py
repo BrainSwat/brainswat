@@ -56,6 +56,18 @@ async def test_work_under_way_ends_and_the_queue_waits_for_the_next_start(broker
     assert len(sched.claim_tasks(node_id=NODE, executor_ids=[WORKER])) == 1, "the operator changed their mind"
 
 
+async def test_stop_now_waits_for_nothing_more(broker):
+    """Pressed in the page: the program asks every few seconds whether it may end, and now it may."""
+    sched, client, _ = broker
+    sched.claim_tasks(node_id=NODE, executor_ids=[WORKER])
+    await client.post(f"{APP}/winding-down", json={"on": True})
+    assert (await client.get(APP)).json()["busy"] is True
+    state = (await client.post(f"{APP}/winding-down", json={"on": True, "now": True})).json()
+    assert (state["winding_down"], state["busy"], state["tasks"]) == (True, False, 1)
+    await client.post(f"{APP}/winding-down", json={"on": False})
+    assert (await client.get(APP)).json()["busy"] is True, "taken back, it counts again"
+
+
 async def test_landing_on_main_counts_as_work(broker):
     _, client, app = broker
     go_on = threading.Event()

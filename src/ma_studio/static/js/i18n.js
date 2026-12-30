@@ -2541,7 +2541,7 @@ const I18N_EXTRA_PAIRS = {
   "pd.preview.nested": ["跳过 {n} 个嵌套的 git 仓库：{list}。", "Skipping {n} nested git repositories: {list}."],
   "pd.preview.nestedGit": ["{n} 个子目录本身是独立的 git 仓库，这个提交里只有指向它们的链接，它们的文件不会导入：{list}。要导入其中的代码，单独导入那个目录。", "{n} subdirectories are git repositories of their own; this commit holds only links to them, so their files are not imported: {list}. To import that code, import the directory on its own."],
   "pd.preview.outsideLinks": ["跳过 {n} 个指向目录外的链接：{list}。", "Skipping {n} links that point outside the directory: {list}."],
-  "pd.preview.keyFiles": ["{n} 处密钥文件留在原处，不导入：{list}。", "{n} key files or folders stay where they are and are not imported: {list}."],
+  "pd.preview.keyFiles": ["{n} 处密钥或 .env 文件留在原处，不导入：{list}。", "{n} key files, .env files or folders of keys stay where they are and are not imported: {list}."],
   "pd.preview.largest": ["最大的文件：{list}。", "Largest files: {list}."],
   "pd.preview.file": ["{path}（{size}）", "{path} ({size})"],
   "pd.preview.limits": ["这台节点的上限：{files} 个文件、{size}。", "This node's limits: {files} files, {size}."],

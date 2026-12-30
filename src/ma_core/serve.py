@@ -155,9 +155,11 @@ def create_unified_app(
 
                 worker_thread = WorkerThread(daemon, name="ma-embedded-worker", on_end=_embedded_ended)
                 worker_thread.start()
+                dividing = asyncio.create_task(fastapi_app.state.divide_planners())
                 try:
                     yield
                 finally:
+                    dividing.cancel()
                     await fastapi_app.state.sign_ins.close()  # no CLI waits for its sign-in without a server
                     worker_thread.stop()
                     await asyncio.to_thread(worker_thread.join, 15)

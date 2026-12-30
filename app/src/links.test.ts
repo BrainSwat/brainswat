@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import { drop, edgeOf, joint, link, nearest, pairs, pullPath, relink, stranded, unlink } from "./links";
-import type { Edge, Entity, StudioState, Task } from "./types";
+import { drop, edgeOf, joint, link, nearest, onCanvas, pairs, pullPath, relink, stranded, unlink } from "./links";
+import type { Brain, Edge, Entity, StudioState, Task } from "./types";
 
 const state = () => ({ inventory: { agents: [], envs: [], projects: [{ id: "dir", kind: "project", name: "shop", project_id: "shop" }] }, project_canvas: { shop: "c" },
   canvases: [{ id: "c", name: "shop", cards: ["brain", "hand", "dir"].map((id) => ({ entity_id: id, kind: id === "dir" ? "project" : "agent", x: 0, y: 0 })), edges: [] }] }) as unknown as StudioState;
@@ -69,4 +69,13 @@ it("the line that is pulled leaves the card where the pointer is, and a click fi
   expect(pullPath(b, { x: 50, y: -90 })).toMatch(/^M50 0C/);
   expect(nearest("M0 0C50 0 50 0 100 0", { x: 100, y: 9 })).toBe(1);
   expect(nearest("M0 0C50 0 50 0 100 0", { x: 50, y: 9 })).toBe(0.5);
+});
+
+it("an agent is the orchestrator of the canvas it is on, unless it is a single one for all (F111)", () => {
+  const agent = { id: "codex", kind: "agent", name: "Codex", brain_id: "codex" } as Entity;
+  const brain = (brain_id: string, canvas_id: string | null, revoked_at: string | null = null) => ({ brain_id, agent_id: "codex", canvas_id, revoked_at }) as Brain;
+  const brains = [brain("codex", "one"), brain("codex-b2", "two"), brain("codex-b3", "three", "2026-12-29T00:00:00Z")];
+  expect(["one", "two", "three"].map((canvas) => onCanvas(agent, brains, canvas).brain_id)).toEqual(["codex", "codex-b2", undefined]);
+  expect(onCanvas(agent, brains, "one")).toBe(agent); // nothing to draw again
+  expect(onCanvas(agent, [brain("codex", null)], "two")).toBe(agent);
 });

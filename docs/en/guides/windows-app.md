@@ -86,7 +86,7 @@ A right-click on the icon has:
 
 If work is going on when you quit, you choose:
 
-- **"Quit when done"** finishes the tasks at work and starts no new ones. Until then the menu has "Keep running".
+- **"Quit when done"** finishes the tasks at work and starts no new ones. Until then the menu and the top of the window have "Keep running" and "Stop now".
 - **"Stop now"** ends them. They run again next time, which uses up one of their retries.
 
 ## Notifications

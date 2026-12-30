@@ -205,15 +205,21 @@ class ConversationsMixin:
         conversation_id, before = row["conversation_id"], row["brain_id"]
         gone = self._check_planner_change_in_tx(conn, row, brain_id)
         taken = self._take_batch_over_in_tx(conn, row, brain_id) if gone else []
-        kept = self._agents_kept(row, brain_id)
+        return [*taken, self._conversation_event(
+            conn, PLANNER_CHANGED, row["project_id"], conversation_id, brain_id, {"previous_brain_id": before},
+        ), *self._give_conversation_in_tx(conn, row, brain_id, agents=self._agents_kept(row, brain_id))]
+
+    def _give_conversation_in_tx(
+        self, conn: Connection, row: Any, brain_id: str, *, agents: list[str] | None,
+    ) -> list[dict[str, Any]]:
+        """The conversation is `brain_id`'s from here on, with what the planner before it never read and a new session."""
+        conversation_id, before = row["conversation_id"], row["brain_id"]
         conn.execute(
             "UPDATE conversations SET brain_id = ?, session_id = NULL, instructions_hash = NULL, context_tokens = NULL, stops_json = NULL,"
             " allowed_agents_json = ? WHERE conversation_id = ?",
-            (brain_id, self.storage.dumps(kept) if kept else None, conversation_id),
+            (brain_id, self.storage.dumps(agents) if agents else None, conversation_id),
         )
-        events = [*taken, self._conversation_event(
-            conn, PLANNER_CHANGED, row["project_id"], conversation_id, brain_id, {"previous_brain_id": before},
-        )]
+        events = []
         held = self._take_held_in_tx(conn, before, conversation_id)
         unread = conn.execute(
             "SELECT m.* FROM events e JOIN brain_messages m ON m.message_id = json_extract(e.event_json, '$.payload.message_id')"

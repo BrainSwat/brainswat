@@ -198,10 +198,17 @@ async def test_a_canvas_that_does_not_govern_a_project_keeps_it_out_of_the_brain
     duty_lines = [line for line in first.splitlines() if line.startswith("- ") and len(line) > 200]
     assert duty_lines and not [line for line in duty_lines if line in second]
 
+    # Rewritten on one canvas, the role text is another one there and is written out.
+    rewritten = store.get_state()
+    next(c for c in rewritten["canvases"][1]["cards"] if c["entity_id"] == AGENT)["base_prompt"] = "Plan the copy in small steps."
+    first, second = compile_brain_instructions(rewritten, AGENT).markdown.split("## Multi-Agent Topology (canvas: Copy)")
+    assert "Plan before dispatching" in first and "Plan the copy in small steps." not in first
+    assert "Plan the copy in small steps." in second and "(Your role text is in" not in second
+
     # A Brain placed only on the copy does not get the project the original governs.
     only_on_copy = store.get_state()
     only_on_copy["canvases"][0]["cards"] = [c for c in only_on_copy["canvases"][0]["cards"] if c["kind"] != "agent"]
-    assert brain_projects_from_canvases(only_on_copy) == {BRAIN: ["other"]}
+    assert brain_projects_from_canvases(only_on_copy, {}) == {BRAIN: ["other"]}
 
 
 async def test_switching_the_governing_canvas_waits_for_runs_and_turns_then_takes_effect_at_once(studio):

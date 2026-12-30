@@ -23,16 +23,17 @@ from ma_worker.discovery import resolve_verification_program, verification_path_
 
 ASK_SEC = 15.0
 ASK_AGAIN_SEC = 60.0  # one that did not run may have been repaired
-# Runs in any Python, also a very old one.
-_ASK = """
+# Runs in any Python, also a very old one. A batch file (pyenv-win) passes on only the first line of an argument, and reads
+# `"` and `%` in it, so it is handed over as one line without them.
+_ASK = "exec('" + """
 import json, sys
 try:
     import importlib.util, site
-    pytest, own = importlib.util.find_spec("pytest") is not None, site.getusersitepackages()
+    pytest, own = importlib.util.find_spec('pytest') is not None, site.getusersitepackages()
 except Exception:
-    pytest, own = False, ""
-print(json.dumps([sys.executable, pytest, [sys.prefix, getattr(sys, "base_prefix", ""), own]]))
-"""
+    pytest, own = False, ''
+print(json.dumps([sys.executable, pytest, [sys.prefix, getattr(sys, 'base_prefix', ''), own]]))
+""".strip().replace("'", "\\'").replace("\n", "\\n") + "')"
 
 
 @dataclass(frozen=True)

@@ -112,6 +112,11 @@
             "items": { "type": "string", "maxLength": 32 },
             "description": "The effort levels the configured model offers, when the agent reports them (ACP); empty when it has none, absent until read."
           },
+          "efforts_by_model": {
+            "type": "object",
+            "additionalProperties": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 32 } },
+            "description": "The same for the models that projects set for this agent, by model."
+          },
           "available_models": {
             "type": "array",
             "items": { "type": "string" },

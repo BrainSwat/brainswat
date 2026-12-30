@@ -141,7 +141,7 @@ class WorkerHeartbeatPayloadTests(unittest.TestCase):
 
             inv = ExecutionInvocation(
                 task_id="t1", attempt_no=1, lease_id="l", worktree_path=root, prompt_file=root / "p.md",
-                output_summary_path=root / "s.json", artifact_dir=root / "art",
+                output_summary_path=root / "s.json", artifact_dir=root / "art", task_spec={"project_id": PID},
             )
             handle = ExecutionHandle(execution_id="t1", agent_id="mock-1", invocation=inv)
             asyncio.run(daemon._consume_adapter_events(Events("mock-1"), handle, "t1", "l"))

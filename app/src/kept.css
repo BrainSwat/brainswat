@@ -32,4 +32,4 @@ button.addnote{justify-content:flex-start;min-height:38px;padding:0 12px;border-
 .changedfile h3{display:flex;align-items:center;gap:6px;font:var(--med) var(--t12) var(--mono)}.changedfile h3 small{color:var(--ink3);font:var(--t12) var(--sans)}
 @container(max-width:620px){.skilltable{--cell:clamp(34px,calc((100cqw - 170px)/var(--n)),64px)}.heads .cell button>span:last-child{display:none}.skill .name button{padding-inline:8px}.skill .name small{white-space:normal}.layers{grid-template-columns:minmax(0,1fr);gap:28px}}
 @media(max-width:760px){.kept .inner{padding:20px 16px 40px}}@media(pointer:coarse){.note1>.more{opacity:1}}
-.notes{white-space:pre-line;overflow-wrap:anywhere;color:var(--ink2)}.notes~p{margin-top:8px}.byhand{display:grid;gap:12px;padding-left:20px;list-style:decimal}.byhand .cmdline{margin-top:6px}
+.notes{white-space:pre-line;overflow-wrap:anywhere;color:var(--ink2)}.notes~p{margin-top:8px}.steps1{display:grid;gap:12px;padding-left:20px;list-style:decimal}.steps1 .cmdline{margin-top:6px}

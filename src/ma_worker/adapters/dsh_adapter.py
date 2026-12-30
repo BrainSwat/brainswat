@@ -442,7 +442,7 @@ class DshAdapter(ExecutorAdapter):
 
     def build_command(self, invocation: ExecutionInvocation, *, force_fresh: bool = False) -> list[str]:
         rows = overlay_rows(
-            model=self.model_hint, effort=self.effort_for(invocation), server=invocation.env_mcp,
+            model=self.model_for(invocation), effort=self.effort_for(invocation), server=invocation.env_mcp,
             writable=[Path(path) for path in writable_dirs(invocation)] if invocation.permission_level in (EDIT, EDIT_NET) else [],
         )
         overlay = write_overlay(invocation.artifact_dir / "dsh-overlay.json", rows)
@@ -457,7 +457,7 @@ class DshAdapter(ExecutorAdapter):
     def build_planner_command(self, invocation: ExecutionInvocation, broker_row: dict[str, Any]) -> list[str]:
         """One managed Brain turn: read-only, with the Brain's `ma-broker` server."""
         rows = [
-            *overlay_rows(model=self.model_hint, effort=self.effort_for(invocation)), broker_row,
+            *overlay_rows(model=self.model_for(invocation), effort=self.effort_for(invocation)), broker_row,
             *({"id": row, "disabled": True} for row in PLANNER_OFF),
         ]
         overlay = write_overlay(invocation.artifact_dir / "dsh-overlay.json", rows)
@@ -618,7 +618,7 @@ class DshAdapter(ExecutorAdapter):
     async def collect_summary(self, handle: ExecutionHandle) -> ExecutorOutputSummary:
         ref = handle.backend_ref
         metadata = {
-            "session_id": str(ref.get("session_id") or ""), "model": self.model_hint,
+            "session_id": str(ref.get("session_id") or ""), "model": self.model_for(handle.invocation),
             "reasoning_effort": self.effort_for(handle.invocation),
         }
         if handle.cancelled:

@@ -280,7 +280,9 @@ async def test_agy_turn_may_use_mcp_tools_and_read_what_was_prepared_but_run_no_
         "permissions": {"allow": ["mcp(ma-env/*)", "mcp(ma-broker/*)"]},
     }
     assert "--sandbox" in args
-    assert [args[at + 1] for at, arg in enumerate(args) if arg == "--add-dir"] == [str(path) for path in prepared]
+    *given, guard = [args[at + 1] for at, arg in enumerate(args) if arg == "--add-dir"]
+    assert given == [str(path) for path in prepared]
+    assert "invoke_subagent" in (Path(guard) / ".agents" / "hooks.json").read_text(encoding="utf-8")  # B248
 
 
 _AGY_DENIED_LINE = (
@@ -478,6 +480,23 @@ async def test_claude_turn_uses_scoped_mcp_and_resumes_only_when_given_a_session
     else:
         assert "--resume" not in args
     assert call["stdin"] == "handle #7"
+
+
+async def test_a_turn_runs_with_the_model_and_effort_its_project_has(broker, fake_cli, tmp_path):
+    """b5.4: one planner, several projects; neither value is its own any more."""
+    scheduler = await _managed_turn_brain(broker, tmp_path, "claude_code")
+    scheduler.set_agent_settings(BRAIN, PROJECT, model="opus", effort="low")
+    scheduler.post_operator_message(BRAIN, PROJECT, "Do it")
+    (diag,) = scheduler.schedule_brain_turns()
+    choice = _payload(scheduler, diag)["model_choice"]
+    assert choice == {"model": "opus", "reasoning_effort": "low"}
+    script, workdir, respond, calls, turn = fake_cli
+    store_brain_token(workdir.parent / "worker", BRAIN, "test-only-brain-token")
+    respond(lines=[json.dumps({"type": "result", "subtype": "success", "session_id": "claude-1"})])
+    adapter = ClaudeCodeCliAdapter(BRAIN, claude_bin=str(script), model_hint="sonnet", reasoning_effort="high")
+    await turn(adapter, "claude_code", session_id=None, broker_url="http://broker", model_choice=choice)
+    args = calls()[0]["args"]
+    assert (args[args.index("--model") + 1], args[args.index("--effort") + 1]) == ("opus", "low")
 
 
 @pytest.fixture

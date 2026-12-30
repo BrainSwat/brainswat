@@ -277,7 +277,8 @@ class ProjectsMixin:
         }
 
     def copy_working_settings(self, from_project_id: str, project_id: str) -> None:
-        """Take over how another project's team works: its quota policy, time limits and overlap policy. A setting the
+        """Take over how another project's team works: its quota policy, time limits and overlap policy, and the
+        model and effort of each agent there. A setting the
         other project leaves at its default is left at the default here too. Settings about its code are not copied."""
         with self.storage.transaction() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -302,6 +303,7 @@ class ProjectsMixin:
                 "UPDATE projects SET config_json = ?, updated_at = ? WHERE project_id = ?",
                 (self.storage.dumps(target), utc_now_iso(), project_id),
             )
+            self._copy_agent_settings_in_tx(conn, from_project_id, project_id)
 
     def rename_project(self, project_id: str, name: str) -> dict[str, Any]:
         """Its ID, and with it its repository and folders, stays."""
@@ -809,16 +811,10 @@ class ProjectsMixin:
             return []
         bare = str(self.config.bare_repos_dir / f"{project_id}.git")
 
-        def tree(commit: str | None) -> list[str]:
-            if not commit:
-                return []
-            listed = subprocess.run(
-                ["git", "--no-replace-objects", "--git-dir", bare, "ls-tree", "-r", "-z", "--name-only", commit],
-                capture_output=True, check=False,
-            )
-            return [os.fsdecode(raw) for raw in listed.stdout.split(b"\0") if raw] if listed.returncode == 0 else []
+        def tree(commit: str | None) -> dict[str, tuple[str, str]]:
+            return dir_import.tree_states(Path(bare), commit, check=False) if commit else {}
 
-        return dir_import.in_the_way(source["path"], tree(project["integration_commit"]), set(tree(source["commit"])))
+        return dir_import.in_the_way(source["path"], tree(project["integration_commit"]), tree(source["commit"]))
 
     def record_local_write_back(self, project_id: str, result: dict[str, Any], *, actor_id: str) -> None:
         """The directory now holds `result["new_commit"]`: the next write-back deletes what the project removes

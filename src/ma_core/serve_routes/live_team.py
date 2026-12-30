@@ -16,7 +16,8 @@ import asyncio
 import json
 import logging
 import subprocess
-from collections.abc import Iterable
+from collections import Counter
+from collections.abc import Coroutine, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -24,11 +25,12 @@ from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, StrictBool
 
 from ma_broker.scheduler import BrokerScheduler, StateConflictError
+from ma_broker.scheduling.brain_turns import ONE_PLANNER_EXECUTORS
 from ma_core.config import BrokerConfig
 from ma_core.messages import current_lang, localize, msg, tr, use_lang
 from ma_core.serve_routes._support import (
     _publish_brain_instructions, _publish_canvas_policies, _require_registered_project, brain_projects_from_canvases,
-    operator_task_language, planner_refusal, project_card_entity, queue_brain_activation,
+    new_planner_id, operator_task_language, planner_on, planner_refusal, project_card_entity, queue_brain_activation,
 )
 from ma_core.serve_routes.live_source_imports import TEAM_WAITS_KEY, _load as import_job
 from ma_studio.auto_team import (
@@ -42,6 +44,8 @@ from ma_worker.harness import fits_this_computer
 logger = logging.getLogger(__name__)
 AGENTS_ONLINE_TIMEOUT_SEC = 60.0
 PLANNER_TIMEOUT_SEC = 90.0
+DIVIDE_POLL_SEC = 15.0
+DIVIDE_TRIES = 3  # for one canvas; the next start tries again
 POLL_SEC = 0.2
 # Test functions and classes that need no `unittest`, or a mention of pytest itself: unittest would not run these.
 _PYTEST_ONLY = r"^(async )?def test_|^class Test[A-Za-z0-9_]*(\(\))?:|^[[:space:]]*(import|from) pytest"
@@ -227,11 +231,13 @@ def register_live_team_routes(
             "members": [{key: member[key] for key in ("agent_id", "name", "executor_type")} for member in members],
             "verification": None, "error": None,
         }
-        home = app.state.embedded_worker.config.local_root / "brains" / planner["agent_id"] if planner else None
-        task = asyncio.create_task(finish(job, planner, node["node_id"], home))
+        go_on(finish(job, [{**planner, "node_id": node["node_id"], "here": True}] if planner else []))
+        return job
+
+    def go_on(work: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(work)
         running.add(task)
         task.add_done_callback(running.discard)
-        return job
 
     async def wait_online(agent_ids: list[str]) -> list[str]:
         """The agents still offline when the time is up."""
@@ -243,15 +249,20 @@ def register_live_team_routes(
                 return missing
             await asyncio.sleep(POLL_SEC)
 
-    async def activate(project_id: str, planner: dict[str, Any], node_id: str, home: Path | None, brain_id: str) -> str | None:
+    async def activate(
+        project_ids: list[str], planner: dict[str, Any], node_id: str, here: bool, brain_id: str, *,
+        canvas_id: str | None, instead_of: str | None = None,
+    ) -> str | None:
+        """Why it failed, or None. `instead_of`: it takes this canvas over from that planner once it can work itself."""
         agent_id = planner["agent_id"]
+        home = app.state.embedded_worker.config.local_root / "brains" / brain_id if here else None
         folder = str(home) if home is not None else f"brains/{brain_id}"  # there: only its name, for the operator
         if home is not None:
             home.mkdir(parents=True, exist_ok=True)
         diag = queue_brain_activation(
             store, sched, brain_id=brain_id, name=planner["name"], node_id=node_id, agent_id=agent_id,
-            project_ids=[project_id], broker_url=broker_url, cli_type=PLANNER_CLI[planner["executor_type"]],
-            scope="project", project_dir=folder,
+            project_ids=project_ids, broker_url=broker_url, cli_type=PLANNER_CLI[planner["executor_type"]],
+            scope="project", project_dir=folder, canvas_id=None if instead_of else canvas_id, only_these=instead_of is not None,
         )
         deadline = asyncio.get_running_loop().time() + PLANNER_TIMEOUT_SEC
         while (diag := sched.get_diagnostic(diag["diag_id"])) and diag["status"] not in ("PASSED", "FAILED"):
@@ -264,28 +275,47 @@ def register_live_team_routes(
         def remember(state: dict[str, Any]) -> None:
             for agent in state["inventory"]["agents"]:
                 if agent["id"] == agent_id:
-                    agent.update(brain_id=brain_id, brain_ready=True, brain_scope="project", brain_dir=folder)
+                    # The state names a planner only where it is one on all canvases; else the Broker knows (`planner_on`).
+                    agent.update(brain_ready=True, brain_scope="project", brain_dir=folder,
+                                 **({"brain_id": brain_id} if canvas_id is None else {}))
 
         store.mutate(remember)
+        if instead_of:
+            assert canvas_id is not None
+            while next(brain["lease_holder"] for brain in sched.list_brains() if brain["brain_id"] == instead_of):
+                await asyncio.sleep(POLL_SEC)
+            sched.set_brain_managed(brain_id, enabled=True, workdir=folder)
+            sched.divide_planner(instead_of, brain_id, canvas_id=canvas_id, project_ids=project_ids)
+            return None
         # One card per agent: the planner is an executor too and may give itself tasks. Accepting its own work
         # stays off, so the operator approves those.
         sched.update_brain_config(brain_id, allow_self_edit=True)
         sched.set_brain_managed(brain_id, enabled=True, workdir=folder)
         return None
 
-    async def connect_planner(project_id: str, planner: dict[str, Any], node_id: str, home: Path | None) -> str | None:
-        """Activate the planner and let the Broker drive it. Returns why it failed, or None.
+    async def connect_planner(project_id: str, planner: dict[str, Any], node_id: str, here: bool) -> str | None:
+        """Activate the planner of the project's canvas and let the Broker drive it. Returns why it failed, or None.
 
-        It runs in a directory of its own, registered for that directory only, so nothing is written into the user's
-        CLI configuration or project; it reads the code from the copy each turn brings. `home` is None on another
-        computer, whose Worker chooses the directory.
+        It is one of its own (F111), whatever the same agent does on other canvases, and runs in a directory of its own,
+        registered for that directory only, so nothing is written into the user's CLI configuration or project; it reads
+        the code from the copy each turn brings. On another computer (not `here`) the Worker chooses the directory.
         """
         agent_id = planner["agent_id"]
-        entity = next(a for a in store.get_state()["inventory"]["agents"] if a["id"] == agent_id)
-        brain_id = str(entity.get("brain_id") or agent_id)
+        state = store.get_state()
+        entity = next(a for a in state["inventory"]["agents"] if a["id"] == agent_id)
+        canvas_id = resolve_project_canvases(state).get(project_id)
+        own = sched.canvas_planners()
         brains = {brain["brain_id"]: brain for brain in sched.list_brains()}
-        if brain_id in brains and brains[brain_id].get("revoked_at"):  # a revoked identity never works again
-            brain_id = next(name for n in range(2, 1000) if (name := f"{brain_id[:28]}-{n}") not in brains)
+        brain_id = own.get((agent_id, canvas_id or ""))
+        if brain_id is None:
+            shared = planner_on(entity, canvas_id, {})
+            if planner["executor_type"] in ONE_PLANNER_EXECUTORS:
+                canvas_id, brain_id = None, shared
+            elif shared in brains and shared not in own.values() and shared_canvases(state, entity, own) == [canvas_id]:
+                brain_id = shared
+                sched.bind_planner(brain_id, agent_id, canvas_id)
+        if brain_id is None or brain_id in brains and brains[brain_id]["revoked_at"]:  # a revoked one never works again
+            brain_id = new_planner_id(agent_id, state, sched)
         known = brains.get(brain_id)
         if known and known["managed"] and known["managed_node_id"] not in (None, node_id):
             sched.stand_down_brain(brain_id)  # its agent is on another computer now
@@ -293,12 +323,12 @@ def register_live_team_routes(
         if not (known and known.get("managed") and not known.get("revoked_at")):
             connected = False
             try:
-                reason = await activate(project_id, planner, node_id, home, brain_id)
+                reason = await activate([project_id], planner, node_id, here, brain_id, canvas_id=canvas_id)
                 if reason is not None:
                     return reason
                 connected = True
             finally:
-                if not connected and home is None:  # its token may be there, or still on the way
+                if not connected and not here:  # its token may be there, or still on the way
                     sched.stand_down_brain(brain_id)
         elif known["turn_executor"] and known["driver_state"] == "CIRCUIT_OPEN":
             sched.wake_brain(brain_id)  # it had stopped: switching it on again is asking it to try again (B230)
@@ -306,27 +336,104 @@ def register_live_team_routes(
         _publish_brain_instructions(store.get_state(), sched)
         return None
 
-    async def finish(job: dict[str, Any], planner: dict[str, Any] | None, node_id: str, home: Path | None) -> None:
+    def shared_canvases(state: dict[str, Any], entity: dict[str, Any], own: dict[tuple[str, str], str]) -> list[str]:
+        """The canvases with a project where this agent plans and has no planner of that canvas."""
+        ids = {agent["id"] for agent in state["inventory"]["agents"]}
+        governing = set(resolve_project_canvases(state).values())
+        return [
+            canvas["id"] for canvas in state["canvases"] if canvas["id"] in governing and (entity["id"], canvas["id"]) not in own
+            and any(card["entity_id"] == entity["id"] for card in canvas["cards"]) and is_brain_agent(entity, canvas, ids)
+        ]
+
+    async def divide_planners() -> None:
+        """After the update to 0.6.0b5: an agent that was one planner in all its projects becomes one in each. What it was
+        keeps the canvas it worked on last; the others get planners of their own, one after another, as soon as its
+        computer is there and it is in no turn. Until then it goes on as before."""
+        tries: Counter[tuple[str, str]] = Counter()
+
+        def last_talk(project_ids: list[str]) -> str:
+            marks = ", ".join("?" for _ in project_ids)
+            row = sched.storage.query_one(
+                f"SELECT MAX(updated_at) AS at FROM conversations WHERE project_id IN ({marks})", tuple(project_ids))
+            return (row or {}).get("at") or ""
+
+        while waiting := sched.planners_to_divide():
+            left = done = False
+            for row in waiting:
+                state, own = store.get_state(), sched.canvas_planners()
+                entity = next((a for a in state["inventory"]["agents"] if a["id"] == row["agent_id"]), None)
+                on = shared_canvases(state, entity, own) if entity and entity.get("brain_id") == row["brain_id"] else []
+                if not on:
+                    continue  # it plans nowhere now, or is a planner the operator set up by hand
+                if len(on) == 1:
+                    sched.bind_planner(row["brain_id"], row["agent_id"], on[0])
+                    continue
+                governing = resolve_project_canvases(state)
+                projects = {
+                    canvas_id: [pid for pid, by in governing.items() if by == canvas_id and sched.get_project(pid)] for canvas_id in on
+                }
+                canvas_id = min(on, key=lambda item: last_talk(projects[item]))
+                if tries[row["agent_id"], canvas_id] >= DIVIDE_TRIES:
+                    continue
+                left = True
+                node, executor_type, here = planner_place(row["agent_id"])
+                if node is None or executor_type is None or planner_refusal(node, executor_type, here=here):
+                    continue
+                if row["lease_holder"] or switching.intersection(projects[canvas_id]):
+                    continue
+                tries[row["agent_id"], canvas_id] += 1
+                begun = next((  # by a try that did not end well
+                    brain["brain_id"] for brain in sched.list_brains() if brain["agent_id"] == row["agent_id"]
+                    and brain["canvas_id"] is None and not brain["managed"] and not brain["revoked_at"]
+                    and brain["brain_id"].startswith(f"{row['agent_id'][:27]}-b")
+                ), None)
+                switching.update(projects[canvas_id])  # the operator's click there has to wait, or it had two planners
+                try:
+                    reason = await activate(
+                        projects[canvas_id], {
+                            "agent_id": row["agent_id"], "name": str(entity.get("name") or row["agent_id"]), "executor_type": executor_type,
+                        }, node["node_id"], here, begun or new_planner_id(row["agent_id"], state, sched),
+                        canvas_id=canvas_id, instead_of=row["brain_id"],
+                    )
+                except Exception as exc:  # noqa: BLE001 - the others still get theirs
+                    reason = f"{type(exc).__name__}: {exc}"
+                finally:
+                    switching.difference_update(projects[canvas_id])
+                if reason is None:
+                    done = True
+                    _publish_canvas_policies(store.get_state(), sched)
+                else:
+                    logger.warning("Could not give %s a planner of its own on %s: %s", row["agent_id"], canvas_id, reason)
+            if not left:
+                return
+            if not done:
+                await asyncio.sleep(DIVIDE_POLL_SEC)
+
+    app.state.divide_planners = divide_planners
+
+    async def finish(job: dict[str, Any], planners: list[dict[str, Any]], *, wait: bool = True) -> None:
         def fail(key: str, **params: Any) -> None:
             job.update(stage="failed", error=tr(key, **params), error_i18n=msg(key, **params))
 
+        name = ""
         try:
-            missing = await wait_online([member["agent_id"] for member in job["members"]])
+            missing = await wait_online([member["agent_id"] for member in job["members"]]) if wait else []
             if missing:
                 fail("team.agents_offline", agents=", ".join(missing))
                 return
-            if planner is not None:
-                job["stage"] = "connecting_planner"
-                reason = await connect_planner(job["project_id"], planner, node_id, home)
+            for planner in planners:
+                job["stage"], name = "connecting_planner", planner["name"]
+                reason = planner.get("refused") or await connect_planner(
+                    job["project_id"], planner, planner["node_id"], planner["here"])
                 if reason is not None:
-                    fail("team.planner_failed", agent=planner["name"], reason=reason)
+                    fail("team.planner_failed", agent=name, reason=reason)
                     return
             job["stage"] = "ready"
         except (StateConflictError, LookupError, ValueError, OSError) as exc:
-            fail("team.planner_failed", agent=(planner or {}).get("name", ""), reason=str(exc)[:300])
+            fail("team.planner_failed", agent=name, reason=str(exc)[:300])
         except Exception as exc:  # noqa: BLE001 - the job must end in a state the operator can see
             logger.exception("Setting up the team of %s failed", job["project_id"])
-            fail("team.planner_failed", agent=(planner or {}).get("name", ""), reason=type(exc).__name__)
+            fail("team.planner_failed", agent=name, reason=type(exc).__name__)
 
     @app.put("/api/live/projects/{project_id}/planner")
     async def live_set_planner(project_id: str, body: PlannerRequest) -> dict[str, Any]:
@@ -347,11 +454,12 @@ def register_live_team_routes(
         name = str(entity.get("name") or body.agent_id)
 
         if not body.plans:
-            brain_id = str(entity.get("brain_id") or body.agent_id)
+            own = sched.canvas_planners()
+            brain_id = planner_on(entity, canvas["id"], own) or body.agent_id
             brains = {brain["brain_id"]: brain for brain in sched.list_brains()}
             if not any(
                 agent_id != body.agent_id and agents[agent_id].get("brain_ready")
-                and at_work(agents[agent_id].get("brain_id"), brains) and is_brain_agent(agents[agent_id], canvas, set(agents))
+                and at_work(planner_on(agents[agent_id], canvas["id"], own), brains) and is_brain_agent(agents[agent_id], canvas, set(agents))
                 for agent_id in on_canvas & set(agents)
             ):
                 raise HTTPException(status_code=409, detail=tr("team.last_planner"))
@@ -364,7 +472,7 @@ def register_live_team_routes(
             _publish_brain_instructions(state, sched)
             # Publishing does it, unless a canvas does not compile. Work it still has elsewhere is finished first.
             if (brain_id in sched.joined_brains() and not sched.open_runs_of_brain(brain_id)
-                    and not brain_projects_from_canvases(state, {brain_id: body.agent_id})[brain_id]):
+                    and not brain_projects_from_canvases(state, own, {brain_id: body.agent_id})[brain_id]):
                 sched.stand_down_brain(brain_id)
             return {"agent_id": body.agent_id, "plans": False}
 
@@ -372,15 +480,13 @@ def register_live_team_routes(
         if refusal := planner_refusal(node, executor_type or (entity.get("provider") or {}).get("type") or "", here=here):
             raise HTTPException(status_code=409, detail=refusal["text"])
         assert node is not None and executor_type is not None
-        home = app.state.embedded_worker.config.local_root / "brains" / body.agent_id if here else None
-
         switching.add(project_id)
         try:
             undo = store.mutate(lambda draft: let_plan(draft, canvas["id"], body.agent_id))
             try:
                 reason = await connect_planner(
                     project_id, {"agent_id": body.agent_id, "name": name, "executor_type": executor_type},
-                    node["node_id"], home,
+                    node["node_id"], here,
                 )
             except (StateConflictError, LookupError, ValueError, OSError) as exc:
                 reason = str(exc)[:300]
@@ -549,12 +655,13 @@ def register_live_team_routes(
         # Read before the store's lock is taken. An agent exists while a computer has it or it holds a planner's identity.
         brains = {brain["brain_id"]: brain for brain in sched.list_brains()}
         live_brains = {brain_id for brain_id in brains if at_work(brain_id, brains)}
+        planning = {brains[brain_id]["agent_id"] or brain_id for brain_id in live_brains}
         executors = {
             ex["agent_id"] for node in sched.list_nodes_overview() for ex in [*node["executors"], *node["configured_executors"]]
         }
         usable = {
             agent["id"] for agent in store.get_state()["inventory"]["agents"]
-            if (agent.get("agent_id") or agent["id"]) in executors or agent.get("brain_id") in live_brains
+            if (agent.get("agent_id") or agent["id"]) in executors or agent["id"] in planning
         }
         project = sched.get_project(project_id)
         path = str((sched.project_source(project_id) or {}).get("path") or "")
@@ -577,15 +684,29 @@ def register_live_team_routes(
         _publish_canvas_policies(state, sched)
         canvas = governing_team(state, project_id)
         agents = {agent["id"]: agent for agent in state["inventory"]["agents"]}
-        planner_id = next((
-            member["agent_id"] for member in placed["members"]
-            if agents[member["agent_id"]].get("brain_id") in live_brains
-            and is_brain_agent(agents[member["agent_id"]], canvas, set(agents))
-        ), None)
+        # Whoever plans over there plans here too, as a planner of its own (F111). One the operator runs in a session of
+        # their own is a single one.
+        planners, planner_id = [], None
+        own, there = sched.canvas_planners(), resolve_project_canvases(state).get(source_id)
+        for member in placed["members"]:
+            agent_id = member["agent_id"]
+            brain_id = planner_on(agents[agent_id], there, own)
+            if brain_id not in live_brains or not is_brain_agent(agents[agent_id], canvas, set(agents)):
+                continue
+            planner_id = planner_id or agent_id
+            if not brains[brain_id]["managed"]:
+                continue
+            node, executor_type, here = planner_place(agent_id)
+            refusal = planner_refusal(node, executor_type or member["executor_type"], here=here)
+            planners.append({**member, "executor_type": executor_type or member["executor_type"], "here": here,
+                             "node_id": node and node["node_id"], "refused": refusal and refusal["text"]})
         job = jobs[project_id] = {
-            "project_id": project_id, "stage": "ready", "canvas_id": placed["canvas_id"], "planner_id": planner_id,
+            "project_id": project_id, "stage": "connecting_planner" if planners else "ready", "canvas_id": placed["canvas_id"],
+            "planner_id": planner_id,
             "members": placed["members"], "verification": None, "error": None,
             "copied": {"from_project_id": source_id, "envs": placed["envs"], "missing": placed["missing"]},
         }
+        if planners:
+            go_on(finish(job, planners, wait=False))
         await find_verification(job, project)
         return view(project_id)

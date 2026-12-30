@@ -89,7 +89,7 @@ class CustomCliAdapter(ExecutorAdapter):
         )
 
     def render_command(self, invocation: ExecutionInvocation) -> str:
-        model, effort = self.model_hint, self.effort_for(invocation)
+        model, effort = self.model_for(invocation), self.effort_for(invocation)
         rendered_cmd = self.command_template.format(
             worktree_path=str(invocation.worktree_path),
             prompt_file=str(invocation.prompt_file),
@@ -192,7 +192,7 @@ class CustomCliAdapter(ExecutorAdapter):
 
     async def collect_summary(self, handle: ExecutionHandle) -> ExecutorOutputSummary:
         sid = str((handle.backend_ref or {}).get("session_id") or handle.invocation.resume_session_id or "")
-        metadata = {"session_id": sid, "model": self.model_hint, "reasoning_effort": self.effort_for(handle.invocation)}
+        metadata = {"session_id": sid, "model": self.model_for(handle.invocation), "reasoning_effort": self.effort_for(handle.invocation)}
         if handle.cancelled:
             return ExecutorOutputSummary(executor_status="CANCELLED", summary="Cancelled", **metadata)
         if handle.backend_ref.get("timed_out"):

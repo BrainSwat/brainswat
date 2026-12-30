@@ -72,7 +72,9 @@ CREATE TABLE IF NOT EXISTS brains (
     instructions_hash TEXT,
     turn_instructions_hash TEXT,
     context_tokens INTEGER,
-    code_holds_json TEXT
+    code_holds_json TEXT,
+    agent_id TEXT,
+    canvas_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS brain_messages (
@@ -348,6 +350,17 @@ CREATE TABLE IF NOT EXISTS agent_project_permissions (
     agent_id TEXT NOT NULL,
     project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
     ceiling TEXT NOT NULL CHECK (ceiling IN ('read', 'edit', 'edit_net', 'full')),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(agent_id, project_id)
+);
+
+-- The model and the effort of an agent in a project (ma_broker/scheduling/agent_settings.py). '' is the tool's default;
+-- no row: the agent's own setting.
+CREATE TABLE IF NOT EXISTS agent_project_settings (
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+    model TEXT NOT NULL DEFAULT '',
+    effort TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL,
     PRIMARY KEY(agent_id, project_id)
 );
@@ -823,10 +836,11 @@ CREATE TABLE IF NOT EXISTS message_files (
 CREATE INDEX IF NOT EXISTS idx_message_files_conversation ON message_files (conversation_id);
 CREATE INDEX IF NOT EXISTS idx_message_files_message ON message_files (message_id);
 
--- A Brain's instructions (its duties and the canvas topology), compiled by Studio at every canvas publish and keyed
--- by its Agent. The Broker hands them to the Brain's sessions; nothing writes them into a working directory.
+-- A Brain's instructions (its duties and the canvas topology), compiled by Studio at every canvas publish: by Brain ID,
+-- or by Agent ID while none is activated. The Broker hands them to the Brain's sessions; nothing writes them into a
+-- working directory.
 CREATE TABLE IF NOT EXISTS brain_instructions (
-    agent_id TEXT PRIMARY KEY,
+    brain_id TEXT PRIMARY KEY,
     markdown TEXT NOT NULL,
     prompt_hash TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -919,9 +933,24 @@ class BrokerStorage:
                     ("turn_steps_json", "TEXT"),
                     # B212: what waits for a project's code (`scheduling/planner_code.py`).
                     ("code_holds_json", "TEXT"),
+                    # F111: the Agent this planner is, and the canvas it plans on. No canvas: every canvas where its Agent
+                    # plans and has no planner of its own (`BrainsMixin.canvas_planners`).
+                    ("agent_id", "TEXT"),
+                    ("canvas_id", "TEXT"),
                 ):
                     if name not in brain_columns:
                         conn.execute(f"ALTER TABLE brains ADD COLUMN {name} {definition}")
+                if "agent_id" in {row["name"] for row in conn.execute("PRAGMA table_info(brain_instructions)")}:
+                    conn.execute("ALTER TABLE brain_instructions RENAME COLUMN agent_id TO brain_id")
+                if "agent_id" not in brain_columns:  # until then only its latest activation knew
+                    conn.execute(
+                        "UPDATE brains SET agent_id = (SELECT d.agent_id FROM node_diagnostics d WHERE d.kind = 'provision_brain'"
+                        " AND json_extract(d.payload_json, '$.brain_id') = brains.brain_id ORDER BY d.rowid DESC LIMIT 1)"
+                    )
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_brains_canvas ON brains (agent_id, canvas_id) "
+                    "WHERE canvas_id IS NOT NULL AND revoked_at IS NULL"
+                )
                 run_columns = {row["name"] for row in conn.execute("PRAGMA table_info(runs)")}
                 if "owner_brain_id" not in run_columns:
                     conn.execute("ALTER TABLE runs ADD COLUMN owner_brain_id TEXT")
@@ -1091,6 +1120,26 @@ class BrokerStorage:
                     )
                     conn.execute(
                         "INSERT INTO broker_meta (key, value) VALUES ('project_ceiling_backfill', ?)", (utc_now_iso(),),
+                    )
+                # Once: each project there is keeps the model and the effort its agents had in all of them. They are
+                # then taken off the agent itself, so that a new project starts with the tool's own.
+                if not conn.execute("SELECT 1 FROM broker_meta WHERE key = 'project_settings_backfill'").fetchone():
+                    for row in conn.execute("SELECT node_id, agent_id, config_json FROM node_executor_configs").fetchall():
+                        config = json.loads(row["config_json"])
+                        own = (config.get("model_hint") or "", config.get("reasoning_effort") or "")
+                        if not any(own):
+                            continue
+                        conn.execute(
+                            "INSERT OR IGNORE INTO agent_project_settings (agent_id, project_id, model, effort, updated_at)"
+                            " SELECT ?, project_id, ?, ?, ? FROM projects", (row["agent_id"], *own, utc_now_iso()),
+                        )
+                        conn.execute(
+                            "UPDATE node_executor_configs SET config_json = ? WHERE node_id = ? AND agent_id = ?",
+                            (json.dumps({**config, "model_hint": "", "reasoning_effort": ""}, ensure_ascii=False),
+                             row["node_id"], row["agent_id"]),
+                        )
+                    conn.execute(
+                        "INSERT INTO broker_meta (key, value) VALUES ('project_settings_backfill', ?)", (utc_now_iso(),),
                     )
 
     def close(self) -> None:

@@ -18,7 +18,7 @@ export const STATE_LOOK: Record<Is, { glyph: Glyph; say: () => string }> = {
   approval: { glyph: "hold", say: () => T("等你同意开始", "Waits for your OK") }, deps: { glyph: "hold", say: () => T("等前面的任务", "Waits for others") },
   queued: { glyph: "hold", say: () => T("排队中", "Queued") }, again: { glyph: "back", say: () => T("马上再做", "Goes again soon") },
   permission: { glyph: "you", say: () => T("等你允许", "Needs your permission") }, quota: { glyph: "hold", say: () => T("等额度", "Waits for quota") },
-  balance: { glyph: "hold", say: () => T("等充值", "Waits for a top-up") }, busy: { glyph: "hold", say: () => T("等它忙完别的", "Waits its turn") },
+  balance: { glyph: "hold", say: () => T("等充值", "Waits for a top-up") }, busy: { glyph: "hold", say: () => T("排队中", "Queued") },
   offline: { glyph: "hold", say: () => T("等电脑上线", "Computer offline") }, taken: { glyph: "taken", say: () => T("准备中", "Getting ready") },
   work: { glyph: "work", say: () => T("在做", "Working") }, env: { glyph: "hold", say: () => T("等环境空出来", "Waits for Env") },
   quiet: { glyph: "hold", say: () => T("很久没动静", "Gone quiet") }, check: { glyph: "check", say: () => T("检查中", "Checking") },
@@ -66,9 +66,9 @@ export const EVENT_LOOK: Record<Kind, { mood: Mood; glyph: Glyph; line: "give" |
   batchPaused: { mood: "you", glyph: "hold", line: null, say: () => T("这一批暂停了", "This batch is paused") },
 };
 
-export const PLANNING_SAYS: Record<Planning, (project?: string) => string> = {
+export const PLANNING_SAYS: Record<Planning, () => string> = {
   plan: () => T("正在拆任务", "Splitting the work"), review: () => T("正在审查结果", "Reviewing results"), talk: () => T("正在回你的话", "Answering you"),
-  wrap: () => T("正在给这一批收尾", "Closing the batch"), solve: () => T("正在处理出问题的地方", "Sorting out a problem"), elsewhere: (project) => (project ? T(`在忙「${project}」项目`, `Busy with “${project}”`) : T("在忙另一个项目", "Busy with another project")),
+  wrap: () => T("正在给这一批收尾", "Closing the batch"), solve: () => T("正在处理出问题的地方", "Sorting out a problem"),
 };
 
 const SCANNED: readonly Kind[] = ["handin", "merged", "kept", "failed", "stopped"];

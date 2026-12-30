@@ -30,7 +30,7 @@ _EVENT = ("seq", "event_id", "event_type", "occurred_at", "project_id", "run_id"
 _BRAIN = (
     "brain_id", "name", "managed", "driver_state", "driver_detail", "allow_self_approve", "allow_effort_choice",
     "self_approve_after_review", "revoked_at", "project_ids", "lease_holder", "quota_resume_at", "files", "rests_since",
-    "stood_down", "turn", "online", "stalled", "away",
+    "stood_down", "turn", "online", "stalled", "away", "agent_id", "canvas_id", "waits_for_place",
 )
 _ENV_COMMAND = (
     "id", "env_id", "project_id", "task_id", "task_title", "agent_id", "op", "description", "files", "state", "alone", "stands",

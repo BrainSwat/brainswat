@@ -60,7 +60,8 @@ The file holds versions, the state of each computer's agents, the IDs and exit c
 | "Waits for your OK" | The plan waits for you: "Go ahead" in the conversation |
 | "Needs your OK" | It is finished and waits for "Approve" or "Send back", or it has not started and needs a permission: see [When you are asked](permissions.md#when-you-are-asked) |
 | "Waits for others" | Tasks before it are not done. "Task order" on the canvas shows which |
-| "Waits its turn" | Its agent is at another task. "Tasks at the same time" in the agent's settings allows more |
+| "Queued" | Its agent does no more tasks at a time, those of other projects included. "Tasks at the same time" in the agent's settings allows more, up to 16 |
+| The orchestrator says "Queued" | The account is orchestrating in 3 other projects. Its turn comes when one of them has answered; do not send it again |
 | "Waits for Env" | Another task uses the server or container alone |
 | "Computer offline", "Waits for quota" | See the table above |
 | "Gone quiet" | No output for a long while. Open "Details" to see the last step. It ends by itself at its time limit |

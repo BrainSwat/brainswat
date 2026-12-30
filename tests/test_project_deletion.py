@@ -39,6 +39,9 @@ def fill(sched, pid: str) -> dict[str, list[str]]:
     task_id, diag_id, now = tasks[0]["task_id"], f"diag-{pid}", "2026-12-16T00:00:00Z"
     with sched.storage.transaction() as conn:
         conn.execute(
+            "INSERT INTO agent_project_settings (agent_id, project_id, updated_at) VALUES ('codex-1', ?, ?)", (pid, now),
+        )
+        conn.execute(
             'INSERT INTO project_node_sources (project_id, node_id, path, is_git, "commit", imported_at)'
             " VALUES (?, 'n1', '/src', 1, 'abc', ?)", (pid, now),
         )

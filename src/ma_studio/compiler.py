@@ -151,13 +151,14 @@ def compile_agent_prompt(
     *,
     brain_repo_hint: dict[str, str] | None = None,
     duties_in: str | None = None,
+    same_role: bool = True,
     as_brain: bool = False,
 ) -> CompiledAgentPrompt:
     """Compile the topology-aware system prompt for one Agent on the specified Canvas.
 
     `duties_in` names the canvas of an earlier section of the same text (a Brain on several canvases reads one text):
-    the role text and the Brain duties, which do not depend on the canvas, are then pointed to instead of repeated, and
-    the note for its kind of agent is left out.
+    the Brain duties, and the role text where it is the same there, are then pointed to instead of repeated, and the note
+    for its kind of agent is left out.
     The canvas's own instructions, teammates, projects and rules are always written out.
     `as_brain`: the text is a Brain's although the card's role is "auto"; an explicit Brain role needs no saying.
     """
@@ -206,7 +207,7 @@ def compile_agent_prompt(
         f"- **Provider / Connector**: `{agent['provider']['type']}` via `{agent['connector']['type']}`",
         *([] if duties_in else note_lines(state, agent)),
         "",
-        _entity_prompt_with_override(agent, canvas_card_map, base_in=duties_in),
+        _entity_prompt_with_override(agent, canvas_card_map, base_in=duties_in if same_role else None),
         "",
     ]
 

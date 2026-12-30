@@ -5,8 +5,10 @@ import { ItemActions, agentName, type Desk } from "./Actions";
 import { AgentSignIn } from "./AgentSignIn";
 import { CodeBar, CodeOnCard } from "./CodeComing";
 import { forPlanner, forProject, forTask, type Move } from "./codeText";
-import { CHECKS_FAILED, STEPS, agentNow, asksBack, batch, isReviewed, phase, planning, worksFor, type Change, type Phase, type Planning, type Told } from "./flow";
+import { CHECKS_FAILED, STEPS, agentNow, asksBack, batch, isReviewed, phase, planning, plannerTaken, type Change, type Phase, type Planning, type Told } from "./flow";
+import { PHONE } from "./frame";
 import { T, clock, shortClock } from "./i18n";
+import { configOf } from "./Knobs";
 import { Mark, Rail, Since } from "./Marks";
 import { activity, availability, headline, noQuota, shortCount, turnTrouble, type Line } from "./model";
 import { standing } from "./Order";
@@ -43,7 +45,8 @@ export function detail(task: Task, now: Phase, all: Task[], desk: Desk): string 
     case "merged": case "kept": return T(`${clock(task.updated_at)} 完成`, `Finished at ${clock(task.updated_at)}`);
     case "asks": case "failed": { const names = failedChecks(task); return names.length ? T(`没通过：${list(names)}`, `Did not pass: ${list(names)}`) : task.verification?.summary ?? ""; }
     case "conflict": return T("和别的改动冲突", "Conflicts with other changes");
-    case "deps": case "quota": case "balance": case "busy": return standing(task, all, desk.ws.inbox).text;
+    case "deps": case "quota": case "balance": return standing(task, all, desk.ws.inbox).text;
+    case "busy": { const worker = desk.ws.snap.workers.find((w) => w.agent_id === task.target_agent); const n = configOf(task.target_agent, worker, desk).config?.max_concurrency ?? worker?.max_concurrency /* what is set counts, as in the server */ ?? 1; return T(`它同时只做 ${n} 个任务，可以调多`, `It does ${n} at a time; you can allow more`); }
     default: return "";
   }
 }
@@ -130,7 +133,7 @@ export function AgentBody({ entity, worker, brain, desk, runs, items, ended, onO
   if (code?.state === "running") return <>{flag}<CodeOnCard move={code} title={T("在取代码", "Getting the code")}>{ownRow}</CodeOnCard></>;
   if (does) {
     const b = batch(plannedBy(brain, runs), ws.inbox);
-    return <>{flag}<div className="tt"><b>{PLANNING_SAYS[does](ws.snap.projects.find((p) => p.project_id === brain!.turn!.project_id)?.name)}</b><Since at={brain!.turn?.started_at} label={T("这一轮", "This turn")} /></div>
+    return <>{flag}<div className="tt"><b>{PLANNING_SAYS[does]()}</b><Since at={brain!.turn?.started_at} label={T("这一轮", "This turn")} /></div>
       <div className="stage m-run"><span className="busy-bar" aria-hidden="true" /></div>
       <div className="foot">{brain!.turn?.step && <Row>{activity(brain!.turn.step)}</Row>}{ownRow ?? (b.tasks.length > 0 && <Tally tasks={b.tasks.map((t) => t.phase)} />)}</div></>;
   }
@@ -140,7 +143,7 @@ export function AgentBody({ entity, worker, brain, desk, runs, items, ended, onO
     const what = detail(main.task, main.phase, all, desk);
     const before = main.task.previous_attempt;
     const last = !also && (main.phase.is === "again" || (main.phase.step >= 0 && main.phase.step < 3)) && CHECKS_FAILED.includes(before?.status ?? "") && before!.failed_checks.length > 0 ? T(`上一次没通过：${list(before!.failed_checks)}`, `Failed last time: ${list(before!.failed_checks)}`) : "";
-    return about(main.task, main.phase, <>{what && <Row>{what}</Row>}{trouble ? <Row mood="wait">{trouble.text}</Row> : (also || last) && <Row>{also || last}</Row>}{signIn}</>);
+    return about(main.task, main.phase, <>{what && <Row onClick={main.phase.is === "busy" && !PHONE ? onOpen : undefined}>{what}</Row>}{trouble ? <Row mood="wait">{trouble.text}</Row> : (also || last) && <Row>{also || last}</Row>}{signIn}</>);
   }
   if (!trouble && ended?.task && EVENT_LOOK[ended.kind].mood === "ok") {
     const task = runs.flatMap((r) => r.tasks).find((t) => t.task_id === ended.task!.task_id) ?? ended.task;
@@ -174,10 +177,11 @@ function Tally({ tasks }: { tasks: Phase[] }) {
 }
 
 /** What the planner has before it between its turns. */
-function waitsForPlanner(tasks: Phase[]): string {
+function waitsForPlanner(tasks: Phase[], taken: boolean): string {
   const back = tasks.filter((p) => p.mood === "review").length;
   const out = tasks.filter((p) => p.mood === "run" || p.is === "quiet" || p.is === "env").length;
-  return back ? T(`${back} 个结果等它审查`, `${back} ${back === 1 ? "result waits" : "results wait"} for its review`)
+  return back && taken ? T(`排队中：${back} 个结果等它审查`, `Queued: ${back} ${back === 1 ? "result waits" : "results wait"} for its review`)
+    : back ? T(`${back} 个结果等它审查`, `${back} ${back === 1 ? "result waits" : "results wait"} for its review`)
     : out ? T(`派出的 ${out} 个任务在做`, `${out} ${out === 1 ? "task" : "tasks"} it gave out under way`) : "";
 }
 
@@ -187,16 +191,14 @@ function Resting({ entity, worker, brain, desk, runs, trouble, waiting, also, si
   const id = entity.agent_id ?? entity.id;
   const mine = runs.flatMap((r) => r.tasks).filter((t) => t.target_agent === id && t.status === "ACCEPTED");
   const last = mine.reduce<Task | null>((a, b) => (a && a.updated_at >= b.updated_at ? a : b), null);
-  const names = worksFor(id, desk.ws.snap);
   const open = batch(plannedBy(brain, runs), desk.ws.inbox);
-  const plans = brain && open.runs.length ? waitsForPlanner(open.tasks.map((t) => t.phase)) : "";
-  const now: Line = trouble ?? turnTrouble(brain) ?? noQuota(worker, brain) ?? (names.length ? { tone: "idle", text: T(`在「${names[0]}」项目里工作`, `Works for “${names[0]}”`) }
-    : plans ? { tone: "idle", text: plans } : { tone: "ok", text: T("空闲", "Ready") });
+  const plans = brain && open.runs.length ? waitsForPlanner(open.tasks.map((t) => t.phase), plannerTaken(brain, desk.projectId)) : "";
+  const now: Line = trouble ?? turnTrouble(brain) ?? noQuota(worker, brain) ?? (plans ? { tone: "idle", text: plans } : { tone: "ok", text: T("空闲", "Ready") });
   const facts = mine.length > 0 ? T(`做完 ${mine.length} 个任务`, `${mine.length} ${mine.length === 1 ? "task" : "tasks"} done`) : "";
   const waitText = waiting ? T(`等着做「${waiting.title}」`, `Next: “${waiting.title}”`) : "";
   return <><div className={`tt calm ${now.tone}`} title={now.text}>{now.tone === "ok" ? <State is="idle" /> : now.tone === "wait" ? <State is="bad" /> : null}<b>{now.text}</b></div>
-    <div className="foot">{signIn ? signIn : plans && !trouble && open.tasks.length > 0 ? <Tally tasks={open.tasks.map((t) => t.phase)} /> : waiting ? <><Row label={taskTalkLabel(waitText)} onClick={() => desk.openTaskTalk(waiting.task_id)}>{waitText}</Row>{also && <Row>{also}</Row>}</> : last && <>
-      <Row glyph="ok" when={last.updated_at} label={taskTalkLabel(last.title)} onClick={() => desk.openTaskTalk(last.task_id)}>{last.title}</Row>{facts && <Row>{facts}</Row>}</>}{!waiting && !last && !plans && <Row mood="faint">{brain ? T("说一个目标，它来拆任务", "Name a goal and it splits the work") : T("在这个项目里还没有做过任务", "No tasks in this project yet")}</Row>}</div></>;
+    <div className="foot">{signIn ? signIn : brain?.waits_for_place && !trouble ? <Row>{brain.driver_detail ?? ""}</Row> : plans && !trouble && open.tasks.length > 0 ? <Tally tasks={open.tasks.map((t) => t.phase)} /> : waiting ? <><Row label={taskTalkLabel(waitText)} onClick={() => desk.openTaskTalk(waiting.task_id)}>{waitText}</Row>{also && <Row>{also}</Row>}</> : last && <>
+      <Row glyph="ok" when={last.updated_at} label={taskTalkLabel(last.title)} onClick={() => desk.openTaskTalk(last.task_id)}>{last.title}</Row>{facts && <Row>{facts}</Row>}</>}{!waiting && !last && !plans && !(brain?.waits_for_place && !trouble) && <Row mood="faint">{brain ? T("说一个目标，它来拆任务", "Name a goal and it splits the work") : T("在这个项目里还没有做过任务", "No tasks in this project yet")}</Row>}</div></>;
 }
 
 /** The project: how far the open batches are, task by task, what is checked or merged now, and what was merged last. */

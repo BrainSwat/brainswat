@@ -41,7 +41,7 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 Run = Callable[..., subprocess.CompletedProcess[str]]  # git in one repository
 # Files that usually hold a secret, beyond the keys no plain folder is taken with (`dir_import.key_file`).
 _SECRET_FILE = re.compile(
-    r"\.env(?:\.(?!example$|sample$|template$|dist$|defaults?$).+)?|.+\.(?:key|p12|pfx|jks|keystore|kdbx|ppk)|\.npmrc|[._]netrc"
+    r".+\.(?:key|p12|pfx|jks|keystore|kdbx|ppk)|\.npmrc|[._]netrc"
     r"|\.pypirc|\.htpasswd|\.git-credentials|credentials(?:\.json)?|secrets?\.(?:json|ya?ml|toml|env)|service-?account.*\.json",
     re.IGNORECASE,
 )

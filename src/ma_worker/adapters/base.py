@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -14,8 +15,10 @@ from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterable, Iterator
 
+from ma_core.messages import english, msg
 from ma_core.permission_levels import EDIT, EDIT_NET, FULL, READ, rank
 from ma_core.usage import USAGE_INT_KEYS, add_usage  # noqa: F401  (re-exported for adapters)
+from ma_git.held_files import Which, held_now, leave_out, take_away
 from ma_git.worktree_manager import TASK_TMP_DIR
 from ma_worker.adapters.account import ExecutorAccount, account_result
 from ma_worker.env_lock import ENV_LOCK_CONTEXT_VAR, ENV_PROJECT_VAR, MAX_COMMAND_SEC, MAX_WAIT_SEC
@@ -250,6 +253,7 @@ class WorkerCapabilityProfile:
     default_model: str = ""
     models_detail: str = ""
     effort_levels: list[str] | None = None  # what the configured model offers, when the agent says so (ACP)
+    efforts_by_model: dict[str, list[str]] = field(default_factory=dict)  # the same for models set in a project
     # Per permission level, the limits this executor cannot hold on this machine; None is sent as nothing.
     permission_gaps: dict[str, list[str]] | None = None
 
@@ -259,6 +263,10 @@ class WorkerCapabilityProfile:
         ) if value}
         if self.effort_levels is not None:
             optional["effort_levels"] = [level[:32] for level in self.effort_levels[:20]]
+        if self.efforts_by_model:  # only a Broker that named the models is told (`use_models`)
+            optional["efforts_by_model"] = {
+                model[:200]: [level[:32] for level in levels[:20]] for model, levels in self.efforts_by_model.items()
+            }
         if self.permission_gaps is not None:
             optional["permission_gaps"] = {level: list(gaps) for level, gaps in self.permission_gaps.items()}
         return {
@@ -390,9 +398,11 @@ class ExecutionInvocation:
     # F59: the project's prepared environment (cache variables, and its python once it exists), as the Harness uses.
     project_env: dict[str, str] = field(default_factory=dict)
     project_python: str = ""
-    # F72: this task's own effort, when the Broker sent one. It travels with the invocation, since one
-    # adapter runs several tasks at once; empty means the adapter's own (`effort_for`).
-    reasoning_effort: str = ""
+    # The model and the effort of this run, when the Broker sent them: the project's, or a lower effort for this task
+    # (F72). They travel with the invocation, since one adapter runs tasks of several projects at once. None means the
+    # adapter's own (`model_for`, `effort_for`), "" the tool's default.
+    model: str | None = None
+    reasoning_effort: str | None = None
     # The permission level the Broker resolved for this task (ma_core/permission_levels.py). Empty from an older Broker
     # and for a managed Brain turn: `sandbox_mode` alone decides then, as before the levels.
     permission_level: str = ""
@@ -401,6 +411,8 @@ class ExecutionInvocation:
     # B217: Git settings that keep the run's commands from pushing to other hosts (`ma_worker/push_guard.py`). None at
     # `full`, the level without limits.
     push_guard: GitSettings = ()
+    # B248: where files of the project wait that this CLI must not find (`ma_git/held_files.py`).
+    held_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if not self.permission_level:
@@ -478,9 +490,22 @@ def is_read_only(invocation: "ExecutionInvocation") -> bool:
     return invocation.sandbox_mode == "read-only"
 
 
+HELD_NOTE = (
+    "\n\n---\n## Files put away\n"
+    "These files of the project are put away while you run and come back afterwards: {names}. Git shows them as deleted; "
+    "leave that as it is and do not bring them back. If the task is to change one, write the complete new file in its "
+    "place. If it is to delete one, name it in the summary's `blockers`: that cannot be done in this run.\n"
+)
+
+
 def with_summary_instructions(invocation: "ExecutionInvocation", prompt: str) -> str:
-    """The prompt as sent: read-only runs are told to return the summary as their final message (B80)."""
-    return prompt + READ_ONLY_SUMMARY_NOTE if is_read_only(invocation) else prompt
+    """The prompt as sent: read-only runs are told to return the summary as their final message (B80), and every run what
+    of the project is not there meanwhile (B248)."""
+    held = held_now(invocation.held_dir)
+    names = ", ".join(f"`{name}`" for name in held[:20]) + (f" and {len(held) - 20} more" if held[20:] else "")
+    return (
+        prompt + (HELD_NOTE.format(names=names) if held else "") + (READ_ONLY_SUMMARY_NOTE if is_read_only(invocation) else "")
+    )
 
 
 def summary_from_message(text: str) -> dict[str, Any] | None:
@@ -538,6 +563,14 @@ class ExecutionEvent:
     message: str
     stage: str = "EXECUTING_AGENT"
     metrics: dict[str, int] = field(default_factory=dict)
+
+
+def chosen(choice: dict[str, Any] | None) -> dict[str, str]:
+    """The invocation's fields for what the Broker sent beside a task or a planner's turn."""
+    return {
+        field: str(choice[key]) for key, field in (("model", "model"), ("reasoning_effort", "reasoning_effort"))
+        if (choice or {}).get(key) is not None
+    }
 
 
 @dataclass
@@ -639,8 +672,35 @@ class ExecutorAdapter(ABC):
         self.model_hint = ""
         self.reasoning_effort = ""
 
+    def model_for(self, invocation: ExecutionInvocation) -> str:
+        return self.model_hint if invocation.model is None else invocation.model
+
     def effort_for(self, invocation: ExecutionInvocation) -> str:
-        return invocation.reasoning_effort or self.reasoning_effort
+        return self.reasoning_effort if invocation.reasoning_effort is None else invocation.reasoning_effort
+
+    def held_files(self, invocation: ExecutionInvocation) -> Which | None:
+        """Which files of a project this CLI must not find when it starts for this run (`ma_git/held_files.py`)."""
+        return None
+
+    async def _take_away(self, invocation: ExecutionInvocation) -> None:
+        """Before every start of the CLI, also one within a round: the agent may have made such a file itself."""
+        which = self.held_files(invocation)
+        if which is None:
+            return
+
+        def away() -> list[str]:
+            # A CLI looks for them in the folders it is given beside the project, too, and an agent can write into these.
+            for folder in (invocation.output_summary_path.parent, invocation.skills_dir):
+                if folder and folder.is_dir():
+                    leave_out(folder, which)
+            return take_away(invocation.worktree_path, invocation.held_dir, which)
+
+        try:
+            held = await asyncio.to_thread(away)
+        except OSError as exc:
+            raise ExecutorEnvironmentError(english(msg("agent.files_not_held", error=str(exc)[:300]))) from exc
+        if held:
+            logger.info("Task %s: put away while the agent runs: %s", invocation.task_id, ", ".join(held[:20]))
 
     def own_env(self) -> dict[str, str]:
         hidden = (ENV_PROJECT_VAR, *(LOCAL_SECRET_VARS if self.guest else ()))
@@ -676,6 +736,9 @@ class ExecutorAdapter(ABC):
 
     def keep_models_of(self, previous: ExecutorAdapter) -> None:
         """Take over what the adapter this one replaces had read about models, until `probe_models` reads it again."""
+
+    def use_models(self, models: list[str]) -> None:
+        """The models projects set for this agent: `probe_models` also reads the efforts of these."""
 
     async def probe_models(self) -> None:
         """Refresh what `probe()` reports about models, where that needs more than `probe()` itself does."""

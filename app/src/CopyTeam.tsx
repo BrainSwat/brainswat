@@ -36,7 +36,7 @@ export function TeamChecks({ team }: { team: Team }) {
 export function CopiedTeam({ team, from, onClose }: { team: Team; from: string; onClose: () => void }) {
   const { envs = [], missing = [] } = team.copied ?? {};
   const list = (names: string[]) => names.join(T("、", ", "));
-  return <Dialog title={T("团队已就位", "The team is in place")} onClose={onClose}>
+  return <Dialog title={T("团队带过来了", "The team came along")} onClose={onClose}>
     <p>{T(`照搬了「${from}」的团队和工作方式。两个项目共用这些 Agent 和它们的额度。`, `Taken over from “${from}”, with its way of working. Both projects share these agents and their quota.`)}</p>
     {(team.members ?? []).map((m) => <div key={m.agent_id} className="st ok"><i /><span>{m.name}{m.agent_id === team.planner_id && T("，规划", ", plans")}</span></div>)}
     {envs.length > 0 && <p className="h">{T(`环境：${list(envs)}`, `Environments: ${list(envs)}`)}</p>}

@@ -217,10 +217,11 @@ def test_agy_read_only_uses_plan_mode_without_outside_root(invocation):
     adapter = AgyCliOrSdkAdapter("a1", agy_bin="agy")
     cmd = adapter.build_command(invocation, "hi")
     assert _pairs(cmd, "--mode") == ["plan"]
-    assert "--add-dir" not in cmd
+    guard = str(invocation.artifact_dir / "agy-guard")  # against helper agents (B248)
+    assert _pairs(cmd, "--add-dir") == [guard]
     writable = adapter.build_command(replace(invocation, sandbox_mode="workspace-write"), "hi")
     assert _pairs(writable, "--mode") == ["accept-edits"]
-    assert _pairs(writable, "--add-dir") == [str(invocation.output_summary_path.parent)]
+    assert _pairs(writable, "--add-dir") == [str(invocation.output_summary_path.parent), guard]
     # build_command adds nothing to the prompt: Brain turns reuse it with a read-only invocation.
     assert _pairs(cmd, "-p") == ["hi"]
 

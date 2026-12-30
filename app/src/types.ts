@@ -5,7 +5,7 @@ export interface Account { auth_mode?: string; windows?: QuotaWindow[]; observed
 
 export interface Worker {
   agent_id: string; executor_type: string; node_id: string; node_status: string; health: string;
-  health_detail?: string; model_hint?: string; models_detail?: string; available_models?: string[]; effort_levels?: string[] | null; models_exhaustive?: boolean; current_load?: number; account?: Account; max_concurrency?: number;
+  health_detail?: string; /** In the project shown, like the effort. */ model_hint?: string; reasoning_effort?: string; models_detail?: string; available_models?: string[]; effort_levels?: string[] | null; models_exhaustive?: boolean; current_load?: number; account?: Account; max_concurrency?: number;
 }
 
 export interface Task {
@@ -102,6 +102,7 @@ export interface InboxItem {
 
 export interface Brain {
   brain_id: string; name: string; managed: boolean; driver_state: string; driver_detail: string | null;
+  agent_id?: string | null; canvas_id?: string | null; waits_for_place?: boolean;
   allow_self_approve: boolean; allow_effort_choice?: boolean; self_approve_after_review?: boolean; revoked_at: string | null; project_ids: string[];
   lease_holder: string | null; quota_resume_at: string | null;
 }
@@ -113,7 +114,7 @@ export interface Entity {
   env_type?: string; host?: string; port?: number | null; credential_ref?: string; work_dir?: string; worker_node_id?: string; exclusive_only?: boolean;
   status?: { state?: string; detail?: string; last_probed_at?: string; ssh_auth_ok?: boolean | null };
 }
-export interface Card { entity_id: string; kind: string; x: number; y: number; canvas_prompt_override?: string; /** What the agent is on this canvas; without it, what the agent itself says. */ role?: string }
+export interface Card { entity_id: string; kind: string; x: number; y: number; canvas_prompt_override?: string; /** Its built-in prompt here, where it was rewritten. */ base_prompt?: string; /** What the agent is on this canvas; without it, what the agent itself says. */ role?: string }
 export interface Edge { id: string; source: string; target: string; permission: string; direction?: string; note?: string }
 export interface Canvas { id: string; name: string; cards: Card[]; edges: Edge[] }
 export interface StudioState {

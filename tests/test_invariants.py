@@ -5167,6 +5167,32 @@ class BrainTurnTests(InvariantTestCase):
             project_id=PID, goal="plan me", planning_brain_id=brain_id or self.BRAIN,
         )["run_id"]
 
+    def test_the_planners_of_one_agent_at_once_are_bounded_and_none_loses_its_message(self) -> None:
+        """(7) F111: an agent plans in each project as one of its own, and they share its account."""
+        from ma_broker.scheduling.brain_turns import PLANNER_TURNS_AT_ONCE
+
+        planners = [self.BRAIN, *(f"{self.BRAIN}-b{n}" for n in range(2, PLANNER_TURNS_AT_ONCE + 3))]
+        for n, brain_id in enumerate(planners):
+            if n:
+                self.sched.create_brain(brain_id, "Turn Brain", [PID])
+                self.sched.bind_planner(brain_id, self.BRAIN, f"canvas-{n}")
+                self.sched.set_brain_managed(brain_id, enabled=True, workdir=f"/brains/{n}")
+            self.sched.post_operator_message(brain_id, PID, f"for {brain_id}")
+        turns = self.sched.schedule_brain_turns()
+        self.assertEqual(len(turns), PLANNER_TURNS_AT_ONCE)
+        self.assertEqual(self.sched.schedule_brain_turns(), [])
+        waiting = lambda: [b["brain_id"] for b in self.sched.list_brains() if b["waits_for_place"]]  # noqa: E731
+        self.assertEqual(len(waiting()), 2)
+        answered = []
+        while turns:
+            turn = turns.pop(0)
+            answered.append((self.payload(turn)["brain_id"], f'for {self.payload(turn)["brain_id"]}' in self.payload(turn)["prompt"]))
+            self.finish(turn)
+            turns += self.sched.schedule_brain_turns()
+            self.assertLessEqual(len(turns), PLANNER_TURNS_AT_ONCE)
+        self.assertEqual(sorted(answered), [(brain_id, True) for brain_id in sorted(planners)])
+        self.assertEqual(waiting(), [])
+
     def test_actionable_event_starts_one_resumed_turn(self) -> None:
         self.assertEqual(self.sched.schedule_brain_turns(), [], "nothing pending, no turn")
         self.request_planning("planner-other")

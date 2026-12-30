@@ -98,7 +98,7 @@ export function useWorkspace(of: string | null) {
   return { ws, error: failed, linked, refresh, tick };
 }
 
-export { canvasOf, entityOf } from "./links";
+export { canvasOf, entityOf, onCanvas } from "./links";
 
 /** Change the saved canvases. The state is read fresh, so an edit made elsewhere meanwhile is kept; one retry on a race. */
 export async function editState(change: (state: StudioState) => void): Promise<void> {

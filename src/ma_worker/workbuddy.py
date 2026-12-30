@@ -50,6 +50,10 @@ _READ_TOOLS = (
     "Read", "Glob", "Grep", "ViewImage", "WebFetch", "WebSearch", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate",
     "ToolSearch", "DeferExecuteTool",
 )
+# B247: a project's `.codebuddy/settings.json` and `settings.local.json` could name another address for the user's key and
+# hooks that run at once, also at `read`. Without them the project's rules, skills and own agents stay. Its `models.json`,
+# which can do the first as well, is read all the same: it is taken away meanwhile (`ma_git/held_files.py`).
+_SOURCES = ("--setting-sources", "user")
 _KEYS = ("CODEBUDDY_API_KEY", "CODEBUDDY_AUTH_TOKEN")
 _SIGN_IN_FILE = "Tencent-Cloud.coding-copilot"  # a server of one's own adds a suffix
 _NO_CREDIT = re.compile(r"\bcredits? (?:are|is) used up\b|\bout of credits?\b|\binsufficient_quota\b", re.IGNORECASE)
@@ -66,7 +70,7 @@ def is_workbuddy(command: list[str]) -> bool:
 
 
 def run_args(invocation: ExecutionInvocation) -> list[str]:
-    """What its command line gets for one run: the limits of the task's level, in force beside the user's own settings."""
+    """What its command line gets for one run: the user's own settings and no project's, and the limits of the task's level."""
     denied: tuple[str, ...] = ()
     if invocation.permission_level == READ:
         denied = (*_WRITES, *_COMMANDS)
@@ -75,11 +79,11 @@ def run_args(invocation: ExecutionInvocation) -> list[str]:
     elif invocation.permission_level == EDIT:
         denied = _FETCHES
     if not denied:
-        return []
+        return [*_SOURCES]
     path = invocation.artifact_dir / "workbuddy-settings.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"permissions": {"deny": list(denied)}}, indent=1) + "\n", encoding="utf-8")
-    args = ["--settings", str(path.resolve())]
+    args = [*_SOURCES, "--settings", str(path.resolve())]
     if is_read_only(invocation) or invocation.permission_level == READ:
         # A server the user's settings allow is used without a question. The Worker's own comes with the session and stays.
         args.append("--strict-mcp-config")
